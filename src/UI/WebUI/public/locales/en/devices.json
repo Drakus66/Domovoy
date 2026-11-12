@@ -59,6 +59,8 @@
     "motion": "Motion sensor",
     "contact": "Contact sensor",
     "lock": "Lock",
+    "gate": "Gate",
+    "alarm": "Alarm",
     "valve": "Valve",
     "energy_meter": "Energy meter",
     "sensor": "Sensor",

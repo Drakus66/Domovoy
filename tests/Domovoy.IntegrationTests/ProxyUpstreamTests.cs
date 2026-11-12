@@ -22,6 +22,7 @@ public sealed class ProxyUpstreamTests
     private static readonly Dictionary<string, string> Expected = new()
     {
         ["AssistantController"] = "automation-service",
+        ["AssistantTokensController"] = "db-gateway",
         ["AutomationsController"] = "db-gateway",
         ["BackupController"] = "db-gateway",
         ["BlocksController"] = "db-gateway",

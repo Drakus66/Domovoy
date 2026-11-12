@@ -8,7 +8,8 @@
   "errors": {
     "load": "Failed to load zones. Check ApiGateway / DbGateway connection.",
     "save": "Failed to save zone.",
-    "delete": "Failed to delete zone."
+    "delete": "Failed to delete zone.",
+    "access": "Could not save who may control the zone."
   },
   "actions": {
     "edit": "Edit",
@@ -26,5 +27,21 @@
     "kind": "Kind",
     "kindNone": "None",
     "order": "Order"
+  },
+  "access": {
+    "title": "Who may control",
+    "hint": "Applies to the assistant and voice: the owner may act anywhere, others follow these rules. The panel and the app are not restricted yet.",
+    "inherit": "Same as the parent zone",
+    "inheritTop": "Default: every resident, no guests",
+    "own": "Own rules",
+    "guests": "Guests may control ordinary things",
+    "residents": "Residents",
+    "residentsAll": "All residents",
+    "residentsSelected": "Selected only",
+    "users": "Who exactly",
+    "noUsers": "No users yet",
+    "chipGuests": "guests",
+    "chipSelected": "selected: {{count}}",
+    "chipOwner": "owner only"
   }
 }

@@ -20,6 +20,8 @@ export interface EventLogEntry {
   decisionId?: string | null;
   mode?: string | null;
   correlationId?: string | null;
+  /** Who stands behind the actor, as an actor-string (`user:{id}`, `assistant:mcp:{tokenId}`), when known. */
+  initiator?: string | null;
 }
 
 /** Numeric telemetry sample (matches DbGateway TelemetryDto, P0-5). */

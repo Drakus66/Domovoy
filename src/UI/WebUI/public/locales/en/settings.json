@@ -204,5 +204,52 @@
     "safetyFloorHint": "A critical (safety) notification always reaches at least one prominent channel, even if it's muted.",
     "save": "Save",
     "saved": "Settings saved"
+  },
+  "assistant": {
+    "title": "Assistant",
+    "caption": "House tools for external applications over MCP. A token is the key an application brings to the house; it acts on behalf of a person or a guest and can only narrow their rights.",
+    "address": "Connection address",
+    "addressHint": "Reachable from the home network only. The service is enabled by the assistant profile of the installation.",
+    "copy": "Copy",
+    "copied": "Copied",
+    "empty": "No tokens yet.",
+    "create": "New token",
+    "name": "Name",
+    "namePlaceholder": "For example: phone, laptop",
+    "actsAs": "On whose behalf",
+    "guest": "Guest",
+    "readOnly": "Read only",
+    "readOnlyHint": "Look and explain, but switch nothing",
+    "maxRisk": "Risk limit",
+    "risk": {
+      "free": "Ordinary things",
+      "confirm": "With confirmation",
+      "owner": "Locks, gates, alarm"
+    },
+    "riskHint": {
+      "free": "Lights, climate, blinds, media",
+      "confirm": "Also valves, power sources, blocks — confirmed every time",
+      "owner": "Only for a token on behalf of the owner; confirmed as well"
+    },
+    "guestHint": "A guest gets ordinary things only, in zones that admit guests.",
+    "issue": "Issue",
+    "cancel": "Cancel",
+    "close": "Close",
+    "secretTitle": "Token issued",
+    "secretWarning": "Copy the key now — the house keeps only its fingerprint and cannot show the key again.",
+    "revoke": "Revoke",
+    "revokeConfirm": "Revoke token “{{name}}”? The application using it will no longer reach the house.",
+    "revoked": "revoked",
+    "control": "control",
+    "readOnlyChip": "read",
+    "created": "issued {{when}}",
+    "lastUsed": "last used {{when}}",
+    "neverUsed": "not used yet",
+    "errors": {
+      "load": "Could not load tokens.",
+      "forbidden": "Only the owner can manage tokens.",
+      "create": "Could not issue the token.",
+      "revoke": "Could not revoke the token."
+    }
   }
 }

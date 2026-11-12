@@ -25,6 +25,11 @@
 		-Server
 	}
 
+	# House tools for assistants (/mcp, assistant phase 1) stay inside the home network: the edge refuses them.
+	# Opening them to the internet is a separate decision with its own protection, not a side effect of the edge.
+	@mcp path /mcp /mcp/*
+	respond @mcp 404
+
 	# The WebUI nginx already proxies /api and /hub to the ApiGateway and serves the SPA; Caddy just fronts it
 	# with TLS. Passing through as one origin keeps the app same-origin (no CORS) end to end.
 	reverse_proxy webui:80 {

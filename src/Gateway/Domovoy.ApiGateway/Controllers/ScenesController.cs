@@ -70,7 +70,9 @@ public class ScenesController : ProxyController
         var scene = await upstream.Content.ReadFromJsonAsync<SceneDto>(cancellationToken: ct);
         if (scene is null) return NotFound();
 
+        // The scene is the actor; the person who pressed it stands behind it (assistant phase 1, Р3).
         var source = $"scene:{id}";
+        var initiator = CommandActor.User(this);
         var devices = 0;
         foreach (var target in scene.Targets)
         {
@@ -83,7 +85,8 @@ public class ScenesController : ProxyController
                 source: source,
                 data: new DeviceCommandV1(deviceId, normalized),
                 subject: target.DeviceId,
-                correlationId: id);
+                correlationId: id,
+                initiator: initiator);
             await _messageBus.PublishAsync(BusTopology.CommandsExchange, BusTopology.DeviceCommandKey, envelope, ct);
             devices++;
         }

@@ -203,7 +203,10 @@ export default function Logs() {
                       )}
                       <Typography variant="body2" fontWeight={600} sx={{ wordBreak: 'break-word' }}>{e.title}</Typography>
                       {e.triggerKind && (
-                        <TriggerChip kind={e.triggerKind} id={e.triggerId} name={e.triggerName} />
+                        <TriggerChip
+                          kind={e.triggerKind} id={e.triggerId} name={e.triggerName}
+                          initiator={e.initiatorKind ? { kind: e.initiatorKind, id: e.initiatorId, name: e.initiatorName } : null}
+                        />
                       )}
                     </Stack>
                     {(detail || e.deviceId || e.service) && (

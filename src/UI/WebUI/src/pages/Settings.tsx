@@ -29,6 +29,7 @@ import AccountTreeRoundedIcon from '@mui/icons-material/AccountTreeRounded';
 import PsychologyRoundedIcon from '@mui/icons-material/PsychologyRounded';
 import NotificationsActiveRoundedIcon from '@mui/icons-material/NotificationsActiveRounded';
 import SystemUpdateAltRoundedIcon from '@mui/icons-material/SystemUpdateAltRounded';
+import ForumRoundedIcon from '@mui/icons-material/ForumRounded';
 import { settingsApi, GeocodeResult } from '../api/settings';
 import { securityApi, User } from '../api/security';
 import { backupsApi, BackupListItem, BackupSettings } from '../api/backups';
@@ -40,6 +41,7 @@ import IntelligenceEditor from '../components/settings/IntelligenceEditor';
 import NotificationSettingsEditor from '../components/settings/NotificationSettingsEditor';
 import PowerTopologyEditor from '../components/settings/PowerTopologyEditor';
 import UpdatesEditor from '../components/settings/UpdatesEditor';
+import AssistantTokensEditor from '../components/settings/AssistantTokensEditor';
 
 // A collapsible settings card. Collapsed by default so a long section (e.g. the location
 // map) doesn't dominate the page — the header stays a compact, clickable summary row.
@@ -700,6 +702,17 @@ export default function Settings() {
           caption={t('updates.caption')}
         >
           <UpdatesEditor />
+        </Section>
+
+        {/* ── Assistant: house tools over MCP and their tokens (assistant phase 1) ── */}
+        <Section
+          id="assistant"
+          lazy
+          icon={<ForumRoundedIcon color="primary" />}
+          title={t('assistant.title')}
+          caption={t('assistant.caption')}
+        >
+          <AssistantTokensEditor />
         </Section>
 
         {/* ── Tariff (Epic 3C) ─────────────────────────────────────── */}

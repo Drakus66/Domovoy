@@ -115,7 +115,7 @@ const ARCHETYPE_CATEGORY: Record<string, DeviceCategory> = {
   light: 'light', switch: 'switch', thermostat: 'climate', valve: 'climate',
   climate_sensor: 'sensor', motion: 'sensor', contact: 'sensor', sensor: 'sensor',
   sun: 'sensor', clock: 'sensor', calendar: 'sensor', person: 'sensor', presence: 'sensor',
-  lock: 'security', energy_meter: 'energy', control_block: 'other',
+  lock: 'security', gate: 'security', alarm: 'security', energy_meter: 'energy', control_block: 'other',
 };
 
 export function deviceCategory(device: CapabilityDevice): DeviceCategory {

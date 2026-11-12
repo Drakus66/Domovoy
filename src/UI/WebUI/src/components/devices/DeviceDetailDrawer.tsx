@@ -368,7 +368,12 @@ function DrawerBody({
                       <Box flex={1} />
                       {(() => {
                         const { id, name } = triggerInfo(e);
-                        return <TriggerChip kind={e.triggerSource} id={id} name={name} />;
+                        // "kind:id" actor-string → chip initiator (the id keeps any channel prefix).
+                        const sep = e.initiator ? e.initiator.indexOf(':') : -1;
+                        const initiator = e.initiator
+                          ? { kind: sep > 0 ? e.initiator.slice(0, sep) : e.initiator, id: sep > 0 ? e.initiator.slice(sep + 1) : null }
+                          : null;
+                        return <TriggerChip kind={e.triggerSource} id={id} name={name} initiator={initiator} />;
                       })()}
                       <Typography variant="caption" color="text.secondary">
                         {fmtDateTime(e.timestamp)}

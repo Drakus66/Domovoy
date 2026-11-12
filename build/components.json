@@ -46,7 +46,7 @@
   "topology": {
     "image": "topology",
     "_comment": "Держать в согласии с build/topology/manifest.json — там же и обоснование версии.",
-    "version": 5,
+    "version": 6,
     "minCompat": 1,
     "_pathsComment": [
       "Инструменты сборки бандла входят сюда наравне с его содержимым: они определяют не только",
@@ -72,7 +72,7 @@
       "runtime": "dotnet",
       "version": "1.2",
       "bus": { "speaks": 3, "understands": 3 },
-      "provides": { "db-api": { "version": 5, "minCompat": 1 } },
+      "provides": { "db-api": { "version": 6, "minCompat": 1 } },
       "requires": {},
       "paths": ["src/Gateway/Domovoy.DbGateway/**"]
     },
@@ -119,9 +119,9 @@
       "context": ".",
       "runtime": "dotnet",
       "version": "1.2",
-      "bus": { "speaks": 3, "understands": 3 },
-      "provides": { "rest-api": { "version": 3, "minCompat": 1 } },
-      "requires": { "db-api": 4, "automation-api": 1, "updater-api": 1, "topology": 3 },
+      "bus": { "speaks": 4, "understands": 3 },
+      "provides": { "rest-api": { "version": 4, "minCompat": 1 } },
+      "requires": { "db-api": 6, "automation-api": 1, "updater-api": 1, "topology": 3 },
       "paths": ["src/Gateway/Domovoy.ApiGateway/**"]
     },
     {
@@ -151,8 +151,25 @@
       "version": "1.2",
       "bus": null,
       "provides": {},
-      "requires": { "rest-api": 3 },
+      "requires": { "rest-api": 4 },
       "paths": ["src/UI/WebUI/**"]
+    },
+    {
+      "name": "assistant-service",
+      "container": "assistant-service",
+      "dockerfile": "src/Services/Domovoy.AssistantService/Dockerfile",
+      "context": ".",
+      "runtime": "dotnet",
+      "version": "1.0",
+      "_comment": [
+        "«Инструменты дома» ассистента (Ф1): каталог инструментов + MCP-сервер, без моделей.",
+        "Необязательный: compose-профиль assistant. assistant-api — MCP на /mcp (через nginx webui).",
+        "Говорит на шине v4: пишет инициатора в конверт команды сцены."
+      ],
+      "bus": { "speaks": 4, "understands": 3 },
+      "provides": { "assistant-api": { "version": 1, "minCompat": 1 } },
+      "requires": { "db-api": 6, "topology": 6 },
+      "paths": ["src/Services/Domovoy.AssistantService/**"]
     }
   ]
 }

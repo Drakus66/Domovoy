@@ -34,11 +34,15 @@ public static class ActivityEndpoints
     /// initiator ("who exactly did it"): kind is the coarse bucket (user/rule/block/device/presence/ml),
     /// id is the actor's id (rule id, block id, device id, user id) and name is resolved server-side so the
     /// UI can render a clickable "by …" chip that navigates to the actor.
+    /// <para><c>InitiatorKind/InitiatorId/InitiatorName</c> (assistant phase 1) name who stands behind the
+    /// actor when the actor acts on someone's behalf: a scene activated by a person, a command from the
+    /// assistant under a token. Absent when the actor is the whole story.</para>
     /// </summary>
     public record ActivityEntry(
         DateTime Timestamp, string Source, string Severity, string Title,
         string? Detail, string? DeviceId, string? Kind, string? Service,
-        string? TriggerKind = null, string? TriggerId = null, string? TriggerName = null);
+        string? TriggerKind = null, string? TriggerId = null, string? TriggerName = null,
+        string? InitiatorKind = null, string? InitiatorId = null, string? InitiatorName = null);
 
     public static void MapActivityEndpoints(this IEndpointRouteBuilder app)
     {
@@ -47,7 +51,7 @@ public static class ActivityEndpoints
         // GET /api/activity?source=&severity=&deviceId=&from=&to=&q=&limit=
         group.MapGet("/activity", async (
             string? source, string? severity, string? deviceId, string? q,
-            DateTime? from, DateTime? to, int? limit, IMongoDatabase db) =>
+            DateTime? from, DateTime? to, int? limit, IMongoDatabase db, Stores.IAssistantTokenStore tokenStore) =>
         {
             var hi = to?.ToUniversalTime() ?? DateTime.UtcNow;
             var lo = from?.ToUniversalTime() ?? hi - DefaultWindow;
@@ -55,7 +59,7 @@ public static class ActivityEndpoints
             var want = (string? s) => source is null || string.Equals(source, s, StringComparison.OrdinalIgnoreCase);
 
             var entries = new List<ActivityEntry>();
-            if (want(SourceDevice)) entries.AddRange(await DeviceEntries(db, lo, hi, deviceId, take));
+            if (want(SourceDevice)) entries.AddRange(await DeviceEntries(db, tokenStore, lo, hi, deviceId, take));
             if (want(SourceAutomation)) entries.AddRange(await AutomationEntries(db, lo, hi, take));
             if (want(SourceBlock) && deviceId is null) entries.AddRange(await BlockEntries(db, lo, hi, take));
             if (want(SourceSystem)) entries.AddRange(await SystemEntries(db, lo, hi, take));
@@ -135,7 +139,7 @@ public static class ActivityEndpoints
     }
 
     private static async Task<IEnumerable<ActivityEntry>> DeviceEntries(
-        IMongoDatabase db, DateTime lo, DateTime hi, string? deviceId, int take)
+        IMongoDatabase db, Stores.IAssistantTokenStore tokenStore, DateTime lo, DateTime hi, string? deviceId, int take)
     {
         var b = Builders<DeviceEventLog>.Filter;
         var filters = new List<FilterDefinition<DeviceEventLog>> { b.Gte(x => x.Timestamp, lo), b.Lte(x => x.Timestamp, hi) };
@@ -144,11 +148,14 @@ public static class ActivityEndpoints
         var docs = await db.GetCollection<DeviceEventLog>(TimeSeriesInitializer.DeviceEventsCollection)
             .Find(b.And(filters)).SortByDescending(x => x.Timestamp).Limit(take).ToListAsync();
 
-        var names = await ResolveTriggerNames(db, docs);
+        var names = await ResolveTriggerNames(db, tokenStore, docs);
 
         return docs.Select(d =>
         {
             names.TryGetValue((d.TriggerSource, d.TriggerId ?? ""), out var triggerName);
+            var initiator = InitiatorOf(d);
+            string? initiatorName = null;
+            if (initiator is { } who) names.TryGetValue((who.Kind, who.Id ?? ""), out initiatorName);
             return new ActivityEntry(
                 d.Timestamp, SourceDevice, "info",
                 Title: d.Meta.Kind switch
@@ -159,27 +166,45 @@ public static class ActivityEndpoints
                 },
                 Detail: $"by {d.TriggerSource}" + (triggerName is null ? "" : $" ({triggerName})"),
                 DeviceId: d.Meta.DeviceId, Kind: d.Meta.Kind, Service: null,
-                TriggerKind: d.TriggerSource, TriggerId: d.TriggerId, TriggerName: triggerName);
+                TriggerKind: d.TriggerSource, TriggerId: d.TriggerId, TriggerName: triggerName,
+                InitiatorKind: initiator?.Kind, InitiatorId: initiator?.Id, InitiatorName: initiatorName);
         });
     }
+
+    /// <summary>The stored initiator actor-string, parsed by the same convention as the source.</summary>
+    private static (string Kind, string? Id)? InitiatorOf(DeviceEventLog d) =>
+        string.IsNullOrEmpty(d.Initiator) ? null : EventInterceptor.ParseTrigger(d.Initiator);
+
+    /// <summary>The token behind an assistant actor id (<c>{channel}:{tokenId}</c>).</summary>
+    private static string AssistantTokenId(string actorId) =>
+        actorId.LastIndexOf(':') is var i and >= 0 ? actorId[(i + 1)..] : actorId;
 
     /// <summary>
     /// Batch-resolve initiator ids to display names — one <c>$in</c> query per kind: rules from
     /// <c>automations</c>, blocks from <c>control_blocks</c>, devices (incl. presence sensors) from
-    /// <c>capability_devices</c>, users (self-declared, Epic 2E) from <c>users</c>.
+    /// <c>capability_devices</c>, users (self-declared, Epic 2E) from <c>users</c>, scenes from <c>scenes</c>
+    /// and assistant tokens (assistant phase 1) from <c>assistant_tokens</c>. Initiators are resolved too.
     /// </summary>
     private static async Task<Dictionary<(string Kind, string Id), string>> ResolveTriggerNames(
-        IMongoDatabase db, IReadOnlyList<DeviceEventLog> docs)
+        IMongoDatabase db, Stores.IAssistantTokenStore tokenStore, IReadOnlyList<DeviceEventLog> docs)
     {
         var result = new Dictionary<(string, string), string>();
+
+        // Every (kind, id) the rows mention — the acting source and, when present, who stands behind it.
+        var actors = docs
+            .Select(d => (Kind: d.TriggerSource, Id: d.TriggerId))
+            .Concat(docs.Select(InitiatorOf).Where(x => x is not null).Select(x => x!.Value))
+            .Where(a => !string.IsNullOrEmpty(a.Id))
+            .Select(a => (a.Kind, Id: a.Id!))
+            .Distinct().ToList();
 
         async Task Resolve<T>(
             string kind, string altKind, string collection,
             System.Linq.Expressions.Expression<Func<T, string>> idField, Func<T, string> id, Func<T, string> name)
         {
-            var ids = docs
-                .Where(d => (d.TriggerSource == kind || d.TriggerSource == altKind) && !string.IsNullOrEmpty(d.TriggerId))
-                .Select(d => d.TriggerId!).Distinct().ToList();
+            var ids = actors
+                .Where(a => a.Kind == kind || a.Kind == altKind)
+                .Select(a => a.Id).Distinct().ToList();
             if (ids.Count == 0) return;
 
             var found = await db.GetCollection<T>(collection)
@@ -200,6 +225,20 @@ public static class ActivityEndpoints
             x => x.Id, x => x.Id, x => x.Name);
         await Resolve<Contracts.Security.User>(
             TriggerSources.User, "", UsersEndpoints.Collection, x => x.Id, x => x.Id, x => x.DisplayName);
+        await Resolve<Contracts.Scenes.Scene>(
+            TriggerSources.Scene, "", SceneEndpoints.Collection, x => x.Id, x => x.Id, x => x.Name);
+
+        // Assistant actor ids carry the channel ("mcp:{tokenId}"): look the tokens up by the id part.
+        var assistantActors = actors.Where(a => a.Kind == TriggerSources.Assistant).Select(a => a.Id).Distinct().ToList();
+        if (assistantActors.Count > 0)
+        {
+            var tokenIds = assistantActors.Select(AssistantTokenId).ToHashSet();
+            var tokens = await tokenStore.ListAsync();
+            var byId = tokens.Where(t => tokenIds.Contains(t.Id)).ToDictionary(t => t.Id, t => t.Name);
+            foreach (var actor in assistantActors)
+                if (byId.TryGetValue(AssistantTokenId(actor), out var tokenName))
+                    result[(TriggerSources.Assistant, actor)] = tokenName;
+        }
 
         return result;
     }

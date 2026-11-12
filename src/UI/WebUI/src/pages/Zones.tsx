@@ -14,7 +14,10 @@ import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import EditRoundedIcon from '@mui/icons-material/EditRounded';
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import RoomRoundedIcon from '@mui/icons-material/RoomRounded';
-import { zonesApi, Zone, ZoneInput } from '../api/zones';
+import { zonesApi, Zone, ZoneAccess, ZoneInput } from '../api/zones';
+import { securityApi, User } from '../api/security';
+import ZoneAccessEditor from '../components/zones/ZoneAccessEditor';
+import { sameAccess } from '../components/zones/zoneAccess';
 import { capabilityDevicesApi } from '../api/capabilityDevices';
 import { deviceLabel, hasZonePointer, stripZonePointer, withZonePointer } from '../components/devices/deviceNaming';
 import { useDeviceRename } from '../components/devices/useDeviceRename';
@@ -34,6 +37,9 @@ export default function Zones() {
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<Zone | null>(null);
   const [draft, setDraft] = useState<ZoneInput | null>(null);
+  // Who may control the zone (assistant phase 1): null = inherit. Saved separately from the zone itself.
+  const [accessDraft, setAccessDraft] = useState<ZoneAccess | null>(null);
+  const [users, setUsers] = useState<User[]>([]);
 
   // Renaming a zone offers to update the "… в <Zone>" pointer in its devices' names (Epic 3G, point 4).
   const { dialog: renameDialog, requestRename } = useDeviceRename();
@@ -67,15 +73,17 @@ export default function Zones() {
   }, []);
 
   useEffect(() => { fetchZones(); }, [fetchZones]);
+  useEffect(() => { securityApi.getUsers().then(setUsers).catch(() => setUsers([])); }, []);
 
   const nameById = useMemo(
     () => new Map(zones.map((z) => [z.id, z.name])),
     [zones],
   );
 
-  const openCreate = () => { setEditing(null); setDraft({ ...EMPTY }); };
+  const openCreate = () => { setEditing(null); setDraft({ ...EMPTY }); setAccessDraft(null); };
   const openEdit = (z: Zone) => {
     setEditing(z);
+    setAccessDraft(z.access ?? null);
     setDraft({
       name: z.name, description: z.description ?? '', parentZoneId: z.parentZoneId ?? '',
       kind: z.kind ?? '', order: z.order,
@@ -91,8 +99,19 @@ export default function Zones() {
       ? { id: editing.id, oldName: editing.name }
       : null;
     try {
+      let zoneId = editing?.id;
       if (editing) await zonesApi.updateZone(editing.id, draft);
-      else await zonesApi.createZone(draft);
+      else zoneId = (await zonesApi.createZone(draft)).id;
+      if (zoneId && !sameAccess(editing?.access ?? null, accessDraft)) {
+        try {
+          await zonesApi.setAccess(zoneId, accessDraft);
+        } catch {
+          close();
+          await fetchZones();
+          setError(t('errors.access'));
+          return;
+        }
+      }
       close();
       await fetchZones();
       if (renamed) await proposeZoneRename(renamed.id, renamed.oldName, newName);
@@ -158,6 +177,15 @@ export default function Zones() {
                       {z.parentZoneId && (
                         <Chip size="small" label={t('in', { name: nameById.get(z.parentZoneId) ?? '—' })} variant="outlined" />
                       )}
+                      {z.access?.allowGuests && <Chip size="small" color="info" variant="outlined" label={t('access.chipGuests')} />}
+                      {z.access?.residents === 'selected' && (
+                        <Chip
+                          size="small" color="warning" variant="outlined"
+                          label={z.access.userIds.length === 0
+                            ? t('access.chipOwner')
+                            : t('access.chipSelected', { count: z.access.userIds.length })}
+                        />
+                      )}
                     </Stack>
                     {z.description && (
                       <Typography variant="body2" color="text.secondary" noWrap>{z.description}</Typography>
@@ -204,6 +232,12 @@ export default function Zones() {
               <TextField
                 type="number" label={t('dialog.order')} value={draft.order ?? 0} sx={{ maxWidth: 140 }}
                 onChange={(e) => setDraft({ ...draft, order: Number(e.target.value) || 0 })}
+              />
+              <ZoneAccessEditor
+                value={accessDraft}
+                onChange={setAccessDraft}
+                users={users}
+                hasParent={!!draft.parentZoneId}
               />
             </Stack>
           )}

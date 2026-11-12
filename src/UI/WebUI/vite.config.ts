@@ -81,6 +81,11 @@ export default defineConfig({
         target: 'http://localhost:5000',
         changeOrigin: true,
       },
+      // House tools for assistants (MCP): assistant-service publishes no port, the stack's nginx routes /mcp.
+      '/mcp': {
+        target: 'http://localhost:80',
+        changeOrigin: true,
+      },
     },
   },
   build: {

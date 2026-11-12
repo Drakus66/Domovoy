@@ -56,7 +56,8 @@ public sealed class MongoTelemetryStore : ITelemetryStore
         var docs = await Events.Find(b.And(filters)).SortByDescending(x => x.Timestamp).Limit(take).ToListAsync(ct);
         return docs.Select(d => new EventLogRow(
             d.Timestamp, d.Meta.DeviceId, d.Meta.ZoneId, d.Meta.Kind, d.CapabilityId,
-            d.OldValue, d.NewValue, d.TriggerSource, d.TriggerId, d.RuleId, d.DecisionId, d.Mode, d.CorrelationId)).ToList();
+            d.OldValue, d.NewValue, d.TriggerSource, d.TriggerId, d.RuleId, d.DecisionId, d.Mode, d.CorrelationId,
+            d.Initiator)).ToList();
     }
 
     public async Task<IReadOnlyList<TelemetryRow>> QueryTelemetryAsync(

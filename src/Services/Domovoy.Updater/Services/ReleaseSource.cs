@@ -52,6 +52,9 @@ public static class ReleaseSource
         "db-gateway",
         "automation-service",
         "plugin-supervisor",
+        // Optional (compose profile 'assistant'): on a house without it the container is simply absent and
+        // the inventory reports it as not installed — nothing is pulled or started for it.
+        "assistant-service",
         "api-gateway",
         "webui",
         "updater",

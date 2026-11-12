@@ -325,12 +325,14 @@ Domovoy.Contracts.Devices.CapabilityState
   prop System.Collections.Generic.IReadOnlyDictionary<System.String, System.Object> Values { get }
 
 Domovoy.Contracts.Devices.DeviceArchetypes
+  const System.String Alarm = "alarm"
   const System.String Calendar = "calendar"
   const System.String ClimateSensor = "climate_sensor"
   const System.String Clock = "clock"
   const System.String Contact = "contact"
   const System.String ControlBlock = "control_block"
   const System.String EnergyMeter = "energy_meter"
+  const System.String Gate = "gate"
   const System.String Light = "light"
   const System.String Lock = "lock"
   const System.String Motion = "motion"
@@ -516,6 +518,18 @@ Domovoy.Contracts.Home.WellKnownPowerSources
   const System.String Solar = "solar"
   field System.Collections.Generic.IReadOnlyList<System.String> All
 
+Domovoy.Contracts.Home.ZoneAccess
+  ctor ()
+  prop Domovoy.Contracts.Home.ZoneAccess Default { get }
+  prop System.Boolean AllowGuests { get set }
+  prop System.Collections.Generic.List<System.String> UserIds { get set }
+  prop System.String Residents { get set }
+
+Domovoy.Contracts.Home.ZoneResidents
+  const System.String All = "all"
+  const System.String Selected = "selected"
+  method System.Boolean IsKnown(System.String value)
+
 Domovoy.Contracts.Messaging.AutomationTriggeredV1
   ctor (System.String RuleId, System.String RuleName, System.DateTimeOffset FiredAt, System.Boolean ConditionsMet, System.Boolean Success, System.String TriggerSummary, System.Int32 ActionsExecuted, System.String Detail)
   method Domovoy.Contracts.Messaging.AutomationTriggeredV1 <Clone>$()
@@ -619,6 +633,7 @@ Domovoy.Contracts.Messaging.Envelope
   prop System.DateTimeOffset Time { get set }
   prop System.String CorrelationId { get set }
   prop System.String Id { get set }
+  prop System.String Initiator { get set }
   prop System.String Source { get set }
   prop System.String SpecVersion { get set }
   prop System.String Subject { get set }
@@ -627,9 +642,11 @@ Domovoy.Contracts.Messaging.Envelope
 Domovoy.Contracts.Messaging.Envelope`1
   ctor ()
   method Domovoy.Contracts.Messaging.Envelope<T> Create(System.String type, System.String source, T data, System.String subject, System.String correlationId)
+  method Domovoy.Contracts.Messaging.Envelope<T> Create(System.String type, System.String source, T data, System.String subject, System.String correlationId, System.String initiator)
   prop System.DateTimeOffset Time { get set }
   prop System.String CorrelationId { get set }
   prop System.String Id { get set }
+  prop System.String Initiator { get set }
   prop System.String Source { get set }
   prop System.String SpecVersion { get set }
   prop System.String Subject { get set }
@@ -1165,6 +1182,76 @@ Domovoy.Contracts.Scenes.SceneTarget
   prop System.Collections.Generic.Dictionary<System.String, System.Object> Set { get set }
   prop System.String DeviceId { get set }
 
+Domovoy.Contracts.Security.AssistantToken
+  ctor ()
+  prop System.Boolean ReadOnly { get set }
+  prop System.DateTime CreatedAt { get set }
+  prop System.Nullable<System.DateTime> LastUsedAt { get set }
+  prop System.Nullable<System.DateTime> RevokedAt { get set }
+  prop System.String ActsAs { get set }
+  prop System.String CreatedBy { get set }
+  prop System.String Id { get set }
+  prop System.String Kind { get set }
+  prop System.String MaxRisk { get set }
+  prop System.String Name { get set }
+
+Domovoy.Contracts.Security.AssistantTokenCreateRequest
+  ctor (System.String Name, System.String ActsAs, System.Nullable<System.Boolean> ReadOnly, System.String MaxRisk, System.String CreatedBy, System.String Kind)
+  method Domovoy.Contracts.Security.AssistantTokenCreateRequest <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Security.AssistantTokenCreateRequest other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.String& Name, System.String& ActsAs, System.Nullable`1[[System.Boolean, System.Private.CoreLib, Version=9.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]& ReadOnly, System.String& MaxRisk, System.String& CreatedBy, System.String& Kind)
+  prop System.Nullable<System.Boolean> ReadOnly { get set }
+  prop System.String ActsAs { get set }
+  prop System.String CreatedBy { get set }
+  prop System.String Kind { get set }
+  prop System.String MaxRisk { get set }
+  prop System.String Name { get set }
+
+Domovoy.Contracts.Security.AssistantTokenCreated
+  ctor (Domovoy.Contracts.Security.AssistantToken Token, System.String Secret)
+  method Domovoy.Contracts.Security.AssistantTokenCreated <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Security.AssistantTokenCreated other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(Domovoy.Contracts.Security.AssistantToken& Token, System.String& Secret)
+  prop Domovoy.Contracts.Security.AssistantToken Token { get set }
+  prop System.String Secret { get set }
+
+Domovoy.Contracts.Security.AssistantTokenKinds
+  const System.String Remote = "remote"
+
+Domovoy.Contracts.Security.AssistantTokenPrincipals
+  const System.String Guest = "guest"
+
+Domovoy.Contracts.Security.AssistantTokenVerifyRequest
+  ctor (System.String Secret)
+  method Domovoy.Contracts.Security.AssistantTokenVerifyRequest <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Security.AssistantTokenVerifyRequest other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.String& Secret)
+  prop System.String Secret { get set }
+
+Domovoy.Contracts.Security.AssistantTokenVerifyResult
+  ctor (System.Boolean Valid, Domovoy.Contracts.Security.AssistantToken Token, System.String UserId, System.String DisplayName, System.Collections.Generic.IReadOnlyList<System.String> Roles, System.Collections.Generic.IReadOnlyList<System.String> Permissions)
+  method Domovoy.Contracts.Security.AssistantTokenVerifyResult <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Security.AssistantTokenVerifyResult other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.Boolean& Valid, Domovoy.Contracts.Security.AssistantToken& Token, System.String& UserId, System.String& DisplayName, System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib, Version=9.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]& Roles, System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib, Version=9.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]& Permissions)
+  prop Domovoy.Contracts.Security.AssistantToken Token { get set }
+  prop System.Boolean Valid { get set }
+  prop System.Collections.Generic.IReadOnlyList<System.String> Permissions { get set }
+  prop System.Collections.Generic.IReadOnlyList<System.String> Roles { get set }
+  prop System.String DisplayName { get set }
+  prop System.String UserId { get set }
+
 Domovoy.Contracts.Security.AuthConstants
   const System.String PermissionClaim = "perm"
   const System.String RefreshAudience = "domovoy-refresh"
@@ -1217,6 +1304,13 @@ Domovoy.Contracts.Security.RefreshRequest
   method System.String ToString()
   method System.Void Deconstruct(System.String& RefreshToken)
   prop System.String RefreshToken { get set }
+
+Domovoy.Contracts.Security.RiskClasses
+  const System.String Confirm = "confirm"
+  const System.String Free = "free"
+  const System.String Owner = "owner"
+  field System.Collections.Generic.IReadOnlyList<System.String> Grantable
+  method System.Boolean IsGrantable(System.String value)
 
 Domovoy.Contracts.Security.Role
   ctor ()

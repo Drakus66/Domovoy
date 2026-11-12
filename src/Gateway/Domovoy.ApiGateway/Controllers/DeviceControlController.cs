@@ -57,18 +57,10 @@ public class DeviceControlController : ControllerBase
     }
 
     /// <summary>
-    /// Actor-string for the command's envelope source. When authentication is enforced the id comes from the
-    /// verified JWT subject (<c>sub</c>) — real attribution. When auth is off, the WebUI may still send a
-    /// <b>self-declared</b> local user (Epic 2E model) in the <c>X-Domovoy-User</c> header — "who of the household
-    /// is at this browser". Either way it's <c>user:{id}</c>; falling back to the anonymous <c>apigateway</c>.
+    /// Actor-string for the command's envelope source: <c>user:{id}</c> by the rule of <see cref="CommandActor"/>,
+    /// falling back to the anonymous <c>apigateway</c>.
     /// </summary>
-    private string CommandSource()
-    {
-        var userId = User.FindFirst("sub")?.Value
-                     ?? Request.Headers["X-Domovoy-User"].FirstOrDefault()?.Trim();
-        if (string.IsNullOrEmpty(userId) || userId.Length > 64 || userId.Contains(':')) return "apigateway";
-        return $"user:{userId}";
-    }
+    private string CommandSource() => CommandActor.User(this) ?? "apigateway";
 
     private static object? Normalize(JsonElement value) => value.ValueKind switch
     {

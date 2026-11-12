@@ -65,7 +65,7 @@ public interface ITelemetryStore
 public record EventLogRow(
     DateTime Timestamp, string DeviceId, string ZoneId, string Kind, string CapabilityId,
     object? OldValue, object? NewValue, string TriggerSource, string? TriggerId,
-    string? RuleId, string? DecisionId, string? Mode, string? CorrelationId);
+    string? RuleId, string? DecisionId, string? Mode, string? CorrelationId, string? Initiator = null);
 
 /// <summary>One flattened telemetry sample.</summary>
 public record TelemetryRow(

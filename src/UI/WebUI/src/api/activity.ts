@@ -8,7 +8,7 @@ export type ActivitySource = 'device' | 'automation' | 'block' | 'system';
 export type ActivitySeverity = 'info' | 'warn' | 'error';
 
 /** Coarse initiator bucket behind an activity row ("who kind of did it"). */
-export type TriggerKind = 'user' | 'rule' | 'device' | 'ml' | 'block' | 'presence';
+export type TriggerKind = 'user' | 'rule' | 'device' | 'ml' | 'block' | 'presence' | 'scene' | 'assistant';
 
 /** One unified activity row (matches DbGateway ActivityEntry, roadmap Epic 2G). */
 export interface ActivityEntry {
@@ -24,6 +24,10 @@ export interface ActivityEntry {
   triggerKind?: TriggerKind | string | null;
   triggerId?: string | null;
   triggerName?: string | null;
+  /** Who stands behind the actor (a person behind a scene, a token behind the assistant), when known. */
+  initiatorKind?: TriggerKind | string | null;
+  initiatorId?: string | null;
+  initiatorName?: string | null;
 }
 
 export interface ActivityQuery {

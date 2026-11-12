@@ -89,7 +89,11 @@
     "ml": "ML",
     "goTo": "Go to",
     "unknownName": "Name unknown",
-    "presenceHint": "The sensor that last saw presence before the mode switch"
+    "presenceHint": "The sensor that last saw presence before the mode switch",
+    "scene": "Scene",
+    "assistant": "Assistant",
+    "onBehalf": "On behalf of",
+    "assistantHint": "The command came through the house tools with an assistant token"
   },
   "relative": {
     "now": "just now",

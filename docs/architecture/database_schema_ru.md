@@ -52,14 +52,16 @@ store-интерфейсов (шов Mongo↔PostgreSQL) задокументи�
 
 ### `device_events` / `sensor_readings` — Mongo time-series feature store (P0-5, 1B)
 Append-only. `device_events` ([DeviceEventLog](../../src/Gateway/Domovoy.DbGateway/Models/DeviceEventLog.cs)) —
-дельта `oldValue→newValue` + `triggerSource` (user/rule/device/ml/block) + `ruleId`/`decisionId` + `mode`
-(1G) + зона; `sensor_readings` ([SensorReading](../../src/Gateway/Domovoy.DbGateway/Models/SensorReading.cs)) —
+дельта `oldValue→newValue` + `triggerSource` (user/rule/device/ml/block/scene/assistant) + `ruleId`/`decisionId` +
+`mode` (1G) + зона + `initiator` (кто стоит за источником: `user:{id}` за сценой, `assistant:mcp:{токен}`); `sensor_readings` ([SensorReading](../../src/Gateway/Domovoy.DbGateway/Models/SensorReading.cs)) —
 числовая телеметрия. TTL + индексы через `TimeSeriesInitializer` (`collMod`); агрегации `$dateTrunc`
 (minute/hour/day) + батч-эндпоинт (`aggregate/batch`, dashboard-fill); CSV-экспорт.
 
 ### `zones` — граф зон (P0-3)
-[Zone](../../src/Gateway/Domovoy.DbGateway/Models/Zone.cs): `Id`, `Name`, `ParentZoneId?`, `Kind`. CRUD +
-привязка устройства (`PUT /capability-devices/{id}/zone`).
+[Zone](../../src/Gateway/Domovoy.DbGateway/Models/Zone.cs): `Id`, `Name`, `ParentZoneId?`, `Kind`, `Access?`. CRUD +
+привязка устройства (`PUT /capability-devices/{id}/zone`). `Access` ([ZoneAccess](../../src/Common/Domovoy.Contracts/Home/ZoneAccess.cs):
+`AllowGuests`, `Residents` = `all`|`selected`, `UserIds`) — кто может управлять зоной; `null` — как у
+родителя. Пишется отдельно: `PUT /api/zones/{id}/access`.
 
 ### `automations` / `auto_history` — правила (1A) + история срабатываний
 [AutomationRule](../../src/Common/Domovoy.Contracts/Automations/AutomationRule.cs): `Triggers[]` (OR),
@@ -90,6 +92,12 @@ runtime-редактируемые задачи обучения (2P): что/н
 ### `users` / `roles` — модель ролей (2E, без enforcement)
 [User](../../src/Gateway/Domovoy.DbGateway/Models/User.cs) (без пароля/логина), [Role](../../src/Common/Domovoy.Contracts/Security/Role.cs)
 (`WellKnownPermissions`, `IsBuiltIn`). Засеяно `SecuritySeeder` (admin/resident/guest, идемпотентно).
+
+### `assistant_tokens` — токены инструментов дома (ассистент Ф1)
+[MongoAssistantTokenStore](../../src/Gateway/Domovoy.DbGateway/Stores/Mongo/MongoAssistantTokenStore.cs):
+[AssistantToken](../../src/Common/Domovoy.Contracts/Security/AssistantToken.cs) (`ActsAs` — `guest` или id
+пользователя, `ReadOnly`, `MaxRisk`, `RevokedAt?`, `LastUsedAt?`) + `SecretHash` (SHA-256 ключа, уникальный
+индекс). Сам ключ не хранится. См. [`../assistant_ru.md`](../assistant_ru.md).
 
 ### `dashboards` / `dashboard_prefs` — кастомные дашборды
 [DashboardDocument](../../src/Gateway/Domovoy.DbGateway/Models/DashboardDocument.cs) — вкладки-конструктор

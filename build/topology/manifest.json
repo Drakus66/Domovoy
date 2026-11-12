@@ -20,6 +20,14 @@
   ],
 
   "_versionComment": [
+    "v6 (2026-11-12): ассистент, Ф1. Новый сервис assistant-service под профилем assistant (по умолчанию",
+    "выключен; включение — COMPOSE_PROFILES=assistant в .env). Портов не публикует: /mcp ведёт nginx образа",
+    "webui, Caddy профиля edge его закрывает. Там же закрыты обходы прав: db-gateway 5001, MongoDB 27017 и",
+    "AMQP/управление RabbitMQ 5672/15672 слушают только loopback хоста (DOMOVOY_INTERNAL_BIND, по умолчанию",
+    "127.0.0.1; 0.0.0.0 — открыть для отладки). MQTT 1883 по-прежнему открыт в сеть — там устройства.",
+    "Полный up при переходе пересоздаёт mongodb, rabbitmq и db-gateway (сменилась привязка портов) — это",
+    "короткий перезапуск, данные в томах. Хуков нет. requires.topology: 6 — только у assistant-service.",
+    "",
     "v5 (2026-10-23): prometheus и mongodb-exporter возвращены из профиля monitoring в ядро. Посылка",
     "v4 «метрики никто не читает» была неверной: страница «Состояние» и индикатор живости служб в",
     "WebUI читают Prometheus через /api/metrics/* ApiGateway, плитка MongoDB — job mongodb-exporter.",
@@ -61,7 +69,7 @@
     "дефолтными учётными данными брокера, поэтому он объявляет requires.topology: 2."
   ],
 
-  "version": 5,
+  "version": 6,
   "minCompat": 1,
 
   "_assetsComment": [

@@ -50,8 +50,12 @@ services:
         condition: service_completed_successfully
     networks:
       - domovoy-network
+    # Bound to the host's loopback (topology v6): the gateway trusts the network and has no auth of its own,
+    # so from the LAN it would be a way around every right the api-gateway and the assistant enforce. Local
+    # tools on the host still reach it at localhost:5001; DOMOVOY_INTERNAL_BIND=0.0.0.0 in .env reopens it
+    # for debugging from another machine.
     ports:
-      - "5001:8080"
+      - "${DOMOVOY_INTERNAL_BIND:-127.0.0.1}:5001:8080"
     volumes:
       # Backup bundles (Epic 3A) live on the host so they survive containers and host migration.
       - ./data/backups:/app/backups
@@ -152,6 +156,34 @@ services:
       # - NOTIFICATIONS__NTFY__SERVERURL=http://ntfy:80
       # - NOTIFICATIONS__NTFY__TOPIC=${NTFY_TOPIC:-}
       # - NOTIFICATIONS__NTFY__TOKEN=${NTFY_TOKEN:-}
+    restart: unless-stopped
+
+  # House tools for assistants (assistant phase 1, opt-in profile): one catalog of tools over the house's
+  # APIs, served over MCP at /mcp to any client application. Enable with
+  #   COMPOSE_PROFILES=assistant in .env   (or: docker compose --profile assistant up -d assistant-service)
+  # Publishes no ports: the WebUI's nginx routes /mcp to it, so it is reachable on the house's own address
+  # and nowhere else (the Caddy edge refuses /mcp). Every request needs an assistant token (Settings → Assistant).
+  assistant-service:
+    container_name: assistant-service
+    image: ${DOCKER_REGISTRY-}assistant-service
+    profiles: ["assistant"]
+    build:
+      context: .
+      dockerfile: src/Services/Domovoy.AssistantService/Dockerfile
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      db-gateway:
+        condition: service_started
+    networks:
+      - domovoy-network
+    environment:
+      - RABBITMQ__HOSTNAME=rabbitmq
+      - RABBITMQ__PORT=5672
+      - RABBITMQ__USERNAME=${RABBITMQ_DEFAULT_USER}
+      - RABBITMQ__PASSWORD=${RABBITMQ_DEFAULT_PASS}
+      - ASSISTANT__DBGATEWAYBASEURL=http://db-gateway:8080
+      - SERILOG_MONGO_URI=mongodb://mongodb:27017/domovoy
     restart: unless-stopped
 
   # Self-hosted push server for off-LAN notifications (Epic 2O.4, opt-in profile). Enable with:
@@ -352,8 +384,9 @@ services:
     image: mongo:8.0
     networks:
       - domovoy-network
+    # Loopback only (topology v6) — see db-gateway. Mongo has no authentication here.
     ports:
-      - "27017:27017"
+      - "${DOMOVOY_INTERNAL_BIND:-127.0.0.1}:27017:27017"
     volumes:
       - mongodb_data:/data/db
     environment:
@@ -391,10 +424,12 @@ services:
     hostname: rabbitmq
     networks:
       - domovoy-network
+    # MQTT stays open to the LAN — that is where the devices are. AMQP and the management UI are the
+    # services' own bus: loopback only (topology v6), DOMOVOY_INTERNAL_BIND=0.0.0.0 reopens them.
     ports:
       - "1883:1883" # MQTT
-      - "5672:5672" # AMQP
-      - "15672:15672" # Management UI
+      - "${DOMOVOY_INTERNAL_BIND:-127.0.0.1}:5672:5672" # AMQP
+      - "${DOMOVOY_INTERNAL_BIND:-127.0.0.1}:15672:15672" # Management UI
     environment:
       - RABBITMQ_DEFAULT_USER=${RABBITMQ_DEFAULT_USER}
       - RABBITMQ_DEFAULT_PASS=${RABBITMQ_DEFAULT_PASS}

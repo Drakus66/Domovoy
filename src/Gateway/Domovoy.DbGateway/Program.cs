@@ -62,6 +62,9 @@ internal static class Program
             // subscribed to is ordinary domain state, not a special case.
             builder.Services.AddSingleton<Stores.IUpdateStore, Stores.Mongo.MongoUpdateStore>();
 
+            // Assistant tokens (assistant phase 1) — the same seam; the store keeps only the secret's hash.
+            builder.Services.AddSingleton<Stores.IAssistantTokenStore, Stores.Mongo.MongoAssistantTokenStore>();
+
             // Telemetry data-platform options (retention; roadmap Epic 1B).
             builder.Services.Configure<Config.TelemetryOptions>(
                 builder.Configuration.GetSection(Config.TelemetryOptions.SectionName));
@@ -166,6 +169,7 @@ internal static class Program
             app.MapDashboardEndpoints();
             app.MapBackupEndpoints();
             app.MapUpdateSettingsEndpoints();
+            app.MapAssistantTokenEndpoints();
             app.MapMetrics();
 
             // Health check endpoint

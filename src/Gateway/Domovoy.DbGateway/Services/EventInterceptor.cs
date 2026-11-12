@@ -93,7 +93,8 @@ public class EventInterceptor : BackgroundService
     private static readonly TimeSpan BridgeWatchdogInterval = TimeSpan.FromSeconds(30);
 
     private sealed record RecentCommand(
-        DateTime At, string TriggerSource, string? TriggerId, string? CorrelationId, IReadOnlyDictionary<string, object?> Set);
+        DateTime At, string TriggerSource, string? TriggerId, string? CorrelationId, IReadOnlyDictionary<string, object?> Set,
+        string? Initiator = null);
 
     public EventInterceptor(
         IMessageBus messageBus,
@@ -381,11 +382,12 @@ public class EventInterceptor : BackgroundService
 
         var (trigger, triggerId) = ParseTrigger(envelope.Source);
         var correlationId = envelope.CorrelationId ?? envelope.Id;
+        var initiator = SanitizeInitiator(envelope.Initiator);
         var normalizedSet = cmd.Set.ToDictionary(kv => kv.Key, kv => Normalize(kv.Value));
 
         // Remember the command so a state change arriving shortly after can be attributed to it.
         _recentCommands[cmd.DeviceId] = new RecentCommand(DateTime.UtcNow, trigger, triggerId, correlationId,
-            normalizedSet.ToDictionary(kv => kv.Key, kv => (object?)kv.Value));
+            normalizedSet.ToDictionary(kv => kv.Key, kv => (object?)kv.Value), initiator);
 
         try
         {
@@ -401,6 +403,7 @@ public class EventInterceptor : BackgroundService
                 RuleId = trigger == TriggerSources.Rule ? triggerId : null,
                 Mode = _currentMode,
                 CorrelationId = correlationId,
+                Initiator = initiator,
             }).ToList();
 
             await EventLog.InsertManyAsync(records);
@@ -488,6 +491,7 @@ public class EventInterceptor : BackgroundService
                 RuleId = commanded && recent!.TriggerSource == TriggerSources.Rule ? recent.TriggerId : null,
                 Mode = _currentMode,
                 CorrelationId = commanded ? recent!.CorrelationId : null,
+                Initiator = commanded ? recent!.Initiator : null,
             });
         }
 
@@ -607,6 +611,8 @@ public class EventInterceptor : BackgroundService
     {
         var s = source?.ToLowerInvariant() ?? string.Empty;
         var id = source is null ? null : SourceId(source);
+        // First: the substring checks below would read "assistant:mcp:…" by accident of its letters.
+        if (s.StartsWith(TriggerSources.Assistant + ":")) return (TriggerSources.Assistant, id);
         if (s.StartsWith("block")) return (TriggerSources.Block, id);
         if (s.Contains("ml")) return (TriggerSources.Ml, id);
         if (s.Contains("rule") || s.Contains("automation")) return (TriggerSources.Rule, id);
@@ -659,11 +665,14 @@ public class EventInterceptor : BackgroundService
     /// <c>block:{id}</c> → (block, id), <c>user:{userId}</c> (self-declared, Phase 3 auth pending) →
     /// (user, userId). A bare <c>apigateway</c> stays an anonymous user command.
     /// </summary>
-    private static (string Kind, string? Id) ParseTrigger(string? source)
+    public static (string Kind, string? Id) ParseTrigger(string? source)
     {
         if (string.IsNullOrEmpty(source)) return (TriggerSources.User, null);
         var s = source.ToLowerInvariant();
         var id = SourceId(source);
+        // The assistant's house tools publish as "assistant:{channel}:{actorId}" (assistant phase 1); the id is
+        // "{channel}:{actorId}". Checked first: the substring checks below would misread it by its letters.
+        if (s.StartsWith(TriggerSources.Assistant + ":")) return (TriggerSources.Assistant, id);
         // Control-block actuation is published as source "block:{id}" (Epic 1H BlockRuntime). Attribute it
         // to the block, not the user, so a thermostat/sequencer loop is distinguishable from manual actions.
         if (s.StartsWith("block")) return (TriggerSources.Block, id);
@@ -676,6 +685,14 @@ public class EventInterceptor : BackgroundService
         if (s.Contains("ml")) return (TriggerSources.Ml, id);
         // Commands today originate from user actions through the gateway.
         return (TriggerSources.User, null);
+    }
+
+    /// <summary>The initiator actor-string as stored: trimmed and bounded, so a sender cannot bloat every row.</summary>
+    private static string? SanitizeInitiator(string? initiator)
+    {
+        if (string.IsNullOrWhiteSpace(initiator)) return null;
+        var trimmed = initiator.Trim();
+        return trimmed.Length <= 160 ? trimmed : trimmed[..160];
     }
 
     /// <summary>The id part of an actor-string (<c>kind:id</c>), or null when there is none.</summary>
