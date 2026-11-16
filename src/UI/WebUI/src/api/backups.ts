@@ -27,6 +27,11 @@ export interface BackupListItem {
   collections: number | null;
   documents: number | null;
   valid: boolean;
+  /**
+   * ESPHome builder files in the bundle (db-api 7; absent from older gateways). Non-zero means the bundle
+   * carries the boards' secrets in the clear.
+   */
+  esphomeFiles?: number | null;
 }
 
 export interface BackupRunResult {
@@ -34,6 +39,7 @@ export interface BackupRunResult {
   sizeBytes: number;
   collections: number;
   documents: number;
+  esphomeFiles?: number;
 }
 
 export interface RestoreResult {
@@ -41,6 +47,8 @@ export interface RestoreResult {
   collections: number;
   documents: number;
   pluginSettings: number;
+  /** ESPHome builder files written back in place (db-api 7). */
+  esphomeFiles?: number;
   extrasStagingDirectory: string | null;
   /** True when the stack restart broadcast went out — the UI should expect a short outage. */
   restarting: boolean;

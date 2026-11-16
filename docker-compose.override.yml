@@ -21,3 +21,10 @@ services:
       - RABBITMQ__USERNAME=${RABBITMQ_DEFAULT_USER}
       - RABBITMQ__PASSWORD=${RABBITMQ_DEFAULT_PASS}
 
+  # ESPHome builder (profile `esphome`) in local development: Docker Desktop offers no host networking,
+  # so it runs on a bridge with a loopback port (DOMOVOY_INTERNAL_BIND reopens it). Boards are not found over mDNS here; localhost is a secure
+  # context, so flashing over the browser's WebSerial does work.
+  esphome:
+    network_mode: bridge
+    ports:
+      - "${DOMOVOY_INTERNAL_BIND:-127.0.0.1}:6052:6052"

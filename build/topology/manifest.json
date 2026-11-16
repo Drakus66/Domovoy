@@ -20,6 +20,17 @@
   ],
 
   "_versionComment": [
+    "v7 (2026-11-12): сборщик прошивок ESPHome (Программа ESP32, шаг Ш0). Новый сервис esphome под профилем",
+    "esphome (по умолчанию выключен; включение — COMPOSE_PROFILES=esphome в .env и обязательный",
+    "ESPHOME_PASSWORD, без него сборщик не стартует). Образ ghcr.io/esphome/esphome закреплён тегом и",
+    "поднимается релизом топологии. Host-сеть (mDNS, статус плат), порт 6052 на всех интерфейсах хоста —",
+    "только локальная сеть, на роутере не пробрасывать. Работает от uid 1654, как .NET-образы; одноразовый",
+    "esphome-permissions отдаёт ему ./data/esphome и тома esphome_cache (тулчейны) и esphome_build (сборки).",
+    "db-gateway монтирует ./data/esphome и кладёт конфиги в бэкап с восстановлением на место; volume-permissions",
+    "отдаёт каталог 1654, чтобы восстановление писало туда и при выключенном профиле. Хук create-dir готовит",
+    "каталог, куда владелец может положить свои YAML до первого запуска. requires.topology не поднимались:",
+    "db-gateway без нового тома просто не кладёт секцию esphome в бэкап.",
+    "",
     "v6 (2026-11-12): ассистент, Ф1. Новый сервис assistant-service под профилем assistant (по умолчанию",
     "выключен; включение — COMPOSE_PROFILES=assistant в .env). Портов не публикует: /mcp ведёт nginx образа",
     "webui, Caddy профиля edge его закрывает. Там же закрыты обходы прав: db-gateway 5001, MongoDB 27017 и",
@@ -69,7 +80,7 @@
     "дефолтными учётными данными брокера, поэтому он объявляет requires.topology: 2."
   ],
 
-  "version": 6,
+  "version": 7,
   "minCompat": 1,
 
   "_assetsComment": [
@@ -82,6 +93,7 @@
   ],
 
   "hooks": [
-    { "type": "remove-service", "name": "unified-device-service" }
+    { "type": "remove-service", "name": "unified-device-service" },
+    { "type": "create-dir", "path": "data/esphome" }
   ]
 }

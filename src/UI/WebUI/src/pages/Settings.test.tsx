@@ -154,6 +154,20 @@ describe('Settings page', () => {
     fireEvent.click(screen.getByText('Бэкапы'));
     expect(await screen.findByText('domovoy-backup-20260719-003000.zip')).toBeInTheDocument();
     expect(screen.getByDisplayValue('03:30')).toBeInTheDocument();
+    // A bundle without ESPHome configs raises no secrets warning.
+    expect(screen.queryByText(/секреты плат в открытом виде/)).not.toBeInTheDocument();
+  });
+
+  it('warns that bundles with ESPHome configs carry the boards’ secrets', async () => {
+    mockedBackups.list.mockResolvedValue([sampleBackup, {
+      ...sampleBackup, fileName: 'domovoy-backup-20261112-033000.zip', esphomeFiles: 5,
+    }]);
+    render(<Settings />);
+    await waitFor(() => expect(mockedBackups.list).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByText('Бэкапы'));
+    expect(await screen.findByText(/конфиги ESPHome: 5/)).toBeInTheDocument();
+    expect(screen.getByText(/секреты плат в открытом виде/)).toBeInTheDocument();
   });
 
   it('saves the backup schedule', async () => {

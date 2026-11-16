@@ -73,7 +73,9 @@
       "upload": "uploaded"
     },
     "busy": "A backup or restore is already running — try again shortly.",
-    "error": "The backup operation failed."
+    "error": "The backup operation failed.",
+    "esphomeFiles": "ESPHome configs: {{count}}",
+    "esphomeSecrets": "Bundles with ESPHome configs carry the boards' secrets in the clear: the Wi-Fi password and the encryption and OTA keys. Keep downloaded bundles as carefully as passwords."
   },
   "appearance": {
     "title": "Appearance",
@@ -251,5 +253,17 @@
       "create": "Could not issue the token.",
       "revoke": "Could not revoke the token."
     }
+  },
+  "esphome": {
+    "title": "ESPHome firmware",
+    "caption": "The ESPHome Device Builder beside Domovoy: ESP32 board configs, builds and over-the-air updates. Its configs and keys are part of the backup.",
+    "checking": "Checking whether the builder is running…",
+    "available": "The builder is running on this server.",
+    "open": "Open the builder",
+    "loginHint": "Sign in with ESPHOME_USERNAME and ESPHOME_PASSWORD from the installation's .env. The builder is reachable from the home network only.",
+    "unavailable": "The builder does not answer at {{url}}.",
+    "enableHint": "It is enabled by an installation profile: COMPOSE_PROFILES=esphome and an ESPHOME_PASSWORD in .env, then docker compose up -d.",
+    "remote": "The builder opens from the home network only, at http://<server address>:6052. It is unreachable from outside on purpose.",
+    "recheck": "Check again"
   }
 }

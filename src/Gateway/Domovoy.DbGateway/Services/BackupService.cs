@@ -20,7 +20,7 @@ namespace Domovoy.DbGateway.Services;
 /// <summary>
 /// Creates and restores full backup bundles (roadmap Epic 3A). A bundle is a zip with
 /// <c>manifest.json</c> + <c>collections/{name}.bson</c> (concatenated BSON documents, the mongodump
-/// <c>.bson</c> framing) + optional <c>plugin-settings/*.json</c> and <c>extras/**</c>. Dump/restore go
+/// <c>.bson</c> framing) + optional <c>plugin-settings/*.json</c>, <c>esphome/**</c> and <c>extras/**</c>. Dump/restore go
 /// through the MongoDB driver — the DbGateway is the only service talking to Mongo, and needing no
 /// <c>mongodump</c> binary keeps the container unchanged. Restore is manifest-driven: listed collections
 /// are dropped and re-created (time-series with their original options), so a restore on a clean stack
@@ -35,6 +35,19 @@ public sealed class BackupService
     private static readonly string[] ExcludedCollections = { "ops_logs" };
 
     private static readonly Regex FileNamePattern = new(@"^domovoy-backup-[A-Za-z0-9\-]+\.zip$", RegexOptions.Compiled);
+
+    /// <summary>
+    /// What of the ESPHome config directory stays out of a bundle: everything the builder downloads or
+    /// derives again on the next compile (external components, remote packages, IDE metadata) and the
+    /// toolchain/build trees, should a setup keep them under <c>/config</c> instead of the volumes.
+    /// </summary>
+    private static readonly string[] EsphomeSkippedDirectories =
+    {
+        ".esphome/build/", ".esphome/platformio/", ".esphome/external_components/", ".esphome/packages/",
+        ".esphome/idedata/",
+    };
+
+    private const string EsphomePrefix = "esphome/";
 
     private static readonly JsonSerializerOptions ManifestJson = new()
     {
@@ -68,11 +81,16 @@ public sealed class BackupService
     public sealed record BackupRunResult(string FileName, long SizeBytes, BackupManifest Manifest);
 
     public sealed record RestoreResult(
-        int Collections, long Documents, int PluginSettingsRestored, string? ExtrasStagingDirectory);
+        int Collections, long Documents, int PluginSettingsRestored, string? ExtrasStagingDirectory,
+        int EsphomeFilesRestored = 0);
 
+    /// <summary>
+    /// <paramref name="EsphomeFiles"/> — ESPHome builder files in the bundle (null for an unreadable one).
+    /// Non-zero means the bundle carries the boards' secrets in the clear.
+    /// </summary>
     public sealed record BackupListItem(
         string FileName, long SizeBytes, DateTime CreatedAt, string? Reason, int? Collections, long? Documents,
-        bool Valid);
+        bool Valid, int? EsphomeFiles = null);
 
     /// <summary>Dump every user collection (+ plugin settings + extra dirs) into a new bundle.</summary>
     public async Task<BackupRunResult> CreateBackupAsync(string reason, CancellationToken ct = default)
@@ -130,6 +148,7 @@ public sealed class BackupService
                     }
 
                     AddPluginSettings(zip, manifest);
+                    AddEsphome(zip, manifest);
                     AddExtras(zip, manifest);
 
                     var manifestEntry = zip.CreateEntry("manifest.json", CompressionLevel.Optimal);
@@ -172,6 +191,7 @@ public sealed class BackupService
         {
             using var zip = OpenBundle(path);
             var manifest = ReadValidManifest(zip);
+            var esphomeTargets = ResolveEsphomeTargets(zip);
 
             long totalDocs = 0;
             foreach (var info in manifest.Collections)
@@ -189,14 +209,16 @@ public sealed class BackupService
             }
 
             var settingsRestored = RestorePluginSettings(zip);
+            var esphomeRestored = RestoreEsphome(esphomeTargets);
             var extrasStaging = RestoreExtrasToStaging(zip, fileName);
 
             _logger.LogWarning(
-                "Backup {File} restored: {Collections} collections, {Documents} documents, {Plugins} plugin-settings files{Extras}",
-                fileName, manifest.Collections.Count, totalDocs, settingsRestored,
+                "Backup {File} restored: {Collections} collections, {Documents} documents, {Plugins} plugin-settings files, {Esphome} ESPHome files{Extras}",
+                fileName, manifest.Collections.Count, totalDocs, settingsRestored, esphomeRestored,
                 extrasStaging is null ? "" : $", extras staged at {extrasStaging}");
 
-            return new RestoreResult(manifest.Collections.Count, totalDocs, settingsRestored, extrasStaging);
+            return new RestoreResult(
+                manifest.Collections.Count, totalDocs, settingsRestored, extrasStaging, esphomeRestored);
         }
         finally
         {
@@ -223,7 +245,8 @@ public sealed class BackupService
                     manifest?.Reason,
                     manifest?.Collections.Count,
                     manifest?.Collections.Sum(c => c.Documents),
-                    Valid: manifest is not null));
+                    Valid: manifest is not null,
+                    EsphomeFiles: manifest?.Esphome.Count));
             }
             catch (Exception ex)
             {
@@ -415,6 +438,44 @@ public sealed class BackupService
         }
     }
 
+    /// <summary>
+    /// The ESPHome builder's config directory, whole except for what it re-downloads or re-derives
+    /// (<see cref="EsphomeSkippedDirectories"/>). Symbolic links are not followed: the bundle holds the
+    /// house's files, not whatever a link points at.
+    /// </summary>
+    private void AddEsphome(ZipArchive zip, BackupManifest manifest)
+    {
+        var dir = _options.EsphomeConfigDirectory;
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return;
+
+        var root = new DirectoryInfo(dir);
+        var walk = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            // An unreadable subdirectory is skipped rather than failing the whole backup.
+            IgnoreInaccessible = true,
+        };
+
+        foreach (var file in root.EnumerateFiles("*", walk))
+        {
+            var rel = Path.GetRelativePath(root.FullName, file.FullName).Replace('\\', '/');
+            if (EsphomeSkippedDirectories.Any(skip => rel.StartsWith(skip, StringComparison.Ordinal))) continue;
+
+            try
+            {
+                zip.CreateEntryFromFile(file.FullName, EsphomePrefix + rel, CompressionLevel.Optimal);
+                manifest.Esphome.Add(rel);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A file the gateway may not read (written by hand as another user) must not cost the whole
+                // backup; it is logged so the gap is visible.
+                _logger.LogWarning(ex, "ESPHome file {File} is not readable — left out of the bundle", rel);
+            }
+        }
+    }
+
     private void AddExtras(ZipArchive zip, BackupManifest manifest)
     {
         foreach (var dir in _options.IncludeDirectories.Where(Directory.Exists))
@@ -549,6 +610,74 @@ public sealed class BackupService
         }
 
         return entries.Count;
+    }
+
+    /// <summary>
+    /// Where each of the bundle's ESPHome files goes in the builder's config directory. Resolved before the
+    /// restore changes anything, so a bundle with a path escaping that directory is refused whole rather than
+    /// after the database was already replaced. Empty when the bundle has no ESPHome section or the gateway
+    /// has no directory configured for it.
+    /// </summary>
+    private List<(ZipArchiveEntry Entry, string Target)> ResolveEsphomeTargets(ZipArchive zip)
+    {
+        var entries = zip.Entries
+            .Where(e => e.FullName.StartsWith(EsphomePrefix, StringComparison.Ordinal) && e.Name.Length > 0)
+            .ToList();
+        if (entries.Count == 0) return new();
+
+        var dir = _options.EsphomeConfigDirectory;
+        if (string.IsNullOrWhiteSpace(dir))
+        {
+            _logger.LogWarning(
+                "Bundle contains {Count} ESPHome files but Backup:EsphomeConfigDirectory is not configured — skipped",
+                entries.Count);
+            return new();
+        }
+
+        var rootFull = Path.GetFullPath(dir);
+        var rootWithSeparator = Path.EndsInDirectorySeparator(rootFull) ? rootFull : rootFull + Path.DirectorySeparatorChar;
+
+        var targets = new List<(ZipArchiveEntry, string)>(entries.Count);
+        foreach (var entry in entries)
+        {
+            var target = Path.GetFullPath(Path.Combine(rootFull, entry.FullName[EsphomePrefix.Length..]));
+            if (!target.StartsWith(rootWithSeparator, StringComparison.Ordinal))
+                throw new BackupFormatException($"illegal path '{entry.FullName}' in bundle");
+            targets.Add((entry, target));
+        }
+
+        return targets;
+    }
+
+    /// <summary>
+    /// Writes the bundle's ESPHome files back over the builder's config directory. Files the bundle does not
+    /// carry are left alone. An existing file is removed before it is written: git objects in the builder's
+    /// history are read-only, and on Linux even their owner cannot open them for writing.
+    /// </summary>
+    private int RestoreEsphome(List<(ZipArchiveEntry Entry, string Target)> targets)
+    {
+        var restored = 0;
+        foreach (var (entry, target) in targets)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                if (File.Exists(target))
+                {
+                    File.SetAttributes(target, FileAttributes.Normal);
+                    File.Delete(target);
+                }
+                entry.ExtractToFile(target, overwrite: false);
+                restored++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The database is already restored at this point; one unwritable file must not undo that.
+                _logger.LogError(ex, "ESPHome file {File} could not be restored", entry.FullName);
+            }
+        }
+
+        return restored;
     }
 
     private string? RestoreExtrasToStaging(ZipArchive zip, string bundleFileName)

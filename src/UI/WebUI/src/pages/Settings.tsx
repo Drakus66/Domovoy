@@ -30,6 +30,7 @@ import PsychologyRoundedIcon from '@mui/icons-material/PsychologyRounded';
 import NotificationsActiveRoundedIcon from '@mui/icons-material/NotificationsActiveRounded';
 import SystemUpdateAltRoundedIcon from '@mui/icons-material/SystemUpdateAltRounded';
 import ForumRoundedIcon from '@mui/icons-material/ForumRounded';
+import DeveloperBoardRoundedIcon from '@mui/icons-material/DeveloperBoardRounded';
 import { settingsApi, GeocodeResult } from '../api/settings';
 import { securityApi, User } from '../api/security';
 import { backupsApi, BackupListItem, BackupSettings } from '../api/backups';
@@ -42,6 +43,7 @@ import NotificationSettingsEditor from '../components/settings/NotificationSetti
 import PowerTopologyEditor from '../components/settings/PowerTopologyEditor';
 import UpdatesEditor from '../components/settings/UpdatesEditor';
 import AssistantTokensEditor from '../components/settings/AssistantTokensEditor';
+import EsphomeBuilderCard from '../components/settings/EsphomeBuilderCard';
 
 // A collapsible settings card. Collapsed by default so a long section (e.g. the location
 // map) doesn't dominate the page — the header stays a compact, clickable summary row.
@@ -683,6 +685,7 @@ export default function Settings() {
                       new Date(b.createdAt).toLocaleString(),
                       formatBytes(b.sizeBytes),
                       b.reason ? t(`backups.reason.${b.reason}`, { defaultValue: b.reason }) : null,
+                      b.esphomeFiles ? t('backups.esphomeFiles', { count: b.esphomeFiles }) : null,
                       b.valid ? null : t('backups.invalid'),
                     ].filter(Boolean).join(' · ')}
                     primaryTypographyProps={{ variant: 'body2', sx: { wordBreak: 'break-all', pr: 10 } }}
@@ -690,6 +693,10 @@ export default function Settings() {
                 </ListItem>
               ))}
             </List>
+          )}
+          {/* ESPHome configs ride in the bundle with the boards' keys in the clear (ESP32 programme, step 0). */}
+          {backups.some((b) => (b.esphomeFiles ?? 0) > 0) && (
+            <Alert severity="warning" sx={{ mt: 1.5 }}>{t('backups.esphomeSecrets')}</Alert>
           )}
         </Section>
 
@@ -713,6 +720,17 @@ export default function Settings() {
           caption={t('assistant.caption')}
         >
           <AssistantTokensEditor />
+        </Section>
+
+        {/* ── ESPHome builder (ESP32 programme, step 0; compose profile `esphome`) ── */}
+        <Section
+          id="esphome"
+          lazy
+          icon={<DeveloperBoardRoundedIcon color="primary" />}
+          title={t('esphome.title')}
+          caption={t('esphome.caption')}
+        >
+          <EsphomeBuilderCard />
         </Section>
 
         {/* ── Tariff (Epic 3C) ─────────────────────────────────────── */}

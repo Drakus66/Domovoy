@@ -69,6 +69,7 @@ public static class BackupEndpoints
                         sizeBytes = result.SizeBytes,
                         collections = result.Manifest.Collections.Count,
                         documents = result.Manifest.Collections.Sum(c => c.Documents),
+                        esphomeFiles = result.Manifest.Esphome.Count,
                     });
                 }
                 catch (Exception ex) when (ex is not BackupBusyException and not OperationCanceledException)
@@ -113,6 +114,7 @@ public static class BackupEndpoints
                     collections = result.Collections,
                     documents = result.Documents,
                     pluginSettings = result.PluginSettingsRestored,
+                    esphomeFiles = result.EsphomeFilesRestored,
                     extrasStagingDirectory = result.ExtrasStagingDirectory,
                     restarting,
                 });

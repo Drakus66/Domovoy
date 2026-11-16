@@ -117,6 +117,100 @@ public sealed class BackupServiceTests
     }
 
     [Fact]
+    public async Task Esphome_configs_round_trip_in_place_without_build_trees()
+    {
+        var esphomeDir = NewTempDir();
+        var backupDir = NewTempDir();
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(esphomeDir, "kitchen.yaml"), "esphome:\n  name: kitchen\n");
+            await File.WriteAllTextAsync(Path.Combine(esphomeDir, "secrets.yaml"), "api_key: abc\n");
+            // The builder's git history: object files are read-only, as git writes them.
+            var gitObject = Path.Combine(esphomeDir, ".git", "objects", "ab", "cdef01");
+            Directory.CreateDirectory(Path.GetDirectoryName(gitObject)!);
+            await File.WriteAllTextAsync(gitObject, "blob");
+            File.SetAttributes(gitObject, FileAttributes.ReadOnly);
+            // Builder metadata is kept, build output and downloaded components are not.
+            var storage = Path.Combine(esphomeDir, ".esphome", "storage", "kitchen.yaml.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(storage)!);
+            await File.WriteAllTextAsync(storage, "{}");
+            var firmware = Path.Combine(esphomeDir, ".esphome", "build", "kitchen", "firmware.bin");
+            Directory.CreateDirectory(Path.GetDirectoryName(firmware)!);
+            await File.WriteAllBytesAsync(firmware, new byte[] { 0xE9 });
+            var external = Path.Combine(esphomeDir, ".esphome", "external_components", "x", "c.h");
+            Directory.CreateDirectory(Path.GetDirectoryName(external)!);
+            await File.WriteAllTextAsync(external, "//");
+
+            var service = NewService(backupDir, pluginDir: null, esphomeDir);
+            var run = await service.CreateBackupAsync("manual");
+
+            Assert.Equal(
+                new[] { ".esphome/storage/kitchen.yaml.json", ".git/objects/ab/cdef01", "kitchen.yaml", "secrets.yaml" },
+                run.Manifest.Esphome.OrderBy(x => x, StringComparer.Ordinal));
+            Assert.Equal(4, service.List().Single(b => b.FileName == run.FileName).EsphomeFiles);
+
+            // Wreck: a hand edit, a lost secrets file, a history object rewritten.
+            await File.WriteAllTextAsync(Path.Combine(esphomeDir, "kitchen.yaml"), "broken");
+            File.Delete(Path.Combine(esphomeDir, "secrets.yaml"));
+
+            var restore = await service.RestoreBackupAsync(run.FileName);
+
+            Assert.Equal(4, restore.EsphomeFilesRestored);
+            Assert.Equal("esphome:\n  name: kitchen\n", await File.ReadAllTextAsync(Path.Combine(esphomeDir, "kitchen.yaml")));
+            Assert.Equal("api_key: abc\n", await File.ReadAllTextAsync(Path.Combine(esphomeDir, "secrets.yaml")));
+            Assert.Equal("blob", await File.ReadAllTextAsync(gitObject));
+            // Files the bundle does not carry are left alone.
+            Assert.True(File.Exists(firmware));
+        }
+        finally
+        {
+            foreach (var file in Directory.EnumerateFiles(esphomeDir, "*", SearchOption.AllDirectories))
+                File.SetAttributes(file, FileAttributes.Normal);
+            Directory.Delete(esphomeDir, recursive: true);
+            Directory.Delete(backupDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Esphome_entry_escaping_the_config_directory_is_rejected()
+    {
+        var esphomeDir = NewTempDir();
+        var backupDir = NewTempDir();
+        // A collection the bundle lists: the restore would drop it, so it surviving proves the bundle was
+        // refused before anything changed.
+        var probe = _fx.Db.GetCollection<BsonDocument>("backup_guard_" + Guid.NewGuid().ToString("N"));
+        await probe.InsertOneAsync(new BsonDocument { { "_id", "kept" } });
+        try
+        {
+            const string fileName = "domovoy-backup-20990101-000000.zip";
+            using (var zip = System.IO.Compression.ZipFile.Open(
+                       Path.Combine(backupDir, fileName), System.IO.Compression.ZipArchiveMode.Create))
+            {
+                using (var w = new StreamWriter(zip.CreateEntry("manifest.json").Open()))
+                    await w.WriteAsync(
+                        $$"""{"formatVersion":1,"collections":[{"name":"{{probe.CollectionNamespace.CollectionName}}","documents":0}],"esphome":["ok.yaml","../evil.txt"]}""");
+                using (var w = new StreamWriter(zip.CreateEntry("esphome/ok.yaml").Open()))
+                    await w.WriteAsync("esphome:");
+                using (var w = new StreamWriter(zip.CreateEntry("esphome/../evil.txt").Open()))
+                    await w.WriteAsync("pwned");
+            }
+
+            var service = NewService(backupDir, pluginDir: null, esphomeDir);
+
+            await Assert.ThrowsAsync<BackupFormatException>(() => service.RestoreBackupAsync(fileName));
+            Assert.False(File.Exists(Path.Combine(Path.GetDirectoryName(esphomeDir)!, "evil.txt")));
+            Assert.False(File.Exists(Path.Combine(esphomeDir, "ok.yaml")));
+            Assert.Equal(1, await probe.CountDocumentsAsync(FilterDefinition<BsonDocument>.Empty));
+        }
+        finally
+        {
+            await _fx.Db.DropCollectionAsync(probe.CollectionNamespace.CollectionName);
+            Directory.Delete(esphomeDir, recursive: true);
+            Directory.Delete(backupDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Retention_keeps_only_the_newest_bundles()
     {
         var backupDir = NewTempDir();
@@ -176,9 +270,12 @@ public sealed class BackupServiceTests
         }
     }
 
-    private BackupService NewService(string backupDir, string? pluginDir) =>
+    private BackupService NewService(string backupDir, string? pluginDir, string? esphomeDir = null) =>
         new(_fx.Db,
-            Options.Create(new BackupOptions { Directory = backupDir, PluginSettingsDirectory = pluginDir }),
+            Options.Create(new BackupOptions
+            {
+                Directory = backupDir, PluginSettingsDirectory = pluginDir, EsphomeConfigDirectory = esphomeDir,
+            }),
             new TestEnvironment(),
             NullLogger<BackupService>.Instance);
 

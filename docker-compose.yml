@@ -61,6 +61,9 @@ services:
       - ./data/backups:/app/backups
       # Plugin settings (Epic 1C {plugins-root}/.settings) so bundles include them and restore puts them back.
       - ./plugins/.settings:/app/plugin-settings
+      # ESPHome builder configs (profile `esphome`, topology v7): bundled and restored in place. Mounted even
+      # with the profile off, so a bundle restored onto a fresh host brings the boards' keys back.
+      - ./data/esphome:/app/esphome-config
     environment:
       - RABBITMQ__HOSTNAME=rabbitmq
       - RABBITMQ__PORT=5672
@@ -71,6 +74,7 @@ services:
       - SERILOG_MONGO_URI=mongodb://mongodb:27017/domovoy
       - BACKUP__DIRECTORY=/app/backups
       - BACKUP__PLUGINSETTINGSDIRECTORY=/app/plugin-settings
+      - BACKUP__ESPHOMECONFIGDIRECTORY=/app/esphome-config
       # Bootstrap password for the initial 'admin' login user, seeded once on an empty users collection
       # (mobile-app / remote-access track). ⚠️ Set DOMOVOY_ADMIN_PASSWORD in .env; if unset it defaults to
       # 'admin' and the gateway logs a loud warning to change it before remote exposure.
@@ -252,12 +256,14 @@ services:
     volumes:
       - ./data/backups:/mnt/backups
       - ./plugins:/mnt/plugins
+      # topology v7: db-gateway restores ESPHome configs here even while the `esphome` profile is off.
+      - ./data/esphome:/mnt/esphome
     # Non-fatal on purpose: a filesystem that refuses chown (dev bind mounts on Windows) must not keep the
     # house down — the warning lands in this container's log.
     command:
       - sh
       - -c
-      - 'mkdir -p /mnt/plugins/.settings && chown 1654:1654 /mnt/backups /mnt/plugins /mnt/plugins/.settings || echo "WARNING: chown failed - backups and plugin installs may be denied"'
+      - 'mkdir -p /mnt/plugins/.settings && chown 1654:1654 /mnt/backups /mnt/plugins /mnt/plugins/.settings /mnt/esphome || echo "WARNING: chown failed - backups and plugin installs may be denied"'
     restart: "no"
 
   webui:
@@ -491,6 +497,65 @@ services:
       rabbitmq:
         condition: service_healthy
 
+  # ============ ESP32 firmware (opt-in profile `esphome`) ============
+
+  # ESPHome Device Builder as shipped upstream (ESP32 programme, step 0): writes, builds and flashes ESPHome
+  # boards over the air. Enable with
+  #   COMPOSE_PROFILES=esphome in .env   (several profiles: COMPOSE_PROFILES=assistant,esphome)
+  # and set ESPHOME_PASSWORD — without it the builder refuses to start. It listens on port 6052 of the host
+  # (ESPHOME_BIND: an address or an interface name such as eth0; every interface by default). The house
+  # network is where it belongs — never forward that port on the router; the Caddy edge does not route to it.
+  # Host networking, as in the Home Assistant add-on: it finds boards over mDNS and sees which are online.
+  # Configs, secrets.yaml and the builder's git history live in ./data/esphome — a section of the Epic 3A
+  # backup, restored in place. Toolchains (/cache) and build trees (/build) are volumes outside the backup:
+  # both are re-downloadable/re-buildable and take gigabytes.
+  # Runs as uid 1654 like the .NET images, so db-gateway can read and restore every file it writes.
+  # The tag is pinned here and raised by a topology release, never `latest`.
+  esphome:
+    image: ghcr.io/esphome/esphome:2026.10.2
+    container_name: esphome
+    profiles: ["esphome"]
+    network_mode: host
+    user: "1654:1654"
+    command: ["dashboard", "/config", "--host", "${ESPHOME_BIND:-0.0.0.0}"]
+    depends_on:
+      esphome-permissions:
+        condition: service_completed_successfully
+    volumes:
+      - ./data/esphome:/config
+      - esphome_cache:/cache
+      - esphome_build:/build
+    environment:
+      # uid 1654 has no home in the image; PlatformIO and git want a writable one.
+      - HOME=/cache/home
+      # Boards whose YAML sets no `time: timezone:` get the builder's zone at compile time.
+      - TZ=${ESPHOME_TZ:-UTC}
+      - ESPHOME_USERNAME=${ESPHOME_USERNAME:-admin}
+      - ESPHOME_PASSWORD=${ESPHOME_PASSWORD:-}
+      # The remote-build peer link (port 6055: Noise-encrypted, paired builders only) binds alike. It
+      # listens from the start, whatever its --help says about enabling remote builds in the settings.
+      - ESPHOME_REMOTE_BUILD_HOST=${ESPHOME_BIND:-0.0.0.0}
+    restart: unless-stopped
+
+  # One-shot for the `esphome` profile: hands the config directory and the two volumes to uid 1654 (Docker
+  # creates them as root). Recursive on the config directory so that configs copied in by hand as root —
+  # for example a Home Assistant `esphome` folder — become editable by the builder.
+  esphome-permissions:
+    image: alpine:3.22
+    container_name: esphome-permissions
+    profiles: ["esphome"]
+    user: root
+    network_mode: none
+    volumes:
+      - ./data/esphome:/mnt/config
+      - esphome_cache:/mnt/cache
+      - esphome_build:/mnt/build
+    command:
+      - sh
+      - -c
+      - 'mkdir -p /mnt/cache/home && chown -R 1654:1654 /mnt/config /mnt/cache/home && chown 1654:1654 /mnt/cache /mnt/build || echo "WARNING: chown failed - the ESPHome builder may not be able to write"'
+    restart: "no"
+
 configs:
   # Inline, so the topology bundle needs no extra asset on the host.
   rabbitmq_enabled_plugins:
@@ -503,3 +568,5 @@ volumes:
   caddy_data:
   caddy_config:
   ntfy_data:
+  esphome_cache:
+  esphome_build:

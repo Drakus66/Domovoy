@@ -2,6 +2,13 @@
 /.idea/
 /.vs/
 .claude/settings.local.json
+
+# Служебные папки сторонних IDE и AI-инструментов — локальное состояние, не исходники.
+# (.github и .claude/agents остаются в репозитории намеренно.)
+/.agent/
+/.vscode/
+/.kiro/
+/.qoder/
 **/bin/
 **/obj/
 *.log
@@ -32,6 +39,8 @@ data/zigbee2mqtt/database.db
 /data/backups/
 # SSH reverse-tunnel key material (Этап 3c autossh) — private keys, never commit.
 /data/autossh/
+# ESPHome builder (profile `esphome`) — board configs with their secrets and the builder's keys, never commit.
+/data/esphome/
 CLAUDE.md
 
 # Generated release-topology bundle (Epic 3K) — built by build/tools/gen-topology.mjs in CI.
