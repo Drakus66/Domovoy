@@ -46,7 +46,7 @@
   "topology": {
     "image": "topology",
     "_comment": "Держать в согласии с build/topology/manifest.json — там же и обоснование версии.",
-    "version": 7,
+    "version": 8,
     "minCompat": 1,
     "_pathsComment": [
       "Инструменты сборки бандла входят сюда наравне с его содержимым: они определяют не только",
@@ -136,8 +136,9 @@
       "dockerfile": "src/Services/Domovoy.PluginSupervisor/Dockerfile",
       "context": ".",
       "runtime": "dotnet",
-      "version": "1.2",
-      "bus": { "speaks": 3, "understands": 3 },
+      "version": "1.3",
+      "_busComment": "bus.speaks 5: встроенный плагин Shelly (Ш4) публикует инвентарь прошивок FirmwareInventoryReportedV1 (шина v5).",
+      "bus": { "speaks": 5, "understands": 3 },
       "provides": {},
       "requires": { "rest-api": 1 },
       "_pathsComment": [

@@ -238,6 +238,12 @@ services:
       - RABBITMQ__USERNAME=${RABBITMQ_DEFAULT_USER}
       - RABBITMQ__PASSWORD=${RABBITMQ_DEFAULT_PASS}
       - COMMUTE__SETTINGSBASEURL=http://api-gateway:8080
+      # topology v8: брокер устройств для плагина Shelly (Ш4) — тот же контур, что у connectivity-service.
+      # Без этих полей плагин берёт адрес и учётные данные шины (в эталонной установке это один RabbitMQ).
+      - MQTT__BROKER=rabbitmq
+      - MQTT__PORT=1883
+      - MQTT__USERNAME=${RABBITMQ_DEFAULT_USER}
+      - MQTT__PASSWORD=${RABBITMQ_DEFAULT_PASS}
     depends_on:
       rabbitmq:
         condition: service_healthy

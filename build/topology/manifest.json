@@ -20,6 +20,11 @@
   ],
 
   "_versionComment": [
+    "v8 (2026-11-17): плагин Shelly (Программа ESP32, Ш4 / Эпик 4R) — у plugin-supervisor появились MQTT__BROKER,",
+    "MQTT__PORT, MQTT__USERNAME, MQTT__PASSWORD: брокер устройств для плагинов, тот же контур, что у",
+    "connectivity-service. Плагины наследуют окружение супервизора. requires.topology не поднимались: без этих",
+    "полей плагин Shelly берёт адрес и учётные данные шины — в эталонной установке это тот же RabbitMQ.",
+    "",
     "v7 (2026-11-12): сборщик прошивок ESPHome (Программа ESP32, шаг Ш0). Новый сервис esphome под профилем",
     "esphome (по умолчанию выключен; включение — COMPOSE_PROFILES=esphome в .env и обязательный",
     "ESPHOME_PASSWORD, без него сборщик не стартует). Образ ghcr.io/esphome/esphome закреплён тегом и",
@@ -80,7 +85,7 @@
     "дефолтными учётными данными брокера, поэтому он объявляет requires.topology: 2."
   ],
 
-  "version": 7,
+  "version": 8,
   "minCompat": 1,
 
   "_assetsComment": [

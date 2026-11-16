@@ -30,6 +30,9 @@
 # and at which version. Host state, not source — and committing it would resurrect plugins the owner
 # deleted, which the seeder deliberately avoids.
 /plugins/.builtin-state.json
+# Плагины, которые раскладывает сам супервизор из своего образа (Ш4): манифест живёт в
+# src/Plugins/<проект>/plugin.json, копия в ./plugins — состояние хоста.
+/plugins/shelly/
 
 data/zigbee2mqtt/state.json
 data/zigbee2mqtt/coordinator_backup.json
