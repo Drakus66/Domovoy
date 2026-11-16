@@ -44,6 +44,7 @@ import PowerTopologyEditor from '../components/settings/PowerTopologyEditor';
 import UpdatesEditor from '../components/settings/UpdatesEditor';
 import AssistantTokensEditor from '../components/settings/AssistantTokensEditor';
 import EsphomeBuilderCard from '../components/settings/EsphomeBuilderCard';
+import FirmwareInventoryTable from '../components/settings/FirmwareInventoryTable';
 
 // A collapsible settings card. Collapsed by default so a long section (e.g. the location
 // map) doesn't dominate the page — the header stays a compact, clickable summary row.
@@ -722,7 +723,8 @@ export default function Settings() {
           <AssistantTokensEditor />
         </Section>
 
-        {/* ── ESPHome builder (ESP32 programme, step 0; compose profile `esphome`) ── */}
+        {/* ── Device firmware: inventory of boards (Epic 4O phase 1) + the ESPHome builder (ESP32 step 0;
+             compose profile `esphome`) ── */}
         <Section
           id="esphome"
           lazy
@@ -730,6 +732,8 @@ export default function Settings() {
           title={t('esphome.title')}
           caption={t('esphome.caption')}
         >
+          <FirmwareInventoryTable />
+          <Typography variant="subtitle2" mt={3} mb={1}>{t('esphome.builderTitle')}</Typography>
           <EsphomeBuilderCard />
         </Section>
 

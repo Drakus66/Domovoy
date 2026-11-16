@@ -295,5 +295,21 @@
     "zone": "Zone",
     "lastSeen": "Updated",
     "open": "Open"
+  },
+  "firmware": {
+    "version": "Firmware",
+    "unknown": "version not reported",
+    "hardware": "Chip & board",
+    "address": "Address",
+    "update": "Update",
+    "board": "Board",
+    "shared_one": "“{{name}}”, with {{count}} more device",
+    "shared_other": "“{{name}}”, with {{count}} more devices",
+    "method": {
+      "ota": "over the air",
+      "manual": "by hand, over a cable",
+      "unknown": "unknown"
+    },
+    "sleepy": "when it wakes"
   }
 }

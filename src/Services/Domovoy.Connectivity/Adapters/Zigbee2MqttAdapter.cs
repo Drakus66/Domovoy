@@ -20,6 +20,7 @@ public class Zigbee2MqttAdapter : IProtocolAdapter
     private readonly ILogger<Zigbee2MqttAdapter> _logger;
     private readonly ZigbeeBridgeCache _cache;
     private readonly IMessageBus _messageBus;
+    private readonly FirmwareInventoryPublisher _firmware;
     private IMqttClient? _mqttClient;
 
     // Per-device capability binding (z2m exposes → capabilities + codec). Indexed by friendly name
@@ -40,11 +41,13 @@ public class Zigbee2MqttAdapter : IProtocolAdapter
     public Zigbee2MqttAdapter(
         ILogger<Zigbee2MqttAdapter> logger,
         ZigbeeBridgeCache cache,
-        IMessageBus messageBus)
+        IMessageBus messageBus,
+        FirmwareInventoryPublisher firmware)
     {
         _logger = logger;
         _cache = cache;
         _messageBus = messageBus;
+        _firmware = firmware;
     }
 
     public async Task StartAsync(IMqttClient mqttClient, CancellationToken token)
@@ -325,6 +328,10 @@ public class Zigbee2MqttAdapter : IProtocolAdapter
             if (!interviewCompleted) continue;
 
             await PublishCapabilityDiscoveryAsync(device, friendlyName, ieee, model, vendor);
+
+            // Firmware inventory (Epic 4O): version + whether Zigbee2MQTT can update it over the air.
+            if (Zigbee2MqttFirmware.TryRead(device, Name) is { } target)
+                await _firmware.ReportAsync(target, $"connectivity/{Name}");
         }
 
         _cache.UpdateDevices(cacheDevices);

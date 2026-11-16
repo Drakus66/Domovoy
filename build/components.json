@@ -71,8 +71,12 @@
       "context": ".",
       "runtime": "dotnet",
       "version": "1.2",
-      "bus": { "speaks": 3, "understands": 3 },
-      "provides": { "db-api": { "version": 7, "minCompat": 1 } },
+      "_comment": [
+        "Шина v5: принимает инвентарь прошивок (FirmwareInventoryReportedV1, Эпик 4O Ф1) — добавление.",
+        "db-api 8: GET /api/firmware/targets и /api/firmware/targets/by-device/{id}."
+      ],
+      "bus": { "speaks": 5, "understands": 3 },
+      "provides": { "db-api": { "version": 8, "minCompat": 1 } },
       "requires": {},
       "paths": ["src/Gateway/Domovoy.DbGateway/**"]
     },
@@ -95,7 +99,8 @@
       "context": ".",
       "runtime": "dotnet",
       "version": "1.2",
-      "bus": { "speaks": 3, "understands": 3 },
+      "_comment": "Шина v5: публикует инвентарь прошивок плат (FirmwareInventoryReportedV1, Эпик 4O Ф1) — добавление.",
+      "bus": { "speaks": 5, "understands": 3 },
       "provides": {},
       "requires": { "topology": 2 },
       "paths": ["src/Services/Domovoy.Connectivity/**"]
@@ -120,8 +125,9 @@
       "runtime": "dotnet",
       "version": "1.2",
       "bus": { "speaks": 4, "understands": 3 },
-      "provides": { "rest-api": { "version": 4, "minCompat": 1 } },
-      "requires": { "db-api": 6, "automation-api": 1, "updater-api": 1, "topology": 3 },
+      "_comment": "rest-api 5: GET /api/firmware/targets[/by-device/{id}] — инвентарь прошивок (Эпик 4O Ф1), из db-api 8.",
+      "provides": { "rest-api": { "version": 5, "minCompat": 1 } },
+      "requires": { "db-api": 8, "automation-api": 1, "updater-api": 1, "topology": 3 },
       "paths": ["src/Gateway/Domovoy.ApiGateway/**"]
     },
     {
@@ -151,7 +157,7 @@
       "version": "1.2",
       "bus": null,
       "provides": {},
-      "requires": { "rest-api": 4 },
+      "requires": { "rest-api": 5 },
       "paths": ["src/UI/WebUI/**"]
     },
     {

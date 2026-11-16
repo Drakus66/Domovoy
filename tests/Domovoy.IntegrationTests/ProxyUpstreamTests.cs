@@ -29,6 +29,7 @@ public sealed class ProxyUpstreamTests
         ["CapabilityDevicesController"] = "db-gateway",
         ["DashboardsController"] = "db-gateway",
         ["EnergyController"] = "db-gateway",
+        ["FirmwareController"] = "db-gateway",
         ["HistoryController"] = "db-gateway",
         ["HomeStoryController"] = "db-gateway",
         ["MlController"] = "db-gateway",

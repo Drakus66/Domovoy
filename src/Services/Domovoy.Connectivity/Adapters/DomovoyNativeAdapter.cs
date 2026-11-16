@@ -6,6 +6,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
+using Domovoy.Connectivity.Services;
 using Domovoy.Contracts.Devices;
 using Domovoy.Contracts.Messaging;
 using Domovoy.Contracts.Native;
@@ -32,7 +33,11 @@ public class DomovoyNativeAdapter : IProtocolAdapter
 
     private readonly ILogger<DomovoyNativeAdapter> _logger;
     private readonly IMessageBus _messageBus;
+    private readonly FirmwareInventoryPublisher _firmware;
     private IMqttClient? _mqttClient;
+
+    // Boards as firmware targets (Epic 4O): the version announced per device belongs to its hub.
+    private readonly NativeHubInventory _boards = new();
 
     // Logical device id -> hardware id, to build the device's /set topic when a command arrives.
     private readonly ConcurrentDictionary<Guid, string> _hwIdByDeviceId = new();
@@ -43,10 +48,12 @@ public class DomovoyNativeAdapter : IProtocolAdapter
 
     public string Name => NativeProtocol.AdapterSource;
 
-    public DomovoyNativeAdapter(ILogger<DomovoyNativeAdapter> logger, IMessageBus messageBus)
+    public DomovoyNativeAdapter(
+        ILogger<DomovoyNativeAdapter> logger, IMessageBus messageBus, FirmwareInventoryPublisher firmware)
     {
         _logger = logger;
         _messageBus = messageBus;
+        _firmware = firmware;
     }
 
     public async Task StartAsync(IMqttClient mqttClient, CancellationToken token)
@@ -149,6 +156,8 @@ public class DomovoyNativeAdapter : IProtocolAdapter
         await _messageBus.PublishAsync(BusTopology.DiscoveryExchange, BusTopology.DeviceDiscoveredKey, envelope);
         _logger.LogInformation("Native device announced: '{Name}' ({DeviceId}) caps=[{Caps}]",
             announce.Name, deviceId, string.Join(", ", announce.Capabilities.Select(c => c.Id)));
+
+        await _firmware.ReportAsync(_boards.Record(announce, deviceId), $"connectivity/{Name}");
     }
 
     private async Task HandleStateAsync(string topic, string payload)

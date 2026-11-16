@@ -37,6 +37,10 @@ internal static class Program
             builder.Services.AddSingleton<ZigbeeBridgeCache>();
 
             // Register Adapters
+            // Firmware inventory (Epic 4O phase 1): adapters report boards, the publisher puts them on the bus.
+            builder.Services.AddSingleton<FirmwareInventoryPublisher>();
+            builder.Services.AddHostedService(sp => sp.GetRequiredService<FirmwareInventoryPublisher>());
+
             builder.Services.AddSingleton<IProtocolAdapter, DomovoyNativeAdapter>();
             builder.Services.AddSingleton<IProtocolAdapter, Zigbee2MqttAdapter>();
             builder.Services.AddSingleton<IProtocolAdapter, EspHomeMqttAdapter>(); // Epic 2J: ESP32/ESP8266 via ESPHome + MQTT

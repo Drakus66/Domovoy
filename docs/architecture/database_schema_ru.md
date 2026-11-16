@@ -99,6 +99,14 @@ runtime-редактируемые задачи обучения (2P): что/н
 пользователя, `ReadOnly`, `MaxRisk`, `RevokedAt?`, `LastUsedAt?`) + `SecretHash` (SHA-256 ключа, уникальный
 индекс). Сам ключ не хранится. См. [`../assistant_ru.md`](../assistant_ru.md).
 
+### `firmware_targets` — инвентарь прошивок плат (4O Ф1)
+[MongoFirmwareStore](../../src/Gateway/Domovoy.DbGateway/Stores/Mongo/MongoFirmwareStore.cs): снимок
+[FirmwareTargetV1](../../src/Common/Domovoy.Contracts/Firmware/FirmwareContracts.cs) по `_id` = `TargetId`
+(`esphome:<mac>` / `native:<hub>` / `zigbee:<ieee>`) — `DeviceIds` (строками, индекс), версия, чип/плата,
+адрес, `UpdateMethod` (`ota`/`manual`), `Sleepy` + `FirstSeenAt`/`ReportedAt`. Пишет
+`FirmwareInventoryConsumer` из обменника `domovoy.firmware`; снимок адаптера заменяет прежний целиком.
+Только чтение: `GET /api/firmware/targets`, `/api/firmware/targets/by-device/{id}`.
+
 ### `dashboards` / `dashboard_prefs` — кастомные дашборды
 [DashboardDocument](../../src/Gateway/Domovoy.DbGateway/Models/DashboardDocument.cs) — вкладки-конструктор
 (пикер+секции, 4+ типа элементов, включая **сцена-плитка** — 3B, НЕ закоммичено); `dashboard_prefs` —

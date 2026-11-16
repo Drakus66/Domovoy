@@ -29,6 +29,8 @@ import { describeDevice } from './deviceVisuals';
 import { deviceLabel, autoDeviceName, isCrypticName } from './deviceNaming';
 import EnergyProfileEditor from './EnergyProfileEditor';
 import LoadSheddingProfileEditor from './LoadSheddingProfileEditor';
+import TechRow from './TechRow';
+import DeviceFirmwareRows from './DeviceFirmwareRows';
 import { fmtDateTime } from '../../i18n/format';
 import TelemetryChart from '../charts/TelemetryChart';
 import TriggerChip from '../common/TriggerChip';
@@ -462,6 +464,8 @@ function DrawerBody({
                 {device.lastUpdated && (
                   <TechRow label={t('tech.updated')} value={fmtDateTime(device.lastUpdated)} />
                 )}
+                {/* Firmware of the board behind the device (Epic 4O inventory); nothing when none was reported. */}
+                <DeviceFirmwareRows deviceId={device.id} />
               </Stack>
             </Section>
           </>
@@ -493,20 +497,5 @@ function Section({ title, action, children }: { title: string; action?: React.Re
       </Stack>
       {children}
     </Box>
-  );
-}
-
-/** Label/value line for the technical block — long ids wrap instead of widening the panel. */
-function TechRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
-  return (
-    <Stack direction="row" spacing={1} alignItems="baseline">
-      <Typography variant="caption" color="text.secondary" sx={{ minWidth: 104, flexShrink: 0 }}>{label}</Typography>
-      <Typography
-        variant="caption"
-        sx={{ wordBreak: 'break-all', fontFamily: mono ? 'monospace' : undefined }}
-      >
-        {value}
-      </Typography>
-    </Stack>
   );
 }

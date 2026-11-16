@@ -255,8 +255,8 @@
     }
   },
   "esphome": {
-    "title": "ESPHome firmware",
-    "caption": "The ESPHome Device Builder beside Domovoy: ESP32 board configs, builds and over-the-air updates. Its configs and keys are part of the backup.",
+    "title": "Device firmware",
+    "caption": "Which boards the house has and what firmware they run: ESPHome, Domovoy boards, Zigbee. Below — the ESPHome builder beside Domovoy; its configs and keys are part of the backup.",
     "checking": "Checking whether the builder is running…",
     "available": "The builder is running on this server.",
     "open": "Open the builder",
@@ -264,6 +264,34 @@
     "unavailable": "The builder does not answer at {{url}}.",
     "enableHint": "It is enabled by an installation profile: COMPOSE_PROFILES=esphome and an ESPHOME_PASSWORD in .env, then docker compose up -d.",
     "remote": "The builder opens from the home network only, at http://<server address>:6052. It is unreachable from outside on purpose.",
-    "recheck": "Check again"
+    "recheck": "Check again",
+    "builderTitle": "ESPHome builder"
+  },
+  "firmware": {
+    "empty": "No board has reported its firmware yet. ESPHome boards with MQTT, Domovoy boards and Zigbee devices show up here by themselves.",
+    "loadError": "Could not load the firmware list.",
+    "retry": "Retry",
+    "refresh": "Refresh",
+    "table": {
+      "board": "Board",
+      "version": "Version",
+      "hardware": "Chip & board",
+      "address": "Address",
+      "update": "Update",
+      "devices": "Devices"
+    },
+    "source": {
+      "EspHome": "ESPHome",
+      "DomovoyNative": "Domovoy board",
+      "Zigbee2Mqtt": "Zigbee",
+      "OpenMQTTGateway": "OpenMQTTGateway",
+      "MqttDiscovery": "MQTT discovery"
+    },
+    "method": {
+      "ota": "over the air",
+      "manual": "by hand, over a cable",
+      "unknown": "unknown"
+    },
+    "sleepy": "when it wakes"
   }
 }

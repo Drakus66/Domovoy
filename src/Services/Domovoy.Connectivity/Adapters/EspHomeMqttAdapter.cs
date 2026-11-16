@@ -4,7 +4,9 @@
 
 using System.Collections.Concurrent;
 
+using Domovoy.Connectivity.Services;
 using Domovoy.Contracts.Devices;
+using Domovoy.Contracts.Firmware;
 using Domovoy.Contracts.Messaging;
 using Domovoy.MessageBus;
 
@@ -13,7 +15,10 @@ using MQTTnet;
 namespace Domovoy.Connectivity.Adapters;
 
 /// <summary>
-/// Adapter for ESP32/ESP8266 boards running ESPHome with its <c>mqtt:</c> component (roadmap Epic 2J). It
+/// Adapter for Home-Assistant MQTT Discovery (roadmap Epic 2J; generalized in 2J v2, ESP32 step 2) — first of
+/// all ESP32/ESP8266 boards running ESPHome with its <c>mqtt:</c> component, and any other publisher of the same
+/// discovery (OpenMQTTGateway, vendor firmwares), each device under its own source (<see cref="HaDiscoverySources"/>);
+/// Zigbee2MQTT's HA integration is skipped, its devices are the Zigbee adapter's. It
 /// speaks Home-Assistant MQTT Discovery: each entity announces a retained config on
 /// <c>homeassistant/&lt;component&gt;/[&lt;node&gt;/]&lt;object_id&gt;/config</c>, which the adapter turns into
 /// capabilities via <see cref="EspHomeCodec"/> and publishes as a single <see cref="DeviceDiscoveredV1"/> per
@@ -36,6 +41,7 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
 
     private readonly ILogger<EspHomeMqttAdapter> _logger;
     private readonly IMessageBus _messageBus;
+    private readonly FirmwareInventoryPublisher _firmware;
     private IMqttClient? _mqttClient;
 
     // deviceKey (board identifier) → aggregated device. One board fronts many entities as one device.
@@ -47,15 +53,27 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
     private readonly ConcurrentDictionary<string, StateBinding> _channelByStateTopic = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, AvailBinding> _availByTopic = new(StringComparer.Ordinal);
 
+    // HA update entities: topic → the board it reports for (Epic 4O inventory); per-board firmware signals; MACs
+    // that answered the ESPHome discover request (they are ESPHome whatever their discovery config says).
+    private readonly ConcurrentDictionary<string, UpdateBinding> _updateByTopic = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, HaBoardFirmware> _boards = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, FirmwareTargetV1> _esphomeReplies = new(StringComparer.Ordinal);
+
     // Topics we've claimed (so CanHandleTopic routes them) and dynamically subscribed to (dedup).
     private readonly ConcurrentDictionary<string, byte> _ownedTopics = new(StringComparer.Ordinal);
 
+    // Learned topics that are MQTT filters ("+/+/BTtoMQTT/<id>" — OpenMQTTGateway lets any gateway report a sensor):
+    // an inbound topic is routed to every binding whose filter it matches.
+    private readonly ConcurrentDictionary<string, byte> _wildcardTopics = new(StringComparer.Ordinal);
+
     public string Name => "EspHome";
 
-    public EspHomeMqttAdapter(ILogger<EspHomeMqttAdapter> logger, IMessageBus messageBus)
+    public EspHomeMqttAdapter(
+        ILogger<EspHomeMqttAdapter> logger, IMessageBus messageBus, FirmwareInventoryPublisher firmware)
     {
         _logger = logger;
         _messageBus = messageBus;
+        _firmware = firmware;
     }
 
     public async Task StartAsync(IMqttClient mqttClient, CancellationToken token)
@@ -82,20 +100,32 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
 
     public Task StopAsync(CancellationToken token) => Task.CompletedTask;
 
-    /// <summary>(Re)subscribes the ESPHome discovery/state topics; re-run on every reconnect.</summary>
+    /// <summary>
+    /// (Re)subscribes the ESPHome discovery/state topics and the boards' discover replies; re-run on every
+    /// reconnect. Then asks every board to answer (Epic 4O inventory): the replies are retained, but RabbitMQ
+    /// does not redeliver retained messages to a wildcard subscription, so the request is what refills it.
+    /// </summary>
     public async Task SubscribeAsync(IMqttClient mqttClient, CancellationToken token)
     {
         var options = new MqttClientSubscribeOptionsBuilder()
             .WithTopicFilter(DiscoveryPrefix + "#")
             .WithTopicFilter(StatePrefix + "#")
+            .WithTopicFilter(EspHomeFirmware.ReplyPrefix + "+")
             .Build();
         await mqttClient.SubscribeAsync(options, token);
+
+        await mqttClient.PublishAsync(new MqttApplicationMessageBuilder()
+            .WithTopic(EspHomeFirmware.RequestTopic)
+            .WithPayload("")
+            .Build(), token);
     }
 
     public bool CanHandleTopic(string topic) =>
         topic.StartsWith(DiscoveryPrefix, StringComparison.Ordinal) ||
         topic.StartsWith(StatePrefix, StringComparison.Ordinal) ||
-        _ownedTopics.ContainsKey(topic);
+        topic.StartsWith(EspHomeFirmware.ReplyPrefix, StringComparison.Ordinal) ||
+        _ownedTopics.ContainsKey(topic) ||
+        _wildcardTopics.Keys.Any(filter => MqttTopic.Matches(filter, topic));
 
     public async Task HandleMessageAsync(string topic, string payload)
     {
@@ -103,10 +133,22 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
         {
             if (topic.StartsWith(DiscoveryPrefix, StringComparison.Ordinal) && topic.EndsWith("/config", StringComparison.Ordinal))
                 await HandleDiscoveryAsync(topic, payload);
+            else if (topic.StartsWith(EspHomeFirmware.ReplyPrefix, StringComparison.Ordinal))
+                await HandleDiscoverReplyAsync(payload);
             else if (_channelByStateTopic.TryGetValue(topic, out var route))
                 await HandleStateAsync(route, payload);
+            else if (_wildcardTopics.Keys.Where(f => MqttTopic.Matches(f, topic)).ToList() is { Count: > 0 } filters)
+            {
+                foreach (var filter in filters)
+                    if (_channelByStateTopic.TryGetValue(filter, out var wildRoute))
+                        await HandleStateAsync(wildRoute, payload);
+                    else if (_availByTopic.TryGetValue(filter, out var wildAvail))
+                        await HandleAvailabilityAsync(wildAvail, payload);
+            }
             else if (_availByTopic.TryGetValue(topic, out var avail))
                 await HandleAvailabilityAsync(avail, payload);
+            else if (_updateByTopic.TryGetValue(topic, out var update))
+                await HandleUpdateStateAsync(update, payload);
         }
         catch (Exception ex)
         {
@@ -114,7 +156,8 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
         }
     }
 
-    // homeassistant/<component>/[<node>/]<object_id>/config → parse component + object_id, build/merge the entity.
+    // homeassistant/<component>/[<node>/]<object_id>/config → parse component + object_id, build/merge the
+    // entity; homeassistant/device/<id>/config carries a whole device's components at once (cmps).
     private async Task HandleDiscoveryAsync(string topic, string payload)
     {
         var segments = topic.Split('/');
@@ -122,9 +165,22 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
         var component = segments[1];
         var objectId = segments[^2];
 
-        var entity = EspHomeCodec.TryBuildEntity(component, objectId, payload);
-        if (entity is null) return; // empty (config cleared) / unsupported component
+        // Empty (config cleared) / unsupported component → nothing.
+        foreach (var entity in EspHomeCodec.TryBuildEntities(component, objectId, payload))
+            await HandleEntityAsync(entity);
+    }
 
+    private async Task HandleEntityAsync(EspHomeEntity entity)
+    {
+        // Zigbee2MQTT with its HA integration on publishes here too; those devices belong to the Zigbee adapter.
+        if (HaDiscoverySources.Classify(entity) is not { } ownSource)
+        {
+            _logger.LogDebug("HA discovery for '{Key}' skipped: published by Zigbee2MQTT", entity.DeviceKey);
+            return;
+        }
+
+        // The id namespace stays the adapter's name whatever the source, so devices registered before sources
+        // were told apart keep their ids (and their zones, rules, history).
         var device = _devices.GetOrAdd(entity.DeviceKey, key =>
         {
             var id = DeviceIdFactory.Derive(Name, key);
@@ -137,6 +193,27 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
         device.Name = entity.DeviceName;
         device.Manufacturer ??= entity.Manufacturer;
         device.Model ??= entity.Model;
+        device.ViaDevice ??= entity.ViaDevice;
+        // A named source is never downgraded by a sibling entity whose config says less.
+        if (device.OwnSource == HaDiscoverySources.Generic) device.OwnSource = ownSource;
+        var sourceBefore = device.PublishedSource;
+
+        if (entity.Update is { } update)
+        {
+            var board = Board(device);
+            board.UpdateInstallable = update.Installable;
+            if (update.StateTopic is { } ut)
+            {
+                _updateByTopic[ut] = new UpdateBinding(device.HardwareId, IsLatestTopic: false);
+                await EnsureSubscribedAsync(ut);
+            }
+            if (update.LatestVersionTopic is { } lt)
+            {
+                _updateByTopic[lt] = new UpdateBinding(device.HardwareId, IsLatestTopic: true);
+                await EnsureSubscribedAsync(lt);
+            }
+        }
+        if (entity.SwVersion is { } sw) Board(device).Sw = sw;
 
         foreach (var channel in entity.Channels)
         {
@@ -157,18 +234,88 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
         }
 
         await PublishDiscoveryAsync(device);
+        await ReportFirmwareAsync(device);
+
+        // A gateway named after its children were seen (OpenMQTTGateway's BLE sensors come first): re-tell them.
+        if (device.PublishedSource != sourceBefore)
+            foreach (var child in _devices.Values.Where(d => d.ViaDevice == device.HardwareId))
+            {
+                await PublishDiscoveryAsync(child);
+                await ReportFirmwareAsync(child);
+            }
+    }
+
+    // esphome/discover/<node> → the board's firmware card (address, MAC, ESPHome and project versions). The reply
+    // proves the board is ESPHome, so a device first seen without telling marks is named so now.
+    private async Task HandleDiscoverReplyAsync(string payload)
+    {
+        if (EspHomeFirmware.TryParseReply(payload, Name) is not { } target) return;
+        var mac = FirmwareTargetIds.NormalizeMac(target.TargetId["esphome:".Length..]);
+        _esphomeReplies[mac] = target;
+
+        var device = _devices.Values.FirstOrDefault(d => FirmwareTargetIds.NormalizeMac(d.HardwareId) == mac);
+        if (device is null)
+        {
+            // No HA-discovery entity yet (or none at all): the reply alone is the inventory entry.
+            await _firmware.ReportAsync(target, $"connectivity/{Name}");
+            return;
+        }
+
+        if (SourceOf(device) != device.PublishedSource) await PublishDiscoveryAsync(device);
+        await ReportFirmwareAsync(device);
+    }
+
+    // HA update entity state / latest-version topic → the board's installed and offered firmware.
+    private async Task HandleUpdateStateAsync(UpdateBinding binding, string payload)
+    {
+        if (!_devices.TryGetValue(binding.DeviceKey, out var device)) return;
+        var (installed, latest) = HaUpdatePayload.Decode(payload, binding.IsLatestTopic);
+        var board = Board(device);
+        if (installed is not null) board.UpdateInstalled = installed;
+        if (latest is not null) board.UpdateLatest = latest;
+        await ReportFirmwareAsync(device);
+    }
+
+    private HaBoardFirmware Board(EspDevice device) =>
+        _boards.GetOrAdd(device.HardwareId, key => new HaBoardFirmware(key, device.DeviceId));
+
+    private async Task ReportFirmwareAsync(EspDevice device)
+    {
+        var board = Board(device);
+        if (_esphomeReplies.TryGetValue(FirmwareTargetIds.NormalizeMac(device.HardwareId), out var reply))
+            board.DiscoverReply = reply;
+        board.Source = SourceOf(device);
+        board.Name = device.Name;
+        board.Model = device.Model;
+        if (board.Snapshot() is { } target)
+            await _firmware.ReportAsync(target, $"connectivity/{Name}");
+    }
+
+    /// <summary>
+    /// The device's source: its own when its config named one; the gateway's for a device reached through one;
+    /// ESPHome when the board answered the ESPHome discover request.
+    /// </summary>
+    private string SourceOf(EspDevice device)
+    {
+        if (device.OwnSource != HaDiscoverySources.Generic) return device.OwnSource;
+        if (_esphomeReplies.ContainsKey(FirmwareTargetIds.NormalizeMac(device.HardwareId))) return HaDiscoverySources.EspHome;
+        if (device.ViaDevice is { } via && _devices.TryGetValue(via, out var parent) && parent != device)
+            return parent.OwnSource;
+        return HaDiscoverySources.Generic;
     }
 
     private async Task PublishDiscoveryAsync(EspDevice device)
     {
         var capabilities = device.ChannelsByCap.Values.Select(c => c.Capability).ToList();
+        var source = SourceOf(device);
+        device.PublishedSource = source;
         if (capabilities.Count == 0) return;
 
         var descriptor = new DeviceDescriptor(
             Id: device.DeviceId,
             Name: device.Name,
             ZoneId: Guid.Empty,
-            Identity: new DeviceIdentity(AdapterSource: Name, HardwareId: device.HardwareId),
+            Identity: new DeviceIdentity(AdapterSource: source, HardwareId: device.HardwareId),
             Capabilities: capabilities,
             Manufacturer: device.Manufacturer,
             Model: device.Model);
@@ -180,8 +327,8 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
             subject: device.DeviceId.ToString());
 
         await _messageBus.PublishAsync(BusTopology.DiscoveryExchange, BusTopology.DeviceDiscoveredKey, envelope);
-        _logger.LogInformation("ESPHome device '{Name}' ({DeviceId}) discovered: {Count} caps [{Caps}]",
-            device.Name, device.DeviceId, capabilities.Count, string.Join(", ", capabilities.Select(c => c.Id)));
+        _logger.LogInformation("HA discovery device '{Name}' ({DeviceId}, {Source}) discovered: {Count} caps [{Caps}]",
+            device.Name, device.DeviceId, device.PublishedSource, capabilities.Count, string.Join(", ", capabilities.Select(c => c.Id)));
     }
 
     private async Task HandleStateAsync(StateBinding binding, string payload)
@@ -248,7 +395,10 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
     // Claim the topic for routing and, when it falls outside the statically-subscribed wildcards, subscribe to it.
     private async Task EnsureSubscribedAsync(string topic)
     {
+        // A filter with no literal level ("#", "+/#") would claim the whole broker — not a sensor's topic.
+        if (MqttTopic.IsFilter(topic) && !topic.Split('/').Any(level => level is not ("+" or "#"))) return;
         if (!_ownedTopics.TryAdd(topic, 0)) return; // already owned/subscribed
+        if (MqttTopic.IsFilter(topic)) _wildcardTopics[topic] = 0;
 
         if (topic.StartsWith(DiscoveryPrefix, StringComparison.Ordinal) ||
             topic.StartsWith(StatePrefix, StringComparison.Ordinal))
@@ -277,6 +427,15 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
         public string? Manufacturer { get; set; }
         public string? Model { get; set; }
 
+        /// <summary>Key of the device this one is reached through (<c>via_device</c>), e.g. an OpenMQTTGateway.</summary>
+        public string? ViaDevice { get; set; }
+
+        /// <summary>Source its own discovery configs name (<see cref="HaDiscoverySources"/>).</summary>
+        public string OwnSource { get; set; } = HaDiscoverySources.Generic;
+
+        /// <summary>Source last put on the bus — a change re-announces the device.</summary>
+        public string? PublishedSource { get; set; }
+
         /// <summary>capability id → its latest channel (decode/encode + topics).</summary>
         public ConcurrentDictionary<string, EspChannel> ChannelsByCap { get; } = new(StringComparer.Ordinal);
     }
@@ -289,6 +448,9 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
         /// <summary>capability id → channel (several when one JSON topic feeds multiple capabilities).</summary>
         public ConcurrentDictionary<string, EspChannel> Channels { get; } = new(StringComparer.Ordinal);
     }
+
+    /// <summary>HA update entity topic → the board key, and whether it carries only the latest version.</summary>
+    private sealed record UpdateBinding(string DeviceKey, bool IsLatestTopic);
 
     /// <summary>Availability (birth/LWT) topic binding: online/offline payloads + the boards it governs.</summary>
     private sealed class AvailBinding(string online, string offline)

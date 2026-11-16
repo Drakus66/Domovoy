@@ -255,8 +255,8 @@
     }
   },
   "esphome": {
-    "title": "Прошивки ESPHome",
-    "caption": "Сборщик ESPHome Device Builder рядом с Домовым: конфиги плат ESP32, сборка и обновление по воздуху. Его конфиги и ключи входят в бэкап.",
+    "title": "Прошивки устройств",
+    "caption": "Какие платы в доме и на какой прошивке: ESPHome, свои платы Домового, Zigbee. Ниже — сборщик ESPHome рядом с Домовым; его конфиги и ключи входят в бэкап.",
     "checking": "Проверяю, запущен ли сборщик…",
     "available": "Сборщик запущен на этом сервере.",
     "open": "Открыть сборщик",
@@ -264,6 +264,34 @@
     "unavailable": "Сборщик не отвечает по адресу {{url}}.",
     "enableHint": "Он включается профилем установки: COMPOSE_PROFILES=esphome и пароль ESPHOME_PASSWORD в .env, затем docker compose up -d.",
     "remote": "Сборщик открывается только из домашней сети, по адресу http://<адрес сервера>:6052. Снаружи он недоступен намеренно.",
-    "recheck": "Проверить снова"
+    "recheck": "Проверить снова",
+    "builderTitle": "Сборщик ESPHome"
+  },
+  "firmware": {
+    "empty": "Пока ни одна плата не сообщила о прошивке. Платы ESPHome с MQTT, свои платы Домового и устройства Zigbee появятся здесь сами.",
+    "loadError": "Не удалось загрузить список прошивок.",
+    "retry": "Повторить",
+    "refresh": "Обновить",
+    "table": {
+      "board": "Плата",
+      "version": "Версия",
+      "hardware": "Чип и плата",
+      "address": "Адрес",
+      "update": "Обновление",
+      "devices": "Устройств"
+    },
+    "source": {
+      "EspHome": "ESPHome",
+      "DomovoyNative": "Своя плата Домового",
+      "Zigbee2Mqtt": "Zigbee",
+      "OpenMQTTGateway": "OpenMQTTGateway",
+      "MqttDiscovery": "MQTT discovery"
+    },
+    "method": {
+      "ota": "по воздуху",
+      "manual": "вручную, по кабелю",
+      "unknown": "неизвестно"
+    },
+    "sleepy": "когда проснётся"
   }
 }

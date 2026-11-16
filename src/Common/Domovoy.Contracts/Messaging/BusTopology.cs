@@ -38,6 +38,9 @@ public static class MessageTypes
 
     /// <summary>Operator request to restart a service (or all) from the UI.</summary>
     public const string SystemControl = "domovoy.system.control.v1";
+
+    /// <summary>An adapter reports the snapshot of one firmware target — a board and its version (Epic 4O).</summary>
+    public const string FirmwareInventoryReported = "domovoy.firmware.inventory.v1";
 }
 
 /// <summary>
@@ -53,6 +56,9 @@ public static class BusTopology
     public const string CommandsExchange = "domovoy.commands";
     public const string EventsExchange = "domovoy.events";
     public const string StateExchange = "domovoy.state";
+
+    /// <summary>Firmware of boards: inventory now, build/install jobs later (Epic 4O).</summary>
+    public const string FirmwareExchange = "domovoy.firmware";
 
     // Routing keys
     public const string DeviceDiscoveredKey = "device.discovered";
@@ -83,4 +89,7 @@ public static class BusTopology
 
     /// <summary>System-control broadcast (service restart). Every service binds its own queue to receive it.</summary>
     public const string SystemControlKey = "system.control";
+
+    /// <summary>Firmware inventory snapshot of one target (payload <c>FirmwareInventoryReportedV1</c>).</summary>
+    public const string FirmwareInventoryReportedKey = "firmware.inventory.reported";
 }

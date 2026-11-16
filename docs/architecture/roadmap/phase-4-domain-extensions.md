@@ -221,10 +221,21 @@ enforcement — здесь строим **модель/данные/UX**, кри
   порт 6052 только в LAN со своим паролем; `./data/esphome` — секция бэкапа 3A с восстановлением на место.
   **DoD:** сборщик видит платы, собирает и ставит OTA; восстановление бэкапа возвращает конфиги и ключи.
   Как включить — [`docs/esphome_setup_ru.md`](../../esphome_setup_ru.md), раздел «Сборщик прошивок на сервере».
-- **Ш2 ⬜: адаптер HA MQTT Discovery (2J v2).** Источник устройства по `origin`/`device` вместо постоянного
-  `EspHome`; защита от дублей (Z2M с HA discovery, плата по MQTT и API сразу); компоненты `valve`, `button`,
-  `event`, `text`, `update`; базовый топик `~`; групповое discovery `homeassistant/device/…`. **DoD:** шлюз
-  OpenMQTTGateway и плата ESPHome встают с верным источником, Zigbee-устройства не задваиваются.
+- **Ш1 🚧 (реализован 2026-11-16; настоящие плата ESPHome и Z2M — на боевом сервере): инвентарь прошивок = 4O Ф1.**
+  Контракт `Firmware*` (`FirmwareTargetV1`, `FirmwareInventoryReportedV1`) на обменнике `domovoy.firmware`;
+  ESPHome — по ответам на `esphome/discover`, Native — одна цель на хаб, Zigbee — версия и `supports_ota`
+  из `bridge/devices`; коллекция `firmware_targets`, `GET /api/firmware/targets`; таблица «Прошивки устройств»
+  в настройках и строки прошивки в карточке устройства. Работает без профиля `esphome`.
+  **DoD:** у каждой платы ESPHome/Native/Zigbee видны версия, адрес и способ обновления; Mega — одна цель на
+  все её устройства.
+- **Ш2 🚧 (реализован 2026-11-16; настоящие OpenMQTTGateway, плата ESPHome и Z2M — на боевом сервере):
+  адаптер HA MQTT Discovery (2J v2).** Источник устройства по `origin`/`device` вместо постоянного
+  `EspHome` (ESPHome, OpenMQTTGateway, датчики за шлюзом — по `via_device`, прочие — `MqttDiscovery`);
+  конфиги Zigbee2MQTT с HA discovery пропускаются; компоненты `valve`, `button`, `event`, `text`, `update`
+  (версии из `update` — в инвентарь Ш1, плюс доступная версия); базовый топик `~`; групповое discovery
+  `homeassistant/device/…`; топики-фильтры с `+`. Дубль «плата по MQTT и по API» не возникает: адаптера
+  ESPHome API нет. **DoD:** шлюз OpenMQTTGateway и плата ESPHome встают с верным источником,
+  Zigbee-устройства не задваиваются.
 
 ### Эпик 4O. Прошивки устройств: сборщик ESPHome и обновление по воздуху ⬜
 

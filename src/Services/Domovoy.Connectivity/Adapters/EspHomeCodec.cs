@@ -5,6 +5,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 using Domovoy.Contracts.Capabilities;
 
@@ -44,7 +45,29 @@ public sealed record EspHomeEntity(
     string? AvailabilityTopic,
     string OnlinePayload,
     string OfflinePayload,
-    IReadOnlyList<EspChannel> Channels);
+    IReadOnlyList<EspChannel> Channels)
+{
+    /// <summary>All identifiers of the discovery device block (Zigbee2MQTT's start with <c>zigbee2mqtt_</c>).</summary>
+    public IReadOnlyList<string> Identifiers { get; init; } = [];
+
+    /// <summary>Firmware version from the device block (<c>sw_version</c>/<c>sw</c>).</summary>
+    public string? SwVersion { get; init; }
+
+    /// <summary>The device this one is reached through (<c>via_device</c>) — an OpenMQTTGateway's BLE sensors.</summary>
+    public string? ViaDevice { get; init; }
+
+    /// <summary>MAC from the device block's <c>connections</c>.</summary>
+    public string? Mac { get; init; }
+
+    /// <summary>Publisher named in the <c>origin</c> block (Zigbee2MQTT sends one; ESPHome and OpenMQTTGateway do not).</summary>
+    public string? OriginName { get; init; }
+
+    /// <summary>An HA <c>update</c> entity: where the board reports its installed/latest firmware (Epic 4O inventory).</summary>
+    public HaUpdateInfo? Update { get; init; }
+}
+
+/// <summary>Topics of an HA <c>update</c> entity; <see cref="Installable"/> when it takes an install command.</summary>
+public sealed record HaUpdateInfo(string? StateTopic, string? LatestVersionTopic, bool Installable);
 
 /// <summary>
 /// Translates Home-Assistant-style MQTT Discovery (which ESPHome speaks natively via its <c>mqtt:</c>
@@ -67,29 +90,129 @@ public static class EspHomeCodec
     /// <param name="objectId">The object id from the topic — used as the custom capability id for entities
     /// that don't map onto a well-known id (an unknown sensor/number/select).</param>
     /// <param name="configJson">The retained config payload.</param>
-    public static EspHomeEntity? TryBuildEntity(string component, string objectId, string configJson)
+    public static EspHomeEntity? TryBuildEntity(string component, string objectId, string configJson) =>
+        ParseConfig(configJson) is { } cfg ? BuildEntity(component, objectId, cfg) : null;
+
+    /// <summary>
+    /// Parse a discovery message into its entities: one for a per-entity config, several for a device-based
+    /// config (<c>homeassistant/device/&lt;id&gt;/config</c> — a <c>dev</c> block, an optional <c>o</c> block, options
+    /// shared by all, and a <c>cmps</c> map of components, each with its platform in <c>p</c>).
+    /// </summary>
+    public static IReadOnlyList<EspHomeEntity> TryBuildEntities(string component, string objectId, string configJson)
+    {
+        if (ParseConfig(configJson) is not { } root) return [];
+        if (!string.Equals(component, "device", StringComparison.OrdinalIgnoreCase))
+            return BuildEntity(component, objectId, root) is { } single ? [single] : [];
+
+        if ((root["cmps"] ?? root["components"]) is not JsonObject cmps) return [];
+
+        var entities = new List<EspHomeEntity>();
+        foreach (var (componentId, node) in cmps)
+        {
+            if (node is not JsonObject cmp) continue;
+            var platform = AsString(cmp["p"] ?? cmp["platform"]);
+            // A component with nothing but its platform is HA's "remove this one" — not an entity.
+            if (string.IsNullOrWhiteSpace(platform) || cmp.Count == 1) continue;
+
+            // Root options (state topic, availability, ~ …) are shared; the component's own keys win.
+            var merged = new JsonObject();
+            foreach (var (key, value) in root)
+                if (key is not ("cmps" or "components")) merged[key] = value?.DeepClone();
+            foreach (var (key, value) in cmp)
+                if (key is not ("p" or "platform")) merged[key] = value?.DeepClone();
+            ExpandBaseTopic(merged, AsString(merged["~"]));
+
+            if (BuildEntity(platform, componentId, merged) is { } entity) entities.Add(entity);
+        }
+        return entities;
+    }
+
+    // Config JSON → object with the "~" base topic already expanded; null when empty (a retained clear) or malformed.
+    private static JsonObject? ParseConfig(string configJson)
     {
         if (string.IsNullOrWhiteSpace(configJson)) return null;
-
-        JsonDocument doc;
-        try { doc = JsonDocument.Parse(configJson); }
-        catch (JsonException) { return null; }
-
-        using (doc)
+        try
         {
-            var cfg = doc.RootElement;
-            if (cfg.ValueKind != JsonValueKind.Object) return null;
-
-            var (deviceKey, deviceName, manufacturer, model) = ReadDevice(cfg, objectId);
-            var entityName = Str(cfg, "name", "name") ?? objectId;
-            var (availTopic, onlinePayload, offlinePayload) = ReadAvailability(cfg);
-
-            var channels = BuildChannels(component.ToLowerInvariant(), objectId, entityName, cfg);
-            if (channels.Count == 0) return null;
-
-            return new EspHomeEntity(
-                deviceKey, deviceName, manufacturer, model, availTopic, onlinePayload, offlinePayload, channels);
+            if (JsonNode.Parse(configJson) is not JsonObject cfg) return null;
+            ExpandBaseTopic(cfg, AsString(cfg["~"]));
+            return cfg;
         }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string? AsString(JsonNode? node) =>
+        node is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+
+    /// <summary>
+    /// HA's base topic: a topic value starting or ending with <c>~</c> has it replaced by the <c>~</c> option.
+    /// Applies to every <c>*_topic</c> key, its <c>*_t</c> abbreviation, and <c>topic</c>/<c>t</c> inside the
+    /// <c>availability</c> list.
+    /// </summary>
+    private static void ExpandBaseTopic(JsonObject obj, string? baseTopic)
+    {
+        if (string.IsNullOrEmpty(baseTopic)) return;
+        foreach (var key in obj.Select(kv => kv.Key).ToList())
+        {
+            var node = obj[key];
+            if (node is JsonArray arr)
+            {
+                foreach (var item in arr)
+                    if (item is JsonObject nested) ExpandBaseTopic(nested, baseTopic);
+                continue;
+            }
+            if (AsString(node) is not { } topic) continue;
+            if (!(key.EndsWith("_topic", StringComparison.Ordinal) || key.EndsWith("_t", StringComparison.Ordinal) ||
+                  key is "topic" or "t")) continue;
+            if (topic.StartsWith('~')) obj[key] = baseTopic + topic[1..];
+            else if (topic.EndsWith('~')) obj[key] = topic[..^1] + baseTopic;
+        }
+    }
+
+    private static EspHomeEntity? BuildEntity(string component, string objectId, JsonObject node)
+    {
+        using var doc = JsonDocument.Parse(node.ToJsonString());
+        var cfg = doc.RootElement;
+
+        var device = ReadDevice(cfg, objectId);
+        var entityName = Str(cfg, "name", "name") ?? objectId;
+        var (availTopic, onlinePayload, offlinePayload) = ReadAvailability(cfg);
+        var normalized = component.ToLowerInvariant();
+
+        HaUpdateInfo? update = null;
+        var channels = new List<EspChannel>();
+        if (normalized == "update")
+        {
+            // Not a capability: the board's firmware versions go to the firmware inventory (Epic 4O).
+            update = new HaUpdateInfo(
+                Str(cfg, "state_topic", "stat_t"),
+                Str(cfg, "latest_version_topic", "l_ver_t"),
+                Installable: Str(cfg, "command_topic", "cmd_t") is not null);
+            if (update.StateTopic is null && update.LatestVersionTopic is null) return null;
+        }
+        else
+        {
+            channels = BuildChannels(normalized, objectId, entityName, cfg);
+            if (channels.Count == 0) return null;
+            channels = ApplyValueTemplate(normalized, cfg, channels);
+        }
+
+        string? originName = null;
+        if (TryProp(cfg, out var origin, "origin", "o") && origin.ValueKind == JsonValueKind.Object)
+            originName = Str(origin, "name", "name");
+
+        return new EspHomeEntity(
+            device.Key, device.Name, device.Manufacturer, device.Model, availTopic, onlinePayload, offlinePayload, channels)
+        {
+            Identifiers = device.Identifiers,
+            SwVersion = device.Sw,
+            ViaDevice = device.Via,
+            Mac = device.Mac,
+            OriginName = originName,
+            Update = update,
+        };
     }
 
     // ── component → channels ─────────────────────────────────────────────────────────────────────
@@ -181,8 +304,41 @@ public static class EspHomeCodec
                     DecodeLock, commandTopic is null ? null : v => ToBool(v) ? payloadLock : payloadUnlock));
             }
 
+            case "valve":
+                return BuildValveChannels(cfg, stateTopic, commandTopic);
+
+            case "button":
+            {
+                // A momentary action: no state, the command publishes the press payload whatever the value.
+                if (commandTopic is null) return new();
+                var press = Str(cfg, "payload_press", "pl_prs") ?? "PRESS";
+                var capId = Sanitize(objectId);
+                var cap = new Capability(capId, CapabilityKind.Action,
+                    new Dictionary<string, object?> { [CapabilityAttributeKeys.Writable] = true });
+                return One(new EspChannel(capId, cap, null, commandTopic, _ => null, _ => press));
+            }
+
+            case "event":
+            {
+                // {"event_type": "single", …} on the state topic → an enum of the declared event types.
+                var types = StrArray(cfg, "event_types", "evt_typ");
+                if (stateTopic is null || types.Count == 0) return new();
+                var capId = Sanitize(objectId);
+                var cap = WellKnownCapabilities.Enum(capId, types, writable: false);
+                return One(new EspChannel(capId, cap, stateTopic, null, DecodeEventType, null));
+            }
+
+            case "text":
+            {
+                var capId = Sanitize(objectId);
+                var cap = WellKnownCapabilities.Text(capId, writable: commandTopic is not null);
+                return One(new EspChannel(
+                    capId, cap, stateTopic, commandTopic, p => p,
+                    commandTopic is null ? null : v => v?.ToString() ?? ""));
+            }
+
             default:
-                // Unknown/unsupported component (e.g. camera, text, event) → no channels.
+                // Unknown/unsupported component (e.g. camera, siren) → no channels.
                 return new();
         }
     }
@@ -268,6 +424,33 @@ public static class EspHomeCodec
         }
 
         return channels;
+    }
+
+    // Valve: with reports_position — a 0..100 opening on the `valve` capability (open = 100); without — open/closed
+    // as on_off (on = open), like a cover. The state may be plain ("open"/"closed"/a number) or JSON {state, position}.
+    private static List<EspChannel> BuildValveChannels(JsonElement cfg, string? stateTopic, string? commandTopic)
+    {
+        var stateOpen = Str(cfg, "state_open", "stat_open") ?? "open";
+        var stateClosed = Str(cfg, "state_closed", "stat_clsd") ?? "closed";
+
+        if (Flag(cfg, "reports_position", "pos"))
+        {
+            var openAt = Num(cfg, "position_open", "pos_open") ?? 100;
+            var closedAt = Num(cfg, "position_closed", "pos_clsd") ?? 0;
+            var cap = WellKnownCapabilities.Number(CapabilityIds.Valve, "%", 0, 100, 1, writable: commandTopic is not null);
+            return One(new EspChannel(
+                CapabilityIds.Valve, cap, stateTopic, commandTopic,
+                p => DecodeValvePosition(p, openAt, closedAt, stateOpen, stateClosed),
+                commandTopic is null ? null : v => EncodeValvePosition(v, openAt, closedAt)));
+        }
+
+        var payloadOpen = Str(cfg, "payload_open", "pl_open") ?? "OPEN";
+        var payloadClose = Str(cfg, "payload_close", "pl_cls") ?? "CLOSE";
+        var onOff = WellKnownCapabilities.OnOff(writable: commandTopic is not null);
+        return One(new EspChannel(
+            CapabilityIds.OnOff, onOff, stateTopic, commandTopic,
+            p => DecodeCoverState(JsonField(p, "state") ?? p, stateOpen, stateClosed),
+            commandTopic is null ? null : v => ToBool(v) ? payloadOpen : payloadClose));
     }
 
     // Climate (thermostat): a writable temperature_setpoint, a read current-temperature, and an hvac mode enum.
@@ -360,23 +543,44 @@ public static class EspHomeCodec
 
     // ── device + availability ────────────────────────────────────────────────────────────────────
 
-    private static (string Key, string Name, string? Manufacturer, string? Model) ReadDevice(
-        JsonElement cfg, string objectId)
+    private sealed record DeviceBlock(
+        string Key, string Name, string? Manufacturer, string? Model, string? Sw, string? Via, string? Mac,
+        IReadOnlyList<string> Identifiers);
+
+    private static DeviceBlock ReadDevice(JsonElement cfg, string objectId)
     {
-        string? key = null, name = null, manufacturer = null, model = null;
+        string? key = null, name = null, manufacturer = null, model = null, sw = null, via = null, mac = null;
+        IReadOnlyList<string> identifiers = [];
 
         if (TryProp(cfg, out var dev, "device", "dev") && dev.ValueKind == JsonValueKind.Object)
         {
             key = FirstIdentifier(dev);
+            identifiers = TryProp(dev, out var ids, "identifiers", "ids") && ids.ValueKind == JsonValueKind.String
+                ? [ids.GetString()!]
+                : StrArray(dev, "identifiers", "ids");
             name = Str(dev, "name", "name");
             manufacturer = Str(dev, "manufacturer", "mf");
             model = Str(dev, "model", "mdl");
+            sw = Str(dev, "sw_version", "sw");
+            via = Str(dev, "via_device", "via_device");
+            mac = ConnectionMac(dev);
         }
 
         // Fallbacks so a board with a minimal device block still groups deterministically.
         key ??= Str(cfg, "unique_id", "uniq_id") ?? objectId;
         name ??= key;
-        return (key, name, manufacturer, model);
+        return new DeviceBlock(key, name, manufacturer, model, sw, via, mac, identifiers);
+    }
+
+    // connections: [["mac","aa:bb:…"], …] → the MAC, if one is listed.
+    private static string? ConnectionMac(JsonElement dev)
+    {
+        if (!TryProp(dev, out var conns, "connections", "cns") || conns.ValueKind != JsonValueKind.Array) return null;
+        foreach (var pair in conns.EnumerateArray())
+            if (pair.ValueKind == JsonValueKind.Array && pair.GetArrayLength() >= 2 &&
+                string.Equals(pair[0].GetString(), "mac", StringComparison.OrdinalIgnoreCase))
+                return pair[1].GetString();
+        return null;
     }
 
     private static string? FirstIdentifier(JsonElement dev)
@@ -458,6 +662,108 @@ public static class EspHomeCodec
             "CLOSED" or "CLOSING" => false,
             _ => ParseBoolish(p),
         };
+    }
+
+    // Event entity: {"event_type": "double", …} → the event type.
+    private static object? DecodeEventType(string payload) => JsonField(payload, "event_type");
+
+    // Valve position: a number, a JSON {position, state}, or a bare open/closed state → 0..100 (open = 100).
+    private static object? DecodeValvePosition(string payload, double openAt, double closedAt, string open, string closed)
+    {
+        var raw = JsonField(payload, "position") ?? JsonField(payload, "state") ?? payload.Trim();
+        if (double.TryParse(raw, NumberStyles.Any, CultureInfo.InvariantCulture, out var pos) && double.IsFinite(pos))
+            return openAt == closedAt ? null : (int)Math.Round(Clamp((pos - closedAt) / (openAt - closedAt) * 100.0, 0, 100));
+        return DecodeCoverState(raw, open, closed) switch
+        {
+            true => 100,
+            false => 0,
+            _ => null,
+        };
+    }
+
+    private static string EncodeValvePosition(object? v, double openAt, double closedAt) =>
+        Math.Round(closedAt + Clamp(ToDouble(v), 0, 100) / 100.0 * (openAt - closedAt)).ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>A string/number field of a JSON-object payload, or null when the payload is not such an object.</summary>
+    // ── value_template ───────────────────────────────────────────────────────────────────────────
+
+    // Components whose value_template reads the state topic (others have per-attribute *_template keys).
+    private static readonly HashSet<string> ValueTemplateComponents =
+        ["sensor", "binary_sensor", "switch", "number", "select", "text", "lock", "valve", "cover"];
+
+    // "{{ value_json.tempc | is_defined }}", "{{ value_json['a'].b }}", "{{ value_json.list[0] }}" — the path part.
+    private static readonly System.Text.RegularExpressions.Regex JsonPathTemplate = new(
+        @"^\{\{\s*value_json(?<path>(?:\.[A-Za-z_][A-Za-z0-9_]*|\[\s*'[^']*'\s*\]|\[\s*""[^""]*""\s*\]|\[\s*\d+\s*\])+)\s*(?:\|[^}]*)?\}\}$",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static readonly System.Text.RegularExpressions.Regex PathSegment = new(
+        @"\.(?<name>[A-Za-z_][A-Za-z0-9_]*)|\[\s*'(?<name>[^']*)'\s*\]|\[\s*""(?<name>[^""]*)""\s*\]|\[\s*(?<index>\d+)\s*\]",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// HA's <c>value_template</c> for the common case — picking a field out of a JSON payload
+    /// (<c>{{ value_json.tempc }}</c>, filters after <c>|</c> ignored; OpenMQTTGateway sends all of a BLE sensor's
+    /// readings as one JSON on one topic). <c>{{ value }}</c> is the payload itself. Anything else (conditionals,
+    /// arithmetic) is not evaluated: the payload goes to the decoder as is, as before.
+    /// </summary>
+    public static Func<string, string?>? ParseValueTemplate(string? template)
+    {
+        if (string.IsNullOrWhiteSpace(template)) return null;
+        var t = template.Trim();
+        if (System.Text.RegularExpressions.Regex.IsMatch(t, @"^\{\{\s*value\s*(?:\|[^}]*)?\}\}$")) return null;
+
+        var m = JsonPathTemplate.Match(t);
+        if (!m.Success) return null;
+        var path = PathSegment.Matches(m.Groups["path"].Value)
+            .Select(s => s.Groups["index"].Success ? (object)int.Parse(s.Groups["index"].Value, CultureInfo.InvariantCulture) : s.Groups["name"].Value)
+            .ToList();
+
+        return payload =>
+        {
+            JsonNode? node;
+            try { node = JsonNode.Parse(payload); }
+            catch (JsonException) { return null; }
+            foreach (var seg in path)
+            {
+                node = seg switch
+                {
+                    string name when node is JsonObject o => o[name],
+                    int i when node is JsonArray a && i < a.Count => a[i],
+                    _ => null,
+                };
+                if (node is null) return null; // the field is absent from this message
+            }
+            return node is JsonValue v && v.TryGetValue<string>(out var s) ? s : node.ToJsonString();
+        };
+    }
+
+    private static List<EspChannel> ApplyValueTemplate(string component, JsonElement cfg, List<EspChannel> channels)
+    {
+        if (!ValueTemplateComponents.Contains(component)) return channels;
+        if (ParseValueTemplate(Str(cfg, "value_template", "val_tpl")) is not { } extract) return channels;
+        var stateTopic = Str(cfg, "state_topic", "stat_t");
+        return channels
+            .Select(c => c.StateTopic is not null && c.StateTopic == stateTopic
+                ? c with { Decode = p => extract(p) is { } v ? c.Decode(v) : null }
+                : c)
+            .ToList();
+    }
+
+    internal static string? JsonField(string payload, string field)
+    {
+        if (string.IsNullOrWhiteSpace(payload) || payload.TrimStart()[0] != '{') return null;
+        try
+        {
+            using var d = JsonDocument.Parse(payload);
+            if (d.RootElement.ValueKind != JsonValueKind.Object || !d.RootElement.TryGetProperty(field, out var f)) return null;
+            return f.ValueKind switch
+            {
+                JsonValueKind.String => f.GetString(),
+                JsonValueKind.Number => f.GetRawText(),
+                _ => null,
+            };
+        }
+        catch (JsonException) { return null; }
     }
 
     // JSON-schema light: pull the "state" field (ON/OFF) out of the shared JSON payload.

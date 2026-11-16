@@ -65,6 +65,9 @@ internal static class Program
             // Assistant tokens (assistant phase 1) — the same seam; the store keeps only the secret's hash.
             builder.Services.AddSingleton<Stores.IAssistantTokenStore, Stores.Mongo.MongoAssistantTokenStore>();
 
+            // Firmware inventory (Epic 4O phase 1) — the same seam; filled from the bus by its consumer.
+            builder.Services.AddSingleton<Stores.IFirmwareStore, Stores.Mongo.MongoFirmwareStore>();
+
             // Telemetry data-platform options (retention; roadmap Epic 1B).
             builder.Services.Configure<Config.TelemetryOptions>(
                 builder.Configuration.GetSection(Config.TelemetryOptions.SectionName));
@@ -83,6 +86,7 @@ internal static class Program
 
             // Add EventInterceptor as a hosted service
             builder.Services.AddHostedService<Services.EventInterceptor>();
+            builder.Services.AddHostedService<Services.FirmwareInventoryConsumer>();
 
             // Backstop that expires silent native devices (missed offline signal / stale-after-restart).
             builder.Services.AddHostedService<Services.DeviceLivenessWatchdog>();
@@ -170,6 +174,7 @@ internal static class Program
             app.MapBackupEndpoints();
             app.MapUpdateSettingsEndpoints();
             app.MapAssistantTokenEndpoints();
+            app.MapFirmwareEndpoints();
             app.MapMetrics();
 
             // Health check endpoint

@@ -382,6 +382,48 @@ Domovoy.Contracts.Devices.DeviceIdentity
   prop System.String HardwareId { get set }
   prop System.String StateTopic { get set }
 
+Domovoy.Contracts.Firmware.FirmwareInventoryReportedV1
+  ctor (Domovoy.Contracts.Firmware.FirmwareTargetV1 Target)
+  method Domovoy.Contracts.Firmware.FirmwareInventoryReportedV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Firmware.FirmwareInventoryReportedV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(Domovoy.Contracts.Firmware.FirmwareTargetV1& Target)
+  prop Domovoy.Contracts.Firmware.FirmwareTargetV1 Target { get set }
+
+Domovoy.Contracts.Firmware.FirmwareTargetIds
+  method System.String EspHome(System.String mac)
+  method System.String Mqtt(System.String deviceKey)
+  method System.String Native(System.String hubId)
+  method System.String NormalizeMac(System.String mac)
+  method System.String Zigbee(System.String ieee)
+
+Domovoy.Contracts.Firmware.FirmwareTargetV1
+  ctor ()
+  method Domovoy.Contracts.Firmware.FirmwareTargetV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Firmware.FirmwareTargetV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  prop System.Boolean Sleepy { get set }
+  prop System.Collections.Generic.IReadOnlyList<System.Guid> DeviceIds { get set }
+  prop System.String AdapterSource { get set }
+  prop System.String Address { get set }
+  prop System.String AvailableVersion { get set }
+  prop System.String Board { get set }
+  prop System.String ChipFamily { get set }
+  prop System.String FrameworkVersion { get set }
+  prop System.String InstalledVersion { get set }
+  prop System.String Name { get set }
+  prop System.String TargetId { get set }
+  prop System.String UpdateMethod { get set }
+
+Domovoy.Contracts.Firmware.FirmwareUpdateMethods
+  const System.String Manual = "manual"
+  const System.String Ota = "ota"
+  const System.String Unknown = "unknown"
+
 Domovoy.Contracts.Home.CalendarSettings
   const System.String SingletonId = "current"
   ctor ()
@@ -573,6 +615,8 @@ Domovoy.Contracts.Messaging.BusTopology
   const System.String DeviceStateUpdatedKey = "device.state.updated"
   const System.String DiscoveryExchange = "domovoy.discovery"
   const System.String EventsExchange = "domovoy.events"
+  const System.String FirmwareExchange = "domovoy.firmware"
+  const System.String FirmwareInventoryReportedKey = "firmware.inventory.reported"
   const System.String HomeModeChangedKey = "home.mode.changed"
   const System.String NotificationRaisedKey = "notification.raised"
   const System.String NotificationRequestedKey = "notification.requested"
@@ -673,6 +717,7 @@ Domovoy.Contracts.Messaging.MessageTypes
   const System.String DeviceDiscovered = "domovoy.device.discovered.v1"
   const System.String DeviceOnlineChanged = "domovoy.device.online.v1"
   const System.String DeviceState = "domovoy.device.state.v1"
+  const System.String FirmwareInventoryReported = "domovoy.firmware.inventory.v1"
   const System.String HomeModeChanged = "domovoy.home.mode.v1"
   const System.String NotificationRaised = "domovoy.notification.raised.v1"
   const System.String NotificationRequested = "domovoy.notification.requested.v1"
