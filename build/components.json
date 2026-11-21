@@ -46,7 +46,7 @@
   "topology": {
     "image": "topology",
     "_comment": "Держать в согласии с build/topology/manifest.json — там же и обоснование версии.",
-    "version": 8,
+    "version": 9,
     "minCompat": 1,
     "_pathsComment": [
       "Инструменты сборки бандла входят сюда наравне с его содержимым: они определяют не только",
@@ -123,10 +123,14 @@
       "dockerfile": "src/Gateway/Domovoy.ApiGateway/Dockerfile",
       "context": ".",
       "runtime": "dotnet",
-      "version": "1.2",
+      "version": "1.3",
       "bus": { "speaks": 4, "understands": 3 },
-      "_comment": "rest-api 5: GET /api/firmware/targets[/by-device/{id}] — инвентарь прошивок (Эпик 4O Ф1), из db-api 8.",
-      "provides": { "rest-api": { "version": 5, "minCompat": 1 } },
+      "_comment": [
+        "rest-api 5: GET /api/firmware/targets[/by-device/{id}] — инвентарь прошивок (Эпик 4O Ф1), из db-api 8.",
+        "rest-api 6: /api/firmware/builder/{session,access} — пропуск хозяина в сборщик ESPHome (кука на /esphome)",
+        "и его проверка для auth_request в nginx webui."
+      ],
+      "provides": { "rest-api": { "version": 6, "minCompat": 1 } },
       "requires": { "db-api": 8, "automation-api": 1, "updater-api": 1, "topology": 3 },
       "paths": ["src/Gateway/Domovoy.ApiGateway/**"]
     },
@@ -155,10 +159,14 @@
       "dockerfile": "Dockerfile",
       "context": "src/UI/WebUI",
       "runtime": "node",
-      "version": "1.2",
+      "version": "1.3",
       "bus": null,
+      "_comment": [
+        "rest-api 6 + topology 9: /esphome/ проксируется на сокет сборщика (том esphome_socket) за auth_request",
+        "к /api/firmware/builder/access. Без них карточка ESPHome в настройках честно пишет «недоступен»."
+      ],
       "provides": {},
-      "requires": { "rest-api": 5 },
+      "requires": { "rest-api": 6, "topology": 9 },
       "paths": ["src/UI/WebUI/**"]
     },
     {

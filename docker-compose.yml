@@ -285,16 +285,19 @@ services:
       - domovoy-network
     ports:
       - "80:80"
-    # >>> dev-only
-    # UI translations are runtime-loaded static JSON (i18next-http-backend). Mounting
-    # the source locales over the served folder means editing a language — or, later,
-    # dropping a new one — takes effect on refresh with NO image rebuild. Read-only:
-    # the container never writes here.
-    # Dev-only: a deployed host has no ./src, and the built image already carries the
-    # locales — the topology generator (Epic 3K) strips this block from the shipped compose.
     volumes:
+      # Topology v9: the ESPHome builder's socket (profile `esphome`); nginx proxies /esphome/ to it after the
+      # api-gateway approves the builder pass. Empty while the profile is off — /esphome/ then answers 502.
+      - esphome_socket:/run/esphome
+      # >>> dev-only
+      # UI translations are runtime-loaded static JSON (i18next-http-backend). Mounting
+      # the source locales over the served folder means editing a language — or, later,
+      # dropping a new one — takes effect on refresh with NO image rebuild. Read-only:
+      # the container never writes here.
+      # Dev-only: a deployed host has no ./src, and the built image already carries the
+      # locales — the topology generator (Epic 3K) strips this block from the shipped compose.
       - ./src/UI/WebUI/public/locales:/usr/share/nginx/html/locales:ro
-    # <<< dev-only
+      # <<< dev-only
     restart: unless-stopped
 
   # Delivery + self-update (Epic 3K). Watches the image registry for the channel the system is
@@ -508,13 +511,15 @@ services:
   # ESPHome Device Builder as shipped upstream (ESP32 programme, step 0): writes, builds and flashes ESPHome
   # boards over the air. Enable with
   #   COMPOSE_PROFILES=esphome in .env   (several profiles: COMPOSE_PROFILES=assistant,esphome)
-  # and set ESPHOME_PASSWORD — without it the builder refuses to start. It listens on port 6052 of the host
-  # (ESPHOME_BIND: an address or an interface name such as eth0; every interface by default). The house
-  # network is where it belongs — never forward that port on the router; the Caddy edge does not route to it.
-  # Host networking, as in the Home Assistant add-on: it finds boards over mDNS and sees which are online.
-  # Configs, secrets.yaml and the builder's git history live in ./data/esphome — a section of the Epic 3A
-  # backup, restored in place. Toolchains (/cache) and build trees (/build) are volumes outside the backup:
-  # both are re-downloadable/re-buildable and take gigabytes.
+  # Topology v9: the builder listens on NO network port. It serves on a Unix socket in the volume
+  # esphome_socket, and the only way in is the WebUI's nginx at /esphome/, which lets a request through only
+  # with the builder pass the house hands to its owner (a user with system.admin) from the settings page.
+  # So the builder has no password of its own and asks for no second login; nobody on the LAN can reach it
+  # past Domovoy. The socket is group-writable (umask 0002) for gid 1654, which the WebUI's nginx joins.
+  # Host networking stays, as in the Home Assistant add-on: it finds boards over mDNS and sees which are
+  # online. Configs, secrets.yaml and the builder's git history live in ./data/esphome — a section of the
+  # Epic 3A backup, restored in place. Toolchains (/cache) and build trees (/build) are volumes outside the
+  # backup: both are re-downloadable/re-buildable and take gigabytes.
   # Runs as uid 1654 like the .NET images, so db-gateway can read and restore every file it writes.
   # The tag is pinned here and raised by a topology release, never `latest`.
   esphome:
@@ -523,7 +528,9 @@ services:
     profiles: ["esphome"]
     network_mode: host
     user: "1654:1654"
-    command: ["dashboard", "/config", "--host", "${ESPHOME_BIND:-0.0.0.0}"]
+    # umask 0002 → the socket is srwxrwxr-x: the owner group (nginx of the WebUI) may connect, others may not.
+    entrypoint: ["sh", "-c", "umask 0002 && exec /entrypoint.sh \"$$@\"", "--"]
+    command: ["dashboard", "/config", "--socket", "/run/esphome/builder.sock"]
     depends_on:
       esphome-permissions:
         condition: service_completed_successfully
@@ -531,21 +538,27 @@ services:
       - ./data/esphome:/config
       - esphome_cache:/cache
       - esphome_build:/build
+      - esphome_socket:/run/esphome
     environment:
       # uid 1654 has no home in the image; PlatformIO and git want a writable one.
       - HOME=/cache/home
       # Boards whose YAML sets no `time: timezone:` get the builder's zone at compile time.
       - TZ=${ESPHOME_TZ:-UTC}
-      - ESPHOME_USERNAME=${ESPHOME_USERNAME:-admin}
-      - ESPHOME_PASSWORD=${ESPHOME_PASSWORD:-}
-      # The remote-build peer link (port 6055: Noise-encrypted, paired builders only) binds alike. It
-      # listens from the start, whatever its --help says about enabling remote builds in the settings.
-      - ESPHOME_REMOTE_BUILD_HOST=${ESPHOME_BIND:-0.0.0.0}
+      # The remote-build peer link (port 6055: Noise-encrypted, paired builders only) listens from the start,
+      # whatever its --help says. Loopback by default, so the LAN sees nothing of the builder; set an address
+      # or an interface name (eth0) only to pair another machine as a remote builder.
+      - ESPHOME_REMOTE_BUILD_HOST=${ESPHOME_REMOTE_BUILD_BIND:-127.0.0.1}
+    # The image's own check asks port 6052, which is no longer bound.
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --unix-socket /run/esphome/builder.sock http://localhost/version -A HealthCheck || exit 1"]
+      interval: 30s
+      timeout: 30s
     restart: unless-stopped
 
-  # One-shot for the `esphome` profile: hands the config directory and the two volumes to uid 1654 (Docker
+  # One-shot for the `esphome` profile: hands the config directory and the volumes to uid 1654 (Docker
   # creates them as root). Recursive on the config directory so that configs copied in by hand as root —
-  # for example a Home Assistant `esphome` folder — become editable by the builder.
+  # for example a Home Assistant `esphome` folder — become editable by the builder. The socket directory
+  # is 0750 1654:1654: the builder writes there, the WebUI's nginx (gid 1654) reaches the socket, nobody else.
   esphome-permissions:
     image: alpine:3.22
     container_name: esphome-permissions
@@ -556,10 +569,11 @@ services:
       - ./data/esphome:/mnt/config
       - esphome_cache:/mnt/cache
       - esphome_build:/mnt/build
+      - esphome_socket:/mnt/socket
     command:
       - sh
       - -c
-      - 'mkdir -p /mnt/cache/home && chown -R 1654:1654 /mnt/config /mnt/cache/home && chown 1654:1654 /mnt/cache /mnt/build || echo "WARNING: chown failed - the ESPHome builder may not be able to write"'
+      - 'mkdir -p /mnt/cache/home && chown -R 1654:1654 /mnt/config /mnt/cache/home && chown 1654:1654 /mnt/cache /mnt/build /mnt/socket && chmod 0750 /mnt/socket || echo "WARNING: chown failed - the ESPHome builder may not be able to write"'
     restart: "no"
 
 configs:
@@ -576,3 +590,5 @@ volumes:
   ntfy_data:
   esphome_cache:
   esphome_build:
+  # Topology v9: the ESPHome builder's Unix socket, shared with the WebUI's nginx (the only way in).
+  esphome_socket:

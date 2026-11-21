@@ -44,6 +44,8 @@ internal static class Program
             var jwtEnabled = jwtSettings.GetValue<bool>("Enabled");
             builder.Services.AddSingleton(new Services.AuthEnforcementOptions { Enabled = jwtEnabled });
             builder.Services.AddSingleton<Services.JwtTokenService>();
+            // Вход в сборщик ESPHome через Домового: проверка пропуска для nginx auth_request (Программа ESP32).
+            builder.Services.AddSingleton<Services.BuilderAccess>();
             builder.Services.AddSingleton<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, Services.PermissionAuthorizationHandler>();
 
             // Configure Swagger

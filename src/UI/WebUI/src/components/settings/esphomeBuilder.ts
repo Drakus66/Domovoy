@@ -2,29 +2,46 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-/** Port of the ESPHome Device Builder (compose profile `esphome`) on the house server. */
-export const BUILDER_PORT = 6052;
+import apiClient from '../../api/client';
 
 /**
- * Where the builder answers for this browser: the same host the WebUI came from, on the builder's port.
- * Null when the WebUI itself came over https — that is the remote edge, and the builder is deliberately
- * not reachable from outside the house network.
+ * Where the ESPHome Device Builder opens: behind the WebUI's own nginx, on the same origin. The builder
+ * listens on no network port — only on a socket nginx proxies, and only for a browser holding the builder
+ * pass this page hands out (an HttpOnly cookie on this path).
  */
-export function builderUrl(loc: Pick<Location, 'protocol' | 'hostname'> = window.location): string | null {
-  if (loc.protocol !== 'http:') return null;
-  return `http://${loc.hostname}:${BUILDER_PORT}/`;
+export const BUILDER_PATH = '/esphome/';
+
+/**
+ * Whether this browser may reach the builder at all. Over https the WebUI came through the remote edge,
+ * which refuses /esphome — the builder stays inside the home network.
+ */
+export function builderReachable(loc: Pick<Location, 'protocol'> = window.location): boolean {
+  return loc.protocol === 'http:';
 }
 
 /**
- * Whether the builder answers at all. An opaque (`no-cors`) request is enough: it resolves when something
- * listens on the port and rejects when nothing does, and needs no cooperation from the builder.
+ * Asks the house for a builder pass (the gateway sets it as an HttpOnly cookie on /esphome). Only the owner —
+ * a user with `system.admin` — gets one; anyone else gets 403.
  */
-export async function probeBuilder(url: string, timeoutMs = 3000): Promise<boolean> {
+export async function openBuilderSession(): Promise<void> {
+  await apiClient.post('/api/firmware/builder/session');
+}
+
+/**
+ * Whether the builder answers behind the pass. `/esphome/version` is the builder's own health answer:
+ * 200 — up; a redirect back to Domovoy — no pass; 502 — the `esphome` profile is off (no socket).
+ */
+export async function probeBuilder(timeoutMs = 5000): Promise<boolean> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    await fetch(`${url}version`, { mode: 'no-cors', cache: 'no-store', signal: controller.signal });
-    return true;
+    const response = await fetch(`${BUILDER_PATH}version`, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      redirect: 'manual',
+      signal: controller.signal,
+    });
+    return response.ok;
   } catch {
     return false;
   } finally {

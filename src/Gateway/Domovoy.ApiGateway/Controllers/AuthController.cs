@@ -148,6 +148,14 @@ public class AuthController : ControllerBase
     {
         // v1 is stateless: the client drops its tokens. Server-side revocation lives with disabling the user
         // (refresh re-checks Enabled, so a disabled account dies within one access-token lifetime).
+        // The ESPHome builder pass is a cookie, not a client-held token, so the server drops it here: logging
+        // out of Domovoy closes the builder tab's way in too.
+        Response.Cookies.Delete(EspHomeBuilderController.CookieName, new CookieOptions
+        {
+            Path = EspHomeBuilderController.CookiePath,
+            HttpOnly = true,
+            SameSite = SameSiteMode.Strict,
+        });
         return NoContent();
     }
 

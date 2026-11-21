@@ -2,53 +2,89 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '../../test/utils';
+import apiClient from '../../api/client';
+import { useAuthStore } from '../../store/authStore';
 import EsphomeBuilderCard from './EsphomeBuilderCard';
-import { builderUrl, probeBuilder } from './esphomeBuilder';
+import { builderReachable, probeBuilder } from './esphomeBuilder';
 
-describe('builderUrl', () => {
-  it('points at the builder port on the host the WebUI came from', () => {
-    expect(builderUrl({ protocol: 'http:', hostname: '192.168.1.10' })).toBe('http://192.168.1.10:6052/');
+const owner = {
+  id: 'u1', username: 'owner', displayName: 'Хозяин', email: null,
+  roleIds: ['admin'], permissions: ['system.admin'],
+};
+const resident = { ...owner, id: 'u2', username: 'kid', roleIds: ['resident'], permissions: ['devices.control'] };
+
+describe('builderReachable', () => {
+  it('is the home network (plain http to the house)', () => {
+    expect(builderReachable({ protocol: 'http:' })).toBe(true);
   });
 
-  it('gives no address over https — the remote edge never reaches the builder', () => {
-    expect(builderUrl({ protocol: 'https:', hostname: 'home.example.org' })).toBeNull();
+  it('is not the remote edge — it refuses /esphome', () => {
+    expect(builderReachable({ protocol: 'https:' })).toBe(false);
   });
 });
 
 describe('probeBuilder', () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
-  it('asks without CORS and treats any answer as "up"', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ type: 'opaque' });
+  it('asks the builder behind the pass, on the same origin, without following the bounce to login', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
     vi.stubGlobal('fetch', fetchMock);
 
-    expect(await probeBuilder('http://host:6052/')).toBe(true);
+    expect(await probeBuilder()).toBe(true);
     expect(fetchMock).toHaveBeenCalledWith(
-      'http://host:6052/version', expect.objectContaining({ mode: 'no-cors' }));
+      '/esphome/version', expect.objectContaining({ credentials: 'same-origin', redirect: 'manual' }));
   });
 
-  it('treats a network error as "down"', async () => {
+  it('treats a bounce (no pass) or a 502 (profile off) as "not available"', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, type: 'opaqueredirect' }));
+    expect(await probeBuilder()).toBe(false);
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
-    expect(await probeBuilder('http://host:6052/')).toBe(false);
+    expect(await probeBuilder()).toBe(false);
   });
 });
 
 describe('EsphomeBuilderCard', () => {
-  afterEach(() => { vi.unstubAllGlobals(); });
+  let post: ReturnType<typeof vi.spyOn>;
 
-  it('offers to open the builder when it answers', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ type: 'opaque' }));
+  beforeEach(() => {
+    post = vi.spyOn(apiClient, 'post').mockResolvedValue({ status: 204, data: undefined });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    post.mockRestore();
+    useAuthStore.setState({ status: 'authenticated', user: null });
+  });
+
+  it('hands the owner a pass and links to the builder behind Domovoy', async () => {
+    useAuthStore.setState({ status: 'authenticated', user: owner });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
     render(<EsphomeBuilderCard />);
 
     const link = await screen.findByRole('link', { name: 'Открыть сборщик' });
-    expect(link).toHaveAttribute('href', `http://${window.location.hostname}:6052/`);
+    expect(link).toHaveAttribute('href', '/esphome/');
     expect(link).toHaveAttribute('target', '_blank');
+    expect(post).toHaveBeenCalledWith('/api/firmware/builder/session');
+
+    // The click renews the pass so a tab opened much later still gets in.
+    fireEvent.click(link);
+    expect(post).toHaveBeenCalledTimes(2);
   });
 
-  it('explains how to enable it when it does not, and checks again on request', async () => {
-    const fetchMock = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+  it('does not offer the builder to anyone but the owner, and asks for no pass', () => {
+    useAuthStore.setState({ status: 'authenticated', user: resident });
+    render(<EsphomeBuilderCard />);
+
+    expect(screen.getByText(/только хозяин/)).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Открыть сборщик' })).not.toBeInTheDocument();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('explains how to enable it when it does not answer, and checks again on request', async () => {
+    useAuthStore.setState({ status: 'authenticated', user: owner });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 502 });
     vi.stubGlobal('fetch', fetchMock);
     render(<EsphomeBuilderCard />);
 
