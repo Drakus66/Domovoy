@@ -70,13 +70,16 @@
       "dockerfile": "src/Gateway/Domovoy.DbGateway/Dockerfile",
       "context": ".",
       "runtime": "dotnet",
-      "version": "1.2",
+      "version": "1.3",
       "_comment": [
         "Шина v5: принимает инвентарь прошивок (FirmwareInventoryReportedV1, Эпик 4O Ф1) — добавление.",
-        "db-api 8: GET /api/firmware/targets и /api/firmware/targets/by-device/{id}."
+        "db-api 8: GET /api/firmware/targets и /api/firmware/targets/by-device/{id}.",
+        "Шина v6 + ops-log-intake 1: сборщик журнала — принимает OpsLogBatchV1 (обменник domovoy.logs) и пишет в",
+        "ops_logs (логи плагинов Л2). Интерфейс объявлен отдельно, потому что без сборщика логи плагинов пропадают",
+        "молча: шина такую зависимость не выражает, а requires — да."
       ],
-      "bus": { "speaks": 5, "understands": 3 },
-      "provides": { "db-api": { "version": 8, "minCompat": 1 } },
+      "bus": { "speaks": 6, "understands": 3 },
+      "provides": { "db-api": { "version": 8, "minCompat": 1 }, "ops-log-intake": { "version": 1, "minCompat": 1 } },
       "requires": {},
       "paths": ["src/Gateway/Domovoy.DbGateway/**"]
     },
@@ -142,15 +145,15 @@
       "context": ".",
       "runtime": "dotnet",
       "version": "1.4",
-      "_busComment": "bus.speaks 5: встроенный плагин Shelly (Ш4) публикует инвентарь прошивок FirmwareInventoryReportedV1 (шина v5).",
+      "_busComment": "bus.speaks 5: встроенный плагин Shelly (Ш4) публикует инвентарь прошивок FirmwareInventoryReportedV1 (шина v5). bus.speaks 6: логи плагинов пачками OpsLogBatchV1 в db-gateway (Л2) — требует ops-log-intake 1, иначе их некому принять.",
       "_comment": [
         "plugin-api — HTTP супервизора, который проксирует api-gateway. Объявлен с версией 1 вместе с первым",
         "эндпоинтом, без которого шлюз не обходится: GET /api/plugins/{id}/logs (логи плагинов Л1). Супервизор",
         "старше 1.4 его не объявляет — решатель обновит его вместе с шлюзом, а не оставит шлюз с 404."
       ],
-      "bus": { "speaks": 5, "understands": 3 },
+      "bus": { "speaks": 6, "understands": 3 },
       "provides": { "plugin-api": { "version": 1, "minCompat": 1 } },
-      "requires": { "rest-api": 1 },
+      "requires": { "rest-api": 1, "ops-log-intake": 1 },
       "_pathsComment": [
         "src/Plugins/** входит сюда намеренно: первопартийные плагины публикуются ВНУТРЬ образа",
         "супервизора (его Dockerfile) и раскладываются им в plugins-root на старте. Плагин — папка",

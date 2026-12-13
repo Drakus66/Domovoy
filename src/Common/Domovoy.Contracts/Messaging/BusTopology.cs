@@ -41,6 +41,12 @@ public static class MessageTypes
 
     /// <summary>An adapter reports the snapshot of one firmware target — a board and its version (Epic 4O).</summary>
     public const string FirmwareInventoryReported = "domovoy.firmware.inventory.v1";
+
+    /// <summary>
+    /// A batch of operational log records for the house journal (payload <c>OpsLogBatchV1</c>, plan «логи
+    /// плагинов» Л2): a service without its own way into the database hands its records to db-gateway.
+    /// </summary>
+    public const string OpsLogBatch = "domovoy.ops.log.batch.v1";
 }
 
 /// <summary>
@@ -59,6 +65,9 @@ public static class BusTopology
 
     /// <summary>Firmware of boards: inventory now, build/install jobs later (Epic 4O).</summary>
     public const string FirmwareExchange = "domovoy.firmware";
+
+    /// <summary>Operational logs on their way to the journal (<see cref="MessageTypes.OpsLogBatch"/>).</summary>
+    public const string LogsExchange = "domovoy.logs";
 
     // Routing keys
     public const string DeviceDiscoveredKey = "device.discovered";
@@ -92,4 +101,10 @@ public static class BusTopology
 
     /// <summary>Firmware inventory snapshot of one target (payload <c>FirmwareInventoryReportedV1</c>).</summary>
     public const string FirmwareInventoryReportedKey = "firmware.inventory.reported";
+
+    /// <summary>Prefix of the log-batch keys; the collector binds <c>ops.log.#</c>.</summary>
+    public const string OpsLogKeyPrefix = "ops.log";
+
+    /// <summary>Routing key of one producer's log batches, e.g. <c>ops.log.plugin-supervisor</c>.</summary>
+    public static string OpsLogKey(string source) => $"{OpsLogKeyPrefix}.{source}";
 }

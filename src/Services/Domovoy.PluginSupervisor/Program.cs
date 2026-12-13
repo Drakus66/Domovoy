@@ -33,8 +33,12 @@ internal static class Program
             // Uploaded plugin packages (zip + binaries) can be tens of MB — lift the default request cap.
             builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = 256 * 1024 * 1024);
 
-            // Plugin output → the house journal (plan «логи плагинов» Л1: through this service's Serilog).
-            builder.Services.AddSingleton<Plugins.Output.IPluginLogSink, Plugins.Output.SerilogPluginLogSink>();
+            // Plugin output → the house journal over the bus (plan «логи плагинов» Л2: db-gateway collects it).
+            // Registered before the supervisor: hosted services stop in reverse order, so the plugins are stopped
+            // and their last lines read before the sink sends its final batch.
+            builder.Services.AddSingleton<Plugins.Output.BusPluginLogSink>();
+            builder.Services.AddSingleton<Plugins.Output.IPluginLogSink>(sp => sp.GetRequiredService<Plugins.Output.BusPluginLogSink>());
+            builder.Services.AddHostedService(sp => sp.GetRequiredService<Plugins.Output.BusPluginLogSink>());
 
             // The supervisor is both a hosted background service and an injectable for the API.
             builder.Services.AddSingleton<Plugins.PluginSupervisor>();

@@ -74,14 +74,23 @@ public sealed class PluginSupervisor : BackgroundService
         StartWatching();
 
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
-        while (!stoppingToken.IsCancellationRequested)
+        try
         {
-            try { Monitor(); ReconcileNewFolders(); }
-            catch (Exception ex) { _logger.LogError(ex, "Plugin monitor tick failed"); }
-            if (!await timer.WaitForNextTickAsync(stoppingToken)) break;
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                try { Monitor(); ReconcileNewFolders(); }
+                catch (Exception ex) { _logger.LogError(ex, "Plugin monitor tick failed"); }
+                if (!await timer.WaitForNextTickAsync(stoppingToken)) break;
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // The host is stopping: fall through and stop the plugins ourselves.
         }
 
         _watcher?.Dispose();
+        _logger.LogInformation("Stopping {Count} running plugin(s)",
+            _plugins.Values.Count(e => e.Process is { HasExited: false }));
         foreach (var e in _plugins.Values) KillProcess(e);
     }
 

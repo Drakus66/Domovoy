@@ -142,13 +142,20 @@ public class RabbitMqConnection : IMessageBus, IAsyncDisposable
         }
     }
 
-    public async Task SubscribeAsync<T>(string queue, string exchange, string routingKey, Func<T, Task> handler, CancellationToken cancellationToken = default)
+    public Task SubscribeAsync<T>(string queue, string exchange, string routingKey, Func<T, Task> handler, CancellationToken cancellationToken = default)
+        => SubscribeCoreAsync(queue, exchange, routingKey, handler, limits: null, cancellationToken);
+
+    public Task SubscribeAsync<T>(string queue, string exchange, string routingKey, Func<T, Task> handler, QueueLimits limits, CancellationToken cancellationToken = default)
+        => SubscribeCoreAsync(queue, exchange, routingKey, handler, limits, cancellationToken);
+
+    private async Task SubscribeCoreAsync<T>(
+        string queue, string exchange, string routingKey, Func<T, Task> handler, QueueLimits? limits, CancellationToken cancellationToken)
     {
         try
         {
             var channel = await EnsureChannelAsync(cancellationToken);
             await DeclareExchangeAsync(channel, exchange, cancellationToken);
-            channel = await DeclareQueueWithDeadLetterAsync(channel, queue, cancellationToken);
+            channel = await DeclareQueueWithDeadLetterAsync(channel, queue, limits, cancellationToken);
             await channel.QueueBindAsync(queue, exchange, routingKey, cancellationToken: cancellationToken);
 
             var consumer = new AsyncEventingBasicConsumer(channel);
@@ -200,7 +207,7 @@ public class RabbitMqConnection : IMessageBus, IAsyncDisposable
     /// </para>
     /// </summary>
     private async Task<IChannel> DeclareQueueWithDeadLetterAsync(
-        IChannel channel, string queue, CancellationToken cancellationToken)
+        IChannel channel, string queue, QueueLimits? limits, CancellationToken cancellationToken)
     {
         var withDlq = new Dictionary<string, object?>
         {
@@ -208,12 +215,31 @@ public class RabbitMqConnection : IMessageBus, IAsyncDisposable
             ["x-dead-letter-routing-key"] = queue,
         };
 
+        // A bounded queue drops its oldest messages on overflow — and drop-head dead-letters them, so the
+        // companion .dlq gets the same bound or it would take over the growth the limit was meant to stop.
+        Dictionary<string, object?>? dlqArgs = null;
+        if (limits is not null)
+        {
+            withDlq["x-max-length-bytes"] = limits.MaxLengthBytes;
+            withDlq["x-overflow"] = "drop-head";
+            dlqArgs = new Dictionary<string, object?>
+            {
+                ["x-max-length-bytes"] = limits.MaxLengthBytes,
+                ["x-overflow"] = "drop-head",
+            };
+        }
+
         try
         {
             await channel.ExchangeDeclareAsync(DeadLetterExchange, ExchangeType.Direct, durable: true, cancellationToken: cancellationToken);
-            await channel.QueueDeclareAsync($"{queue}.dlq", durable: true, exclusive: false, autoDelete: false, cancellationToken: cancellationToken);
+            await channel.QueueDeclareAsync($"{queue}.dlq", durable: true, exclusive: false, autoDelete: false, arguments: dlqArgs, cancellationToken: cancellationToken);
             await channel.QueueBindAsync($"{queue}.dlq", DeadLetterExchange, queue, cancellationToken: cancellationToken);
-            await channel.QueueDeclareAsync(queue, durable: true, exclusive: false, arguments: withDlq, cancellationToken: cancellationToken);
+            // autoDelete is spelled out because RabbitMQ.Client defaults it to true: such a queue disappears with
+            // its consumer, and whatever is published while the service restarts is lost. Unbounded queues keep
+            // that historical behaviour (a backlog of stale device commands would be worse); a bounded queue
+            // exists precisely to wait for its consumer, so it outlives it.
+            await channel.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: limits is null,
+                arguments: withDlq, cancellationToken: cancellationToken);
             _queueHasDlq[queue] = true;
             return channel;
         }

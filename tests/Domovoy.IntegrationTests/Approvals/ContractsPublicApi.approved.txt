@@ -572,6 +572,39 @@ Domovoy.Contracts.Home.ZoneResidents
   const System.String Selected = "selected"
   method System.Boolean IsKnown(System.String value)
 
+Domovoy.Contracts.Logging.OpsLogBatchV1
+  ctor (System.Collections.Generic.IReadOnlyList<Domovoy.Contracts.Logging.OpsLogRecordV1> Records)
+  method Domovoy.Contracts.Logging.OpsLogBatchV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Logging.OpsLogBatchV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.Collections.Generic.IReadOnlyList`1[[Domovoy.Contracts.Logging.OpsLogRecordV1, Domovoy.Contracts, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null]]& Records)
+  prop System.Collections.Generic.IReadOnlyList<Domovoy.Contracts.Logging.OpsLogRecordV1> Records { get set }
+
+Domovoy.Contracts.Logging.OpsLogLevels
+  const System.String Debug = "Debug"
+  const System.String Error = "Error"
+  const System.String Fatal = "Fatal"
+  const System.String Information = "Information"
+  const System.String Verbose = "Verbose"
+  const System.String Warning = "Warning"
+  field System.Collections.Generic.IReadOnlyList<System.String> All
+
+Domovoy.Contracts.Logging.OpsLogRecordV1
+  ctor (System.DateTime Timestamp, System.String Level, System.String Message, System.String Exception, System.Collections.Generic.IReadOnlyDictionary<System.String, System.String> Properties)
+  method Domovoy.Contracts.Logging.OpsLogRecordV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Logging.OpsLogRecordV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.DateTime& Timestamp, System.String& Level, System.String& Message, System.String& Exception, System.Collections.Generic.IReadOnlyDictionary`2[[System.String, System.Private.CoreLib, Version=9.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e],[System.String, System.Private.CoreLib, Version=9.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]& Properties)
+  prop System.Collections.Generic.IReadOnlyDictionary<System.String, System.String> Properties { get set }
+  prop System.DateTime Timestamp { get set }
+  prop System.String Exception { get set }
+  prop System.String Level { get set }
+  prop System.String Message { get set }
+
 Domovoy.Contracts.Messaging.AutomationTriggeredV1
   ctor (System.String RuleId, System.String RuleName, System.DateTimeOffset FiredAt, System.Boolean ConditionsMet, System.Boolean Success, System.String TriggerSummary, System.Int32 ActionsExecuted, System.String Detail)
   method Domovoy.Contracts.Messaging.AutomationTriggeredV1 <Clone>$()
@@ -618,13 +651,16 @@ Domovoy.Contracts.Messaging.BusTopology
   const System.String FirmwareExchange = "domovoy.firmware"
   const System.String FirmwareInventoryReportedKey = "firmware.inventory.reported"
   const System.String HomeModeChangedKey = "home.mode.changed"
+  const System.String LogsExchange = "domovoy.logs"
   const System.String NotificationRaisedKey = "notification.raised"
   const System.String NotificationRequestedKey = "notification.requested"
+  const System.String OpsLogKeyPrefix = "ops.log"
   const System.String PluginSettingsAppliedKeyPrefix = "plugin.settings.applied"
   const System.String PluginSettingsSchemaKey = "plugin.settings.schema"
   const System.String PresenceReportedKey = "presence.reported"
   const System.String StateExchange = "domovoy.state"
   const System.String SystemControlKey = "system.control"
+  method System.String OpsLogKey(System.String source)
   method System.String PluginSettingsAppliedKey(System.String pluginId)
 
 Domovoy.Contracts.Messaging.DeviceCommandV1
@@ -721,6 +757,7 @@ Domovoy.Contracts.Messaging.MessageTypes
   const System.String HomeModeChanged = "domovoy.home.mode.v1"
   const System.String NotificationRaised = "domovoy.notification.raised.v1"
   const System.String NotificationRequested = "domovoy.notification.requested.v1"
+  const System.String OpsLogBatch = "domovoy.ops.log.batch.v1"
   const System.String PluginSettingsApplied = "domovoy.plugin.settings.applied.v1"
   const System.String PluginSettingsSchema = "domovoy.plugin.settings.schema.v1"
   const System.String PresenceReported = "domovoy.presence.reported.v1"

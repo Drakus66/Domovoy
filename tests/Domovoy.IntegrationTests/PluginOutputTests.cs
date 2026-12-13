@@ -221,43 +221,6 @@ public class PluginOutputTests
         Assert.Equal("last message", messages[2]);
     }
 
-    private sealed class EventCollector : Serilog.Core.ILogEventSink
-    {
-        public List<Serilog.Events.LogEvent> Events { get; } = new();
-        public void Emit(Serilog.Events.LogEvent logEvent) => Events.Add(logEvent);
-    }
-
-    [Fact]
-    public void SerilogSink_KeepsThePluginsServiceNameAndItsTraceText()
-    {
-        // Same enrichment as SerilogBootstrap: the supervisor's own Service must not overwrite the plugin's.
-        var collector = new EventCollector();
-        var previous = Serilog.Log.Logger;
-        Serilog.Log.Logger = new Serilog.LoggerConfiguration()
-            .MinimumLevel.Verbose()
-            .Enrich.FromLogContext()
-            .Enrich.WithProperty("Service", "PluginSupervisor")
-            .WriteTo.Sink(collector)
-            .CreateLogger();
-        try
-        {
-            new SerilogPluginLogSink().Write("shelly", new PluginLogRecord(Now, PluginLogLevels.Error,
-                "Relay {1} failed", "System.Exception: x\n   at A.B()", PluginLogStreams.Stdout, "Bridge"));
-        }
-        finally
-        {
-            Serilog.Log.Logger = previous;
-        }
-
-        var e = Assert.Single(collector.Events);
-        Assert.Equal(Serilog.Events.LogEventLevel.Error, e.Level);
-        Assert.Equal("\"plugin:shelly\"", e.Properties["Service"].ToString());
-        Assert.Equal("\"shelly\"", e.Properties["Plugin"].ToString());
-        Assert.Equal("Relay {1} failed", e.RenderMessage()); // braces stay literal
-        Assert.Equal("System.Exception: x\n   at A.B()", e.Exception!.ToString());
-        Assert.Equal(new DateTimeOffset(Now), e.Timestamp);
-    }
-
     [Fact]
     public async Task Supervisor_CapturesARealProcessOutputForTheCard()
     {

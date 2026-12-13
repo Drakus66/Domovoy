@@ -87,6 +87,8 @@ internal static class Program
             // Add EventInterceptor as a hosted service
             builder.Services.AddHostedService<Services.EventInterceptor>();
             builder.Services.AddHostedService<Services.FirmwareInventoryConsumer>();
+            // Collector of the house journal: log batches from services without their own way into Mongo (plugin logs Л2).
+            builder.Services.AddHostedService<Services.OpsLogConsumer>();
 
             // Backstop that expires silent native devices (missed offline signal / stale-after-restart).
             builder.Services.AddHostedService<Services.DeviceLivenessWatchdog>();
