@@ -46,7 +46,7 @@
   "topology": {
     "image": "topology",
     "_comment": "Держать в согласии с build/topology/manifest.json — там же и обоснование версии.",
-    "version": 9,
+    "version": 10,
     "minCompat": 1,
     "_pathsComment": [
       "Инструменты сборки бандла входят сюда наравне с его содержимым: они определяют не только",
@@ -76,10 +76,12 @@
         "db-api 8: GET /api/firmware/targets и /api/firmware/targets/by-device/{id}.",
         "Шина v6 + ops-log-intake 1: сборщик журнала — принимает OpsLogBatchV1 (обменник domovoy.logs) и пишет в",
         "ops_logs (логи плагинов Л2). Интерфейс объявлен отдельно, потому что без сборщика логи плагинов пропадают",
-        "молча: шина такую зависимость не выражает, а requires — да."
+        "молча: шина такую зависимость не выражает, а requires — да.",
+        "db-api 9: GET /api/activity[/count]?source=plugin — записи плагинов (Service plugin:<id>) отдельным",
+        "источником; source=system их больше не включает (логи плагинов Л3)."
       ],
       "bus": { "speaks": 6, "understands": 3 },
-      "provides": { "db-api": { "version": 8, "minCompat": 1 }, "ops-log-intake": { "version": 1, "minCompat": 1 } },
+      "provides": { "db-api": { "version": 9, "minCompat": 1 }, "ops-log-intake": { "version": 1, "minCompat": 1 } },
       "requires": {},
       "paths": ["src/Gateway/Domovoy.DbGateway/**"]
     },
@@ -132,10 +134,11 @@
         "rest-api 5: GET /api/firmware/targets[/by-device/{id}] — инвентарь прошивок (Эпик 4O Ф1), из db-api 8.",
         "rest-api 6: /api/firmware/builder/{session,access} — пропуск хозяина в сборщик ESPHome (кука на /esphome)",
         "и его проверка для auth_request в nginx webui.",
-        "rest-api 7: GET /api/plugins/{id}/logs — вывод плагина из буфера супервизора (логи плагинов Л1), из plugin-api 1."
+        "rest-api 7: GET /api/plugins/{id}/logs — вывод плагина из буфера супервизора (логи плагинов Л1), из plugin-api 1.",
+        "rest-api 8: /api/activity понимает source=plugin (сквозной прокси, из db-api 9; логи плагинов Л3)."
       ],
-      "provides": { "rest-api": { "version": 7, "minCompat": 1 } },
-      "requires": { "db-api": 8, "automation-api": 1, "updater-api": 1, "plugin-api": 1, "topology": 3 },
+      "provides": { "rest-api": { "version": 8, "minCompat": 1 } },
+      "requires": { "db-api": 9, "automation-api": 1, "updater-api": 1, "plugin-api": 1, "topology": 3 },
       "paths": ["src/Gateway/Domovoy.ApiGateway/**"]
     },
     {
@@ -149,7 +152,9 @@
       "_comment": [
         "plugin-api — HTTP супервизора, который проксирует api-gateway. Объявлен с версией 1 вместе с первым",
         "эндпоинтом, без которого шлюз не обходится: GET /api/plugins/{id}/logs (логи плагинов Л1). Супервизор",
-        "старше 1.4 его не объявляет — решатель обновит его вместе с шлюзом, а не оставит шлюз с 404."
+        "старше 1.4 его не объявляет — решатель обновит его вместе с шлюзом, а не оставит шлюз с 404.",
+        "Л3: свой журнал супервизор шлёт той же дорогой (ops-log-intake 1), SERILOG_MONGO_URI игнорирует — на",
+        "топологии 9 работает так же; плагинам — мягкая остановка (SIGTERM, затем SIGKILL)."
       ],
       "bus": { "speaks": 6, "understands": 3 },
       "provides": { "plugin-api": { "version": 1, "minCompat": 1 } },
@@ -173,10 +178,11 @@
       "_comment": [
         "rest-api 6 + topology 9: /esphome/ проксируется на сокет сборщика (том esphome_socket) за auth_request",
         "к /api/firmware/builder/access. Без них карточка ESPHome в настройках честно пишет «недоступен».",
-        "rest-api 7: окно «Журнал» в карточке плагина читает GET /api/plugins/{id}/logs (логи плагинов Л1)."
+        "rest-api 7: окно «Журнал» в карточке плагина читает GET /api/plugins/{id}/logs (логи плагинов Л1).",
+        "rest-api 8: фильтр «Плагины» на /logs (source=plugin; логи плагинов Л3)."
       ],
       "provides": {},
-      "requires": { "rest-api": 7, "topology": 9 },
+      "requires": { "rest-api": 8, "topology": 9 },
       "paths": ["src/UI/WebUI/**"]
     },
     {

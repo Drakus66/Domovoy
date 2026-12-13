@@ -16,6 +16,7 @@ import DevicesRoundedIcon from '@mui/icons-material/DevicesRounded';
 import BoltRoundedIcon from '@mui/icons-material/BoltRounded';
 import AccountTreeRoundedIcon from '@mui/icons-material/AccountTreeRounded';
 import TerminalRoundedIcon from '@mui/icons-material/TerminalRounded';
+import ExtensionRoundedIcon from '@mui/icons-material/ExtensionRounded';
 import NotificationsRoundedIcon from '@mui/icons-material/NotificationsRounded';
 import SendRoundedIcon from '@mui/icons-material/SendRounded';
 import { activityApi, ActivityEntry, ActivitySource, ActivitySeverity } from '../api/activity';
@@ -29,6 +30,7 @@ const SOURCE_META: Record<ActivitySource, { icon: JSX.Element; color: 'primary' 
   automation: { icon: <BoltRoundedIcon fontSize="small" />, color: 'secondary' },
   block: { icon: <AccountTreeRoundedIcon fontSize="small" />, color: 'secondary' },
   system: { icon: <TerminalRoundedIcon fontSize="small" />, color: 'default' },
+  plugin: { icon: <ExtensionRoundedIcon fontSize="small" />, color: 'default' },
 };
 
 const SEVERITY_COLOR: Record<ActivitySeverity, 'default' | 'warning' | 'error'> = {

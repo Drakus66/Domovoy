@@ -4,7 +4,8 @@
 
 import apiClient from './client';
 
-export type ActivitySource = 'device' | 'automation' | 'block' | 'system';
+/** `plugin` — records of installed plugins (their service is `plugin:<id>`); `system` — the core's own. */
+export type ActivitySource = 'device' | 'automation' | 'block' | 'system' | 'plugin';
 export type ActivitySeverity = 'info' | 'warn' | 'error';
 
 /** Coarse initiator bucket behind an activity row ("who kind of did it"). */

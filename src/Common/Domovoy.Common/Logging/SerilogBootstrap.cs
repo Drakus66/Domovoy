@@ -4,6 +4,7 @@
 
 using Microsoft.Extensions.Hosting;
 using Serilog;
+using Serilog.Core;
 using Serilog.Events;
 using Serilog.Sinks.SystemConsole.Themes;
 using Microsoft.Extensions.DependencyInjection;
@@ -25,7 +26,14 @@ public static class SerilogBootstrap
     /// <inheritdoc cref="OpsLogCappedMaxSizeMb"/>
     public const int OpsLogCappedMaxDocuments = 200_000;
 
-    public static void Initialize(string serviceName = "Domovoy.Service")
+    public static void Initialize(string serviceName = "Domovoy.Service") => Initialize(serviceName, opsLogSink: null);
+
+    /// <summary>
+    /// As <see cref="Initialize(string)"/>, but the operational log goes to <paramref name="opsLogSink"/> (e.g. over
+    /// the bus) instead of straight into Mongo: <c>SERILOG_MONGO_URI</c> is then ignored, so a service cut off from
+    /// the database neither needs it nor writes each record twice when an old environment still carries it.
+    /// </summary>
+    public static void Initialize(string serviceName, ILogEventSink? opsLogSink)
     {
         var config = new LoggerConfiguration()
             .MinimumLevel.Debug()
@@ -41,7 +49,11 @@ public static class SerilogBootstrap
         // Domain event-log stays separate (P0-5); these are merged only at the query/UI layer. Best-effort —
         // a sink failure must never prevent the service from logging to console.
         var mongoUri = Environment.GetEnvironmentVariable("SERILOG_MONGO_URI");
-        if (!string.IsNullOrWhiteSpace(mongoUri))
+        if (opsLogSink is not null)
+        {
+            config = config.WriteTo.Sink(opsLogSink);
+        }
+        else if (!string.IsNullOrWhiteSpace(mongoUri))
         {
             try
             {

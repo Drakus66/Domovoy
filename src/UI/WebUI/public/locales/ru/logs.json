@@ -12,7 +12,8 @@
     "device": "Устройства",
     "automation": "Автоматизации",
     "block": "Блоки",
-    "system": "Система"
+    "system": "Система",
+    "plugin": "Плагины"
   },
   "severity": {
     "label": "Уровень",

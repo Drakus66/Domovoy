@@ -19,7 +19,11 @@ internal static class Program
 {
     static void Main(string[] args)
     {
-        SerilogBootstrap.Initialize("PluginSupervisor");
+        // The supervisor's own log goes to the house journal over the bus, as its plugins' does (plan «логи
+        // плагинов» Л3) — it holds no connection to Mongo. The queue exists before the host, so what is said while
+        // starting, before the bus is up, waits for it.
+        var opsLog = new Plugins.Output.OpsLogQueue();
+        SerilogBootstrap.Initialize("PluginSupervisor", new Plugins.Output.OpsLogEventSink(opsLog));
 
         try
         {
@@ -33,12 +37,15 @@ internal static class Program
             // Uploaded plugin packages (zip + binaries) can be tens of MB — lift the default request cap.
             builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = 256 * 1024 * 1024);
 
-            // Plugin output → the house journal over the bus (plan «логи плагинов» Л2: db-gateway collects it).
-            // Registered before the supervisor: hosted services stop in reverse order, so the plugins are stopped
-            // and their last lines read before the sink sends its final batch.
-            builder.Services.AddSingleton<Plugins.Output.BusPluginLogSink>();
-            builder.Services.AddSingleton<Plugins.Output.IPluginLogSink>(sp => sp.GetRequiredService<Plugins.Output.BusPluginLogSink>());
-            builder.Services.AddHostedService(sp => sp.GetRequiredService<Plugins.Output.BusPluginLogSink>());
+            // Plugin output and the supervisor's log → the house journal over the bus (plan «логи плагинов» Л2, Л3:
+            // db-gateway collects it). Registered before the supervisor: hosted services stop in reverse order, so
+            // the plugins are stopped and their last lines read before the sink sends its final batch.
+            builder.Services.AddSingleton(opsLog);
+            builder.Services.AddSingleton(sp => new Plugins.Output.BusOpsLogSink(
+                sp.GetRequiredService<IMessageBus>(), sp.GetRequiredService<ILogger<Plugins.Output.BusOpsLogSink>>(),
+                opsLog, Console.Out));
+            builder.Services.AddSingleton<Plugins.Output.IPluginLogSink>(sp => sp.GetRequiredService<Plugins.Output.BusOpsLogSink>());
+            builder.Services.AddHostedService(sp => sp.GetRequiredService<Plugins.Output.BusOpsLogSink>());
 
             // The supervisor is both a hosted background service and an injectable for the API.
             builder.Services.AddSingleton<Plugins.PluginSupervisor>();

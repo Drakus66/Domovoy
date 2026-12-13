@@ -71,7 +71,7 @@ public class OpsLogBusTests
     {
         var bus = new FakeBus();
         var console = new StringWriter();
-        var sink = new BusPluginLogSink(bus, NullLogger<BusPluginLogSink>.Instance, console);
+        var sink = new BusOpsLogSink(bus, NullLogger<BusOpsLogSink>.Instance, console);
         await sink.StartAsync(CancellationToken.None);
         try
         {
@@ -83,7 +83,7 @@ public class OpsLogBusTests
                 Assert.Equal(BusTopology.LogsExchange, p.Exchange);
                 Assert.Equal("ops.log.plugin-supervisor", p.Key);
                 Assert.Equal(MessageTypes.OpsLogBatch, p.Batch.Type);
-                Assert.InRange(p.Batch.Data.Records.Count, 1, BusPluginLogSink.MaxBatch);
+                Assert.InRange(p.Batch.Data.Records.Count, 1, BusOpsLogSink.MaxBatch);
             });
             Assert.True(bus.Published.Count >= 3); // 250 records do not fit one batch
 
@@ -107,14 +107,14 @@ public class OpsLogBusTests
     public async Task Sink_RetriesWhileTheBusIsDownAndSaysHowMuchItHadToDrop()
     {
         var bus = new FakeBus { FailuresLeft = 3 };
-        var sink = new BusPluginLogSink(bus, NullLogger<BusPluginLogSink>.Instance, TextWriter.Null)
+        var sink = new BusOpsLogSink(bus, NullLogger<BusOpsLogSink>.Instance, TextWriter.Null)
         {
             RetryDelay = _ => TimeSpan.FromMilliseconds(200),
         };
         await sink.StartAsync(CancellationToken.None);
         try
         {
-            const int written = BusPluginLogSink.Capacity + 1000;
+            const int written = BusOpsLogSink.Capacity + 1000;
             for (var i = 0; i < written; i++) sink.Write("noisy", Line($"line {i}"));
 
             await WaitFor(() => bus.Records().Any(r => r.Message.StartsWith("Шина была недоступна")));
@@ -141,7 +141,7 @@ public class OpsLogBusTests
     public async Task Sink_SendsWhatIsLeftWhenStopping()
     {
         var bus = new FakeBus();
-        var sink = new BusPluginLogSink(bus, NullLogger<BusPluginLogSink>.Instance, TextWriter.Null);
+        var sink = new BusOpsLogSink(bus, NullLogger<BusOpsLogSink>.Instance, TextWriter.Null);
         await sink.StartAsync(CancellationToken.None);
         sink.Write("p", Line("last words", PluginLogLevels.Fatal, "System.Exception: boom"));
         await sink.StopAsync(CancellationToken.None);
@@ -154,7 +154,7 @@ public class OpsLogBusTests
     [Fact]
     public void Collector_StoresARecordTheWayTheActivityCenterReadsIt()
     {
-        var record = BusPluginLogSink.ToContract("commute-planner", new PluginLogRecord(
+        var record = BusOpsLogSink.ToContract("commute-planner", new PluginLogRecord(
             Now, PluginLogLevels.Warning, "Could not read site location from the gateway",
             "System.Net.Http.HttpRequestException: 401\n   at SettingsClient.GetHomeAsync()",
             PluginLogStreams.Stdout, "Domovoy.CommutePlugin.Services.SettingsClient"));

@@ -228,7 +228,9 @@ services:
     environment:
       - SUPERVISOR__GPUAVAILABLE=false
       - SUPERVISOR__INTERNETAVAILABLE=true
-      - SERILOG_MONGO_URI=mongodb://mongodb:27017/domovoy
+      # topology v10: no SERILOG_MONGO_URI — the supervisor's log and its plugins' go to the house journal over
+      # the bus (db-gateway collects it), so neither the supervisor nor a plugin inheriting this environment
+      # is handed the database's address.
       # The supervisor connects to the bus itself (plugin-settings channel) and plugin processes inherit its
       # environment, so the bus + gateway coordinates the commute-planner plugin (Epic 2M) needs are declared
       # here. The traffic source (offline simulator vs. live TomTom) and its key are now plugin *settings*

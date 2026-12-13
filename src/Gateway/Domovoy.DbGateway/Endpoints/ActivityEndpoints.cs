@@ -30,6 +30,15 @@ public static class ActivityEndpoints
     public const string SourceSystem = "system";
 
     /// <summary>
+    /// Plugin records in <c>ops_logs</c> (plan «логи плагинов» Л3): their <c>Service</c> is
+    /// <c>plugin:&lt;id&gt;</c>. A source of their own, so a talkative plugin does not drown the core's records
+    /// under «system» — and the other way round.
+    /// </summary>
+    public const string SourcePlugin = "plugin";
+
+    public const string PluginServicePrefix = "plugin:";
+
+    /// <summary>
     /// Time field of an <c>ops_logs</c> document. Serilog.Sinks.MongoDB 7 writes <c>UtcTimeStamp</c> (older
     /// versions wrote <c>Timestamp</c>); reading the old name made the system source silently empty.
     /// </summary>
@@ -71,7 +80,7 @@ public static class ActivityEndpoints
             if (want(SourceDevice)) entries.AddRange(await DeviceEntries(db, tokenStore, lo, hi, deviceId, take));
             if (want(SourceAutomation)) entries.AddRange(await AutomationEntries(db, lo, hi, take));
             if (want(SourceBlock) && deviceId is null) entries.AddRange(await BlockEntries(db, lo, hi, take));
-            if (want(SourceSystem)) entries.AddRange(await SystemEntries(db, lo, hi, take, severity, q));
+            entries.AddRange(await OpsLogEntries(db, source, lo, hi, take, severity, q));
 
             IEnumerable<ActivityEntry> result = entries;
             if (!string.IsNullOrWhiteSpace(severity))
@@ -108,7 +117,7 @@ public static class ActivityEndpoints
             if (want(SourceDevice)) total += await DeviceCount(db, lo, hi, deviceId);
             if (want(SourceAutomation)) total += await CountIn<AutoHistory>(db, AutomationEndpoints.HistoryCollection, x => x.Timestamp, lo, hi);
             if (want(SourceBlock) && deviceId is null) total += await CountIn<BlockHistory>(db, BlockHistory.Collection, x => x.Timestamp, lo, hi);
-            if (want(SourceSystem)) total += await SystemCount(db, lo, hi);
+            total += await OpsLogCount(db, source, lo, hi);
 
             return Results.Ok(new { count = total });
         });
@@ -132,13 +141,36 @@ public static class ActivityEndpoints
         return db.GetCollection<T>(collection).CountDocumentsAsync(b.And(b.Gte(timestamp, lo), b.Lte(timestamp, hi)));
     }
 
-    private static async Task<long> SystemCount(IMongoDatabase db, DateTime lo, DateTime hi)
+    /// <summary>Which <c>ops_logs</c> records a source asks for; null — none.</summary>
+    private enum OpsLogs { All, Core, Plugins }
+
+    private static OpsLogs? OpsLogScope(string? source) =>
+        source is null ? OpsLogs.All
+        : string.Equals(source, SourceSystem, StringComparison.OrdinalIgnoreCase) ? OpsLogs.Core
+        : string.Equals(source, SourcePlugin, StringComparison.OrdinalIgnoreCase) ? OpsLogs.Plugins
+        : null;
+
+    private static FilterDefinition<BsonDocument> OpsLogFilter(DateTime lo, DateTime hi, OpsLogs scope)
     {
+        var b = Builders<BsonDocument>.Filter;
+        var filter = b.And(b.Gte(OpsLogTimeField, lo), b.Lte(OpsLogTimeField, hi));
+        var plugin = b.Regex("Properties.Service", new BsonRegularExpression("^" + PluginServicePrefix));
+        return scope switch
+        {
+            OpsLogs.Core => filter & b.Not(plugin),
+            OpsLogs.Plugins => filter & plugin,
+            _ => filter,
+        };
+    }
+
+    /// <summary><c>ops_logs</c> rows counted for a source: all, the core's (system), the plugins' — or none.</summary>
+    public static async Task<long> OpsLogCount(IMongoDatabase db, string? source, DateTime lo, DateTime hi)
+    {
+        if (OpsLogScope(source) is not { } scope) return 0;
         try
         {
-            var b = Builders<BsonDocument>.Filter;
             return await db.GetCollection<BsonDocument>(SerilogBootstrap.OpsLogCollection)
-                .CountDocumentsAsync(b.And(b.Gte(OpsLogTimeField, lo), b.Lte(OpsLogTimeField, hi)));
+                .CountDocumentsAsync(OpsLogFilter(lo, hi, scope));
         }
         catch
         {
@@ -287,17 +319,20 @@ public static class ActivityEndpoints
     }
 
     /// <summary>
+    /// <c>ops_logs</c> rows for a source: all of them (no source), the core's (<c>system</c>), the plugins'
+    /// (<c>plugin</c>) — or none for any other source.
     /// Severity and search are applied in the query here, not after it like for the other sources: services
     /// write hundreds of records a minute, so the newest <paramref name="take"/> rows span seconds, and a
     /// filter applied afterwards would find a plugin's or a quiet service's record only by luck.
     /// </summary>
-    private static async Task<IEnumerable<ActivityEntry>> SystemEntries(
-        IMongoDatabase db, DateTime lo, DateTime hi, int take, string? severity = null, string? q = null)
+    public static async Task<IEnumerable<ActivityEntry>> OpsLogEntries(
+        IMongoDatabase db, string? source, DateTime lo, DateTime hi, int take, string? severity = null, string? q = null)
     {
+        if (OpsLogScope(source) is not { } scope) return Array.Empty<ActivityEntry>();
         try
         {
             var b = Builders<BsonDocument>.Filter;
-            var filter = b.And(b.Gte(OpsLogTimeField, lo), b.Lte(OpsLogTimeField, hi));
+            var filter = OpsLogFilter(lo, hi, scope);
 
             if (LevelsOf(severity) is { } levels) filter &= b.In("Level", levels);
 
@@ -324,14 +359,19 @@ public static class ActivityEndpoints
     }
 
     /// <summary>One <c>ops_logs</c> document (as Serilog.Sinks.MongoDB 7 writes it) → an activity row.</summary>
-    public static ActivityEntry SystemEntry(BsonDocument d) => new(
-        Timestamp: TimeOf(d) ?? DateTime.UtcNow,
-        Source: SourceSystem,
-        Severity: MapLevel(Str(d, "Level")),
-        Title: Str(d, "RenderedMessage"),
-        Detail: d.TryGetValue("Exception", out var ex) ? ExceptionText(ex) : null,
-        DeviceId: null, Kind: "log",
-        Service: d.TryGetValue("Properties", out var p) && p.IsBsonDocument && p.AsBsonDocument.TryGetValue("Service", out var svc) && !svc.IsBsonNull ? svc.ToString() : null);
+    public static ActivityEntry SystemEntry(BsonDocument d)
+    {
+        var service = d.TryGetValue("Properties", out var p) && p.IsBsonDocument
+                      && p.AsBsonDocument.TryGetValue("Service", out var svc) && !svc.IsBsonNull ? svc.ToString() : null;
+        return new(
+            Timestamp: TimeOf(d) ?? DateTime.UtcNow,
+            Source: service?.StartsWith(PluginServicePrefix, StringComparison.Ordinal) == true ? SourcePlugin : SourceSystem,
+            Severity: MapLevel(Str(d, "Level")),
+            Title: Str(d, "RenderedMessage"),
+            Detail: d.TryGetValue("Exception", out var ex) ? ExceptionText(ex) : null,
+            DeviceId: null, Kind: "log",
+            Service: service);
+    }
 
     private static DateTime? TimeOf(BsonDocument d)
     {

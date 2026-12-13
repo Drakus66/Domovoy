@@ -36,6 +36,12 @@ public class SupervisorOptions
     /// <summary>Give up auto-restarting after this many consecutive crashes.</summary>
     public int MaxRestarts { get; set; } = 5;
 
+    /// <summary>
+    /// How long a plugin asked to stop (SIGTERM) may take to finish and say its last words before it is killed.
+    /// Kept well under Docker's 10 s stop timeout: on host shutdown all plugins are asked at once.
+    /// </summary>
+    public int StopGraceSeconds { get; set; } = 5;
+
     // Plugin output (plan «логи плагинов» Л1, Л-Р6). ops_logs is shared by the whole house, so one plugin's
     // output is capped; excess is dropped and the journal says how much.
 

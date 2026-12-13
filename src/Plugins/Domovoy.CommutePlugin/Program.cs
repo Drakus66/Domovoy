@@ -3,6 +3,7 @@
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
 using Domovoy.Common.Configuration;
+using Domovoy.Common.Logging;
 using Domovoy.CommutePlugin;
 using Domovoy.CommutePlugin.Services;
 using Domovoy.CommutePlugin.Traffic;
@@ -18,6 +19,7 @@ using Microsoft.Extensions.Options;
 // to the bus on its own, exactly like a device adapter. Config comes from COMMUTE__* / RABBITMQ__*
 // environment set on the supervisor and inherited by this child process.
 var builder = Host.CreateApplicationBuilder(args);
+builder.AddDomovoyPluginLogging(); // JSON lines on stdout → the supervisor → the house journal
 
 builder.Services.Configure<RabbitMqConfig>(builder.Configuration.GetSection("RabbitMQ"));
 builder.Services.Configure<CommuteOptions>(builder.Configuration.GetSection(CommuteOptions.SectionName));

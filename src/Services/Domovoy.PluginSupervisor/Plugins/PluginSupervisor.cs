@@ -4,6 +4,7 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 
 using Domovoy.PluginSupervisor.Configuration;
@@ -89,8 +90,10 @@ public sealed class PluginSupervisor : BackgroundService
         }
 
         _watcher?.Dispose();
-        _logger.LogInformation("Stopping {Count} running plugin(s)",
-            _plugins.Values.Count(e => e.Process is { HasExited: false }));
+        // All at once, so the plugins finish side by side within one grace period, not one after another.
+        var running = _plugins.Values.Where(e => e.Process is { HasExited: false }).ToList();
+        _logger.LogInformation("Stopping {Count} running plugin(s)", running.Count);
+        foreach (var e in running) RequestStop(e.Process!);
         foreach (var e in _plugins.Values) KillProcess(e);
     }
 
@@ -443,11 +446,16 @@ public sealed class PluginSupervisor : BackgroundService
         }
     }
 
+    /// <summary>
+    /// Stops the plugin's process: asks first (SIGTERM — a .NET host then stops its services and logs it), kills
+    /// the process tree when that is not possible or the plugin overstays <see cref="SupervisorOptions.StopGraceSeconds"/>.
+    /// </summary>
     private void KillProcess(PluginEntry entry)
     {
         try
         {
-            if (entry.Process is { HasExited: false } p)
+            if (entry.Process is { HasExited: false } p
+                && !(RequestStop(p) && p.WaitForExit(TimeSpan.FromSeconds(_options.StopGraceSeconds))))
             {
                 p.Kill(entireProcessTree: true);
                 p.WaitForExit(3000);
@@ -464,6 +472,25 @@ public sealed class PluginSupervisor : BackgroundService
             entry.Process = null;
         }
     }
+
+    /// <summary>SIGTERM to the process; false where there is no such signal (Windows) or it could not be sent.</summary>
+    private static bool RequestStop(Process process)
+    {
+        if (OperatingSystem.IsWindows()) return false;
+        try
+        {
+            return SendSignal(process.Id, SigTerm) == 0;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private const int SigTerm = 15;
+
+    [DllImport("libc", EntryPoint = "kill", SetLastError = true)]
+    private static extern int SendSignal(int pid, int signal);
 
     /// <summary>Gives the output pumps a moment to read what the exited process left in its pipes.</summary>
     private static void DrainOutput(PluginEntry entry)

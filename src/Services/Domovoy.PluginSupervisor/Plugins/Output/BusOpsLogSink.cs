@@ -2,8 +2,6 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-using System.Threading.Channels;
-
 using Domovoy.Contracts.Logging;
 using Domovoy.Contracts.Messaging;
 using Domovoy.MessageBus;
@@ -19,41 +17,40 @@ public interface IPluginLogSink
 }
 
 /// <summary>
-/// Sends plugin records to the house journal over the bus (plan «логи плагинов» Л2): batches of
-/// <see cref="OpsLogBatchV1"/> to db-gateway's collector. The supervisor thus needs no way into the database for
-/// its plugins — the precondition for cutting it off from Mongo (plan «учётки плагинов» Ф4).
-/// <para>Writing never blocks a plugin's output pump: records go into a bounded in-memory queue. When the bus is
-/// down the batch in hand is retried and the queue keeps the newest records, dropping the oldest; once the bus
-/// is back, one record says how many were lost.</para>
+/// Sends the supervisor's journal records over the bus (plan «логи плагинов» Л2, Л3): batches of
+/// <see cref="OpsLogBatchV1"/> to db-gateway's collector. What is sent: plugin records (written here) and the
+/// supervisor's own log records (put in the same <see cref="OpsLogQueue"/> by <see cref="OpsLogEventSink"/>).
+/// The supervisor thus needs no way into the database — the precondition for cutting it off from Mongo (plan
+/// «учётки плагинов» Ф4).
+/// <para>Writing never blocks a plugin's output pump: records go into the bounded queue. When the bus is down
+/// the batch in hand is retried and the queue keeps the newest records, dropping the oldest; once the bus is
+/// back, one record says how many were lost.</para>
 /// <para>Each record is also printed to the supervisor's console in the Serilog line format, so
 /// <c>docker logs plugin-supervisor</c> still shows the plugins.</para>
 /// </summary>
-public sealed class BusPluginLogSink : BackgroundService, IPluginLogSink
+public sealed class BusOpsLogSink : BackgroundService, IPluginLogSink
 {
     public const string Source = "plugin-supervisor";
-    public const int Capacity = 10_000;
+    public const int Capacity = OpsLogQueue.DefaultCapacity;
     public const int MaxBatch = 100;
     public static readonly TimeSpan BatchWindow = TimeSpan.FromSeconds(1);
 
     private readonly IMessageBus _bus;
-    private readonly ILogger<BusPluginLogSink> _logger;
-    private readonly Channel<OpsLogRecordV1> _queue;
+    private readonly ILogger<BusOpsLogSink> _logger;
+    private readonly OpsLogQueue _queue;
     private readonly TextWriter _console;
     private readonly object _consoleLock = new();
     private readonly List<OpsLogRecordV1> _inHand = new(MaxBatch + 1);
-    private long _dropped;
 
-    public BusPluginLogSink(IMessageBus bus, ILogger<BusPluginLogSink> logger)
-        : this(bus, logger, Console.Out) { }
+    public BusOpsLogSink(IMessageBus bus, ILogger<BusOpsLogSink> logger, TextWriter console)
+        : this(bus, logger, new OpsLogQueue(), console) { }
 
-    public BusPluginLogSink(IMessageBus bus, ILogger<BusPluginLogSink> logger, TextWriter console)
+    public BusOpsLogSink(IMessageBus bus, ILogger<BusOpsLogSink> logger, OpsLogQueue queue, TextWriter console)
     {
         _bus = bus;
         _logger = logger;
+        _queue = queue;
         _console = console;
-        _queue = Channel.CreateBounded<OpsLogRecordV1>(
-            new BoundedChannelOptions(Capacity) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true },
-            _ => Interlocked.Increment(ref _dropped));
     }
 
     /// <summary>Retry pause after a failed publish; grows to half a minute.</summary>
@@ -63,7 +60,7 @@ public sealed class BusPluginLogSink : BackgroundService, IPluginLogSink
     public void Write(string pluginId, PluginLogRecord record)
     {
         PrintToConsole(pluginId, record);
-        _queue.Writer.TryWrite(ToContract(pluginId, record));
+        _queue.Write(ToContract(pluginId, record));
     }
 
     public static OpsLogRecordV1 ToContract(string pluginId, PluginLogRecord record)
@@ -153,7 +150,7 @@ public sealed class BusPluginLogSink : BackgroundService, IPluginLogSink
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
                 var delay = RetryDelay(attempt);
-                _logger.LogWarning(ex, "Логи плагинов не отправлены в шину ({Count} записей), повтор через {Delay} с",
+                _logger.LogWarning(ex, "Записи журнала не отправлены в шину ({Count}), повтор через {Delay} с",
                     batch.Count, delay.TotalSeconds);
                 await Task.Delay(delay, stoppingToken);
             }
@@ -171,16 +168,16 @@ public sealed class BusPluginLogSink : BackgroundService, IPluginLogSink
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Последние {Count} записей плагинов не отправлены при остановке", batch.Count);
+            _logger.LogWarning(ex, "Последние записи журнала ({Count}) не отправлены при остановке", batch.Count);
         }
     }
 
     private void AddDroppedNote(List<OpsLogRecordV1> batch)
     {
-        var dropped = Interlocked.Exchange(ref _dropped, 0);
+        var dropped = _queue.TakeDropped();
         if (dropped == 0) return;
         batch.Insert(0, new OpsLogRecordV1(DateTime.UtcNow, OpsLogLevels.Warning,
-            $"Шина была недоступна: пропущено записей плагинов — {dropped}", null,
+            $"Шина была недоступна: пропущено записей журнала — {dropped}", null,
             new Dictionary<string, string> { ["Service"] = "PluginSupervisor" }));
     }
 
