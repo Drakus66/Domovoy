@@ -32,6 +32,9 @@ public class OpsLogBusTests
         public List<(string Exchange, string Key, Envelope<OpsLogBatchV1> Batch)> Published { get; } = new();
         public int FailuresLeft { get; set; }
 
+        /// <summary>A failure that depends on the batch itself, like a broker refusing an oversized message.</summary>
+        public Func<OpsLogBatchV1, Exception?>? Refuse { get; set; }
+
         public Task PublishAsync<T>(string exchange, string routingKey, T message, CancellationToken cancellationToken = default)
         {
             lock (_lock)
@@ -41,7 +44,9 @@ public class OpsLogBusTests
                     FailuresLeft--;
                     throw new InvalidOperationException("bus down");
                 }
-                Published.Add((exchange, routingKey, (Envelope<OpsLogBatchV1>)(object)message!));
+                var envelope = (Envelope<OpsLogBatchV1>)(object)message!;
+                if (Refuse?.Invoke(envelope.Data) is { } refusal) throw refusal;
+                Published.Add((exchange, routingKey, envelope));
             }
             return Task.CompletedTask;
         }
@@ -149,6 +154,61 @@ public class OpsLogBusTests
         var record = Assert.Single(bus.Records());
         Assert.Equal("last words", record.Message);
         Assert.Equal("System.Exception: boom", record.Exception);
+    }
+
+    [Fact]
+    public async Task Sink_FlushesABacklogOnStopInBatchesTheCollectorKeepsWhole()
+    {
+        // The bus was away long enough for a backlog; it is back just as the supervisor stops.
+        var bus = new FakeBus { FailuresLeft = int.MaxValue };
+        var sink = new BusOpsLogSink(bus, NullLogger<BusOpsLogSink>.Instance, TextWriter.Null)
+        {
+            RetryDelay = _ => TimeSpan.FromMinutes(1),
+        };
+        await sink.StartAsync(CancellationToken.None);
+        const int written = 2500;
+        for (var i = 0; i < written; i++) sink.Write("p", Line($"line {i}"));
+        await Task.Delay(1500); // the loop takes a batch in hand and fails on it
+
+        bus.FailuresLeft = 0;
+        await sink.StopAsync(CancellationToken.None);
+
+        // db-gateway keeps the first OpsLogConsumer.MaxRecordsPerBatch of a batch: one big batch would lose the rest.
+        Assert.All(bus.Published, p => Assert.InRange(p.Batch.Data.Records.Count, 1, BusOpsLogSink.MaxBatch));
+        var messages = bus.Records().Select(r => r.Message).ToHashSet();
+        Assert.Equal(written, messages.Count);
+        Assert.Contains($"line {written - 1}", messages);
+    }
+
+    [Fact]
+    public async Task Sink_DropsARecordTheBusRefusesInsteadOfRetryingItForever()
+    {
+        var bus = new FakeBus
+        {
+            // One record that cannot be sent — as with a broker refusing an oversized message, resending cannot help.
+            Refuse = batch => batch.Records.Any(r => r.Message == "poison")
+                ? new System.Text.Json.JsonException("cannot serialize")
+                : null,
+        };
+        var sink = new BusOpsLogSink(bus, NullLogger<BusOpsLogSink>.Instance, TextWriter.Null)
+        {
+            RetryDelay = _ => TimeSpan.FromMinutes(1), // a retry would stall the test: the batch must not be retried
+        };
+        await sink.StartAsync(CancellationToken.None);
+        try
+        {
+            for (var i = 0; i < 40; i++) sink.Write("p", Line(i == 17 ? "poison" : $"line {i}"));
+            sink.Write("p", Line("after"));
+
+            await WaitFor(() => bus.Records().Any(r => r.Message == "after"));
+            var messages = bus.Records().Select(r => r.Message).ToList();
+            Assert.Equal(40, messages.Count);
+            Assert.DoesNotContain("poison", messages);
+        }
+        finally
+        {
+            await sink.StopAsync(CancellationToken.None);
+        }
     }
 
     [Fact]

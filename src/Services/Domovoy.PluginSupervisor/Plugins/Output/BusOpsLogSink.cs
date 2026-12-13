@@ -2,9 +2,13 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+using System.Text.Json;
+
 using Domovoy.Contracts.Logging;
 using Domovoy.Contracts.Messaging;
 using Domovoy.MessageBus;
+
+using RabbitMQ.Client.Exceptions;
 
 namespace Domovoy.PluginSupervisor.Plugins.Output;
 
@@ -24,7 +28,9 @@ public interface IPluginLogSink
 /// «учётки плагинов» Ф4).
 /// <para>Writing never blocks a plugin's output pump: records go into the bounded queue. When the bus is down
 /// the batch in hand is retried and the queue keeps the newest records, dropping the oldest; once the bus is
-/// back, one record says how many were lost.</para>
+/// back, one record says how many were lost. A batch the bus refuses for what is in it (too big, not
+/// serializable) is not retried as is: it is halved until the bad record stands alone, and that one is dropped —
+/// or one bad line would hold up the journal for good.</para>
 /// <para>Each record is also printed to the supervisor's console in the Serilog line format, so
 /// <c>docker logs plugin-supervisor</c> still shows the plugins.</para>
 /// </summary>
@@ -34,6 +40,12 @@ public sealed class BusOpsLogSink : BackgroundService, IPluginLogSink
     public const int Capacity = OpsLogQueue.DefaultCapacity;
     public const int MaxBatch = 100;
     public static readonly TimeSpan BatchWindow = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// How long the last flush may take. The supervisor's stop (the plugins' grace period first) and this together
+    /// have to fit into Docker's stop timeout.
+    /// </summary>
+    public static readonly TimeSpan FinalFlushBudget = TimeSpan.FromSeconds(2);
 
     private readonly IMessageBus _bus;
     private readonly ILogger<BusOpsLogSink> _logger;
@@ -109,9 +121,44 @@ public sealed class BusOpsLogSink : BackgroundService, IPluginLogSink
 
         // The plugins are already stopped (the supervisor stops first), so their last words are here.
         var batch = _inHand;
-        while (batch.Count < Capacity && _queue.Reader.TryRead(out var rest)) batch.Add(rest);
-        await PublishOnceAsync(batch, TimeSpan.FromSeconds(3));
+        while (_queue.Reader.TryRead(out var rest)) batch.Add(rest);
+        AddDroppedNote(batch);
+        await FlushAsync(batch);
         batch.Clear();
+    }
+
+    /// <summary>
+    /// Sends <paramref name="records"/> in batches of <see cref="MaxBatch"/> — the collector takes no more than
+    /// <c>OpsLogConsumer.MaxRecordsPerBatch</c> (db-gateway) at once — within <see cref="FinalFlushBudget"/>. The newest go
+    /// first: if time runs out, the plugins' last words are what is worth having, and the journal orders by time
+    /// anyway.
+    /// </summary>
+    private async Task FlushAsync(List<OpsLogRecordV1> records)
+    {
+        if (records.Count == 0) return;
+        using var budget = new CancellationTokenSource(FinalFlushBudget);
+        var unsent = records.Count;
+        try
+        {
+            for (var end = records.Count; end > 0; end -= MaxBatch)
+            {
+                var start = Math.Max(0, end - MaxBatch);
+                var part = records.GetRange(start, end - start);
+                try
+                {
+                    await PublishBatchAsync(part, budget.Token);
+                }
+                catch (Exception ex) when (IsBatchFault(ex))
+                {
+                    _logger.LogWarning(ex, "Записи журнала ({Count}) не приняты шиной при остановке", part.Count);
+                }
+                unsent = start;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Последние записи журнала ({Count}) не отправлены при остановке", unsent);
+        }
     }
 
     /// <summary>Takes what is queued, waiting up to <see cref="BatchWindow"/> for a batch to fill.</summary>
@@ -137,19 +184,38 @@ public sealed class BusOpsLogSink : BackgroundService, IPluginLogSink
         }
     }
 
+    /// <summary>
+    /// Sends <paramref name="batch"/> (it is <see cref="_inHand"/>): what is sent leaves it, so a stop midway
+    /// flushes only the rest. A bus that is down is waited for; a batch the bus refuses for its content is halved.
+    /// </summary>
     private async Task PublishUntilDoneAsync(List<OpsLogRecordV1> batch, CancellationToken stoppingToken)
     {
-        for (var attempt = 0; ; attempt++)
+        var size = MaxBatch;
+        for (var attempt = 0; ;)
         {
             AddDroppedNote(batch);
+            if (batch.Count == 0) return;
+            var part = batch.GetRange(0, Math.Min(size, batch.Count));
             try
             {
-                await _bus.PublishAsync(BusTopology.LogsExchange, BusTopology.OpsLogKey(Source), Envelope(batch), stoppingToken);
-                return;
+                await PublishBatchAsync(part, stoppingToken);
+                batch.RemoveRange(0, part.Count);
+                attempt = 0;
+            }
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested && IsBatchFault(ex))
+            {
+                if (part.Count > 1)
+                {
+                    size = (part.Count + 1) / 2;
+                    continue;
+                }
+                _logger.LogError(ex, "Запись журнала отброшена: шина её не принимает ({Message})",
+                    Truncate(part[0].Message, 200));
+                batch.RemoveAt(0);
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
-                var delay = RetryDelay(attempt);
+                var delay = RetryDelay(attempt++);
                 _logger.LogWarning(ex, "Записи журнала не отправлены в шину ({Count}), повтор через {Delay} с",
                     batch.Count, delay.TotalSeconds);
                 await Task.Delay(delay, stoppingToken);
@@ -157,20 +223,26 @@ public sealed class BusOpsLogSink : BackgroundService, IPluginLogSink
         }
     }
 
-    private async Task PublishOnceAsync(List<OpsLogRecordV1> batch, TimeSpan timeout)
+    private Task PublishBatchAsync(List<OpsLogRecordV1> batch, CancellationToken ct) =>
+        _bus.PublishAsync(BusTopology.LogsExchange, BusTopology.OpsLogKey(Source), Envelope(batch), ct);
+
+    /// <summary>
+    /// The failure lies in the batch itself, so sending it again cannot help: it does not serialize, or the broker
+    /// refused it (PRECONDITION_FAILED — larger than the broker's message size limit). Anything else — the
+    /// broker away, the connection lost, the exchange not declared yet — passes, and is waited out.
+    /// </summary>
+    internal static bool IsBatchFault(Exception ex)
     {
-        AddDroppedNote(batch);
-        if (batch.Count == 0) return;
-        using var cts = new CancellationTokenSource(timeout);
-        try
+        for (var e = ex; e is not null; e = e.InnerException)
         {
-            await _bus.PublishAsync(BusTopology.LogsExchange, BusTopology.OpsLogKey(Source), Envelope(batch), cts.Token);
+            if (e is JsonException or NotSupportedException) return true;
+            if (e is OperationInterruptedException { ShutdownReason.ReplyCode: 406 }) return true;
         }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Последние записи журнала ({Count}) не отправлены при остановке", batch.Count);
-        }
+        return false;
     }
+
+    private static string Truncate(string? text, int max) =>
+        text is null || text.Length <= max ? text ?? string.Empty : text[..max] + "…";
 
     private void AddDroppedNote(List<OpsLogRecordV1> batch)
     {

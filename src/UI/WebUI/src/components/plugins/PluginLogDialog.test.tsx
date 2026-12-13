@@ -67,4 +67,44 @@ describe('PluginLogDialog', () => {
       vi.useRealTimers();
     }
   });
+
+  it('starts over when the buffer is a new one, even past the old seq', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      // The supervisor restarted and the plugin has already written more than the dialog had seen.
+      const fresh = { ...records[0], seq: 7, message: 'Новый запуск' };
+      mockedApi.getLogs
+        .mockResolvedValueOnce({ records, lastSeq: 2, epoch: 'a' })
+        .mockResolvedValueOnce({ records: [{ ...fresh, seq: 3, message: 'хвост нового буфера' }], lastSeq: 7, epoch: 'b' })
+        .mockResolvedValue({ records: [fresh], lastSeq: 7, epoch: 'b' });
+
+      render(<PluginLogDialog open pluginId="commute-planner" pluginName="Commute" onClose={() => {}} />);
+      await screen.findByText('Could not reach TomTom');
+
+      await vi.advanceTimersByTimeAsync(2100);
+      await waitFor(() => expect(screen.queryByText('Could not reach TomTom')).not.toBeInTheDocument());
+      expect(screen.queryByText('хвост нового буфера')).not.toBeInTheDocument();
+
+      await vi.advanceTimersByTimeAsync(2100);
+      await waitFor(() => expect(mockedApi.getLogs).toHaveBeenLastCalledWith('commute-planner', 0));
+      expect(await screen.findByText('Новый запуск')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not ask again while an answer is still on its way', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      mockedApi.getLogs.mockReturnValue(new Promise(() => {}));
+
+      render(<PluginLogDialog open pluginId="commute-planner" pluginName="Commute" onClose={() => {}} />);
+      await waitFor(() => expect(mockedApi.getLogs).toHaveBeenCalledTimes(1));
+
+      await vi.advanceTimersByTimeAsync(6500);
+      expect(mockedApi.getLogs).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

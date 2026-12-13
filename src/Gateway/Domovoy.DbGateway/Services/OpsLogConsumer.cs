@@ -47,9 +47,16 @@ public sealed class OpsLogConsumer : BackgroundService
         _logger = logger;
     }
 
+    /// <summary>Pause between attempts to make sure of the capped collection; grows to half a minute.</summary>
+    public Func<int, TimeSpan> EnsureRetryDelay { get; init; } =
+        attempt => TimeSpan.FromSeconds(Math.Min(30, Math.Pow(2, attempt)));
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await EnsureCappedCollectionAsync(_db, _logger, stoppingToken);
+        // Not one record before the collection is known to be capped: the first insert into a missing one would
+        // create it unbounded, for good. Meanwhile the batches wait in the broker — the queue is durable.
+        for (var attempt = 0; !await EnsureCappedCollectionAsync(_db, _logger, stoppingToken); attempt++)
+            await Task.Delay(EnsureRetryDelay(attempt), stoppingToken);
 
         await _bus.SubscribeAsync<Envelope<OpsLogBatchV1>>(
             QueueName,
@@ -121,14 +128,15 @@ public sealed class OpsLogConsumer : BackgroundService
     /// Creates <c>ops_logs</c> capped when it does not exist yet. Inserting into a missing collection would create
     /// an ordinary one — and the Serilog sink only caps a collection it creates itself.
     /// </summary>
-    public static async Task EnsureCappedCollectionAsync(IMongoDatabase db, ILogger logger, CancellationToken ct)
+    /// <returns>True when the collection exists (now or already); false when Mongo could not be asked — try again.</returns>
+    public static async Task<bool> EnsureCappedCollectionAsync(IMongoDatabase db, ILogger logger, CancellationToken ct)
     {
         try
         {
             var name = SerilogBootstrap.OpsLogCollection;
             var existing = await (await db.ListCollectionNamesAsync(
                 new ListCollectionNamesOptions { Filter = new BsonDocument("name", name) }, ct)).ToListAsync(ct);
-            if (existing.Count > 0) return;
+            if (existing.Count > 0) return true;
 
             await db.CreateCollectionAsync(name, new CreateCollectionOptions
             {
@@ -136,14 +144,17 @@ public sealed class OpsLogConsumer : BackgroundService
                 MaxSize = SerilogBootstrap.OpsLogCappedMaxSizeMb * 1024L * 1024L,
                 MaxDocuments = SerilogBootstrap.OpsLogCappedMaxDocuments,
             }, ct);
+            return true;
         }
         catch (MongoCommandException ex) when (ex.Code == 48)
         {
             // NamespaceExists: the Serilog sink created it a moment earlier — capped, as it should be.
+            return true;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            logger.LogWarning(ex, "Не удалось проверить коллекцию {Collection}", SerilogBootstrap.OpsLogCollection);
+            logger.LogWarning(ex, "Не удалось проверить коллекцию {Collection}, повторю", SerilogBootstrap.OpsLogCollection);
+            return false;
         }
     }
 

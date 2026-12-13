@@ -31,8 +31,15 @@ public sealed class OpsLogEventSink(OpsLogQueue queue) : ILogEventSink
         var context = SourceContext(logEvent);
         if (context is null) return true;
         if (context == typeof(BusOpsLogSink).FullName) return false;
-        return !(context.StartsWith("Domovoy.MessageBus", StringComparison.Ordinal) && logEvent.Level < LogEventLevel.Warning);
+        return logEvent.Level >= LogEventLevel.Warning || !RoutineChatter.Any(p => context.StartsWith(p, StringComparison.Ordinal));
     }
+
+    /// <summary>
+    /// Sources whose records below Warning are routine: the bus client, and the HTTP pipeline — the plugin's
+    /// «Журнал» window polls every few seconds, and each request would otherwise leave two records in the shared
+    /// journal, pushing real ones out of the capped collection.
+    /// </summary>
+    private static readonly string[] RoutineChatter = ["Domovoy.MessageBus", "Microsoft.AspNetCore"];
 
     public static OpsLogRecordV1 ToContract(LogEvent logEvent)
     {

@@ -42,14 +42,27 @@ export default function PluginLogDialog({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const lastSeq = useRef(0);
+  const epoch = useRef<string | undefined>(undefined);
+  /** Bumped on each opening: an answer to a request from an earlier one is dropped. */
+  const session = useRef(0);
+  const inFlight = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
   const followTail = useRef(true);
 
   const poll = useCallback(async () => {
+    // One request at a time: overlapping polls (a slow answer) would share lastSeq and append the same records twice.
+    if (inFlight.current) return;
+    inFlight.current = true;
+    const asked = session.current;
     try {
       const res = await pluginsApi.getLogs(pluginId, lastSeq.current);
-      // The supervisor restarted (its buffer is in memory): start over instead of waiting for old seqs.
-      if (res.lastSeq < lastSeq.current) {
+      if (asked !== session.current) return;
+      // A new buffer — the supervisor restarted or the plugin was reinstalled (it lives in memory, seqs start
+      // again at 1): what came is counted from the old one, so start over. A seq going back says the same.
+      const restarted = (res.epoch !== undefined && epoch.current !== undefined && res.epoch !== epoch.current)
+        || res.lastSeq < lastSeq.current;
+      epoch.current = res.epoch;
+      if (restarted) {
         lastSeq.current = 0;
         setRecords([]);
         return;
@@ -60,15 +73,22 @@ export default function PluginLogDialog({
       }
       setError(null);
     } catch {
-      setError(t('logs.loadError'));
+      if (asked === session.current) setError(t('logs.loadError'));
     } finally {
-      setLoading(false);
+      // An earlier opening's request must not free the slot of the current one's.
+      if (asked === session.current) {
+        inFlight.current = false;
+        setLoading(false);
+      }
     }
   }, [pluginId, t]);
 
   useEffect(() => {
     if (!open) return;
+    session.current += 1;
+    inFlight.current = false;
     lastSeq.current = 0;
+    epoch.current = undefined;
     followTail.current = true;
     setRecords([]);
     setLoading(true);

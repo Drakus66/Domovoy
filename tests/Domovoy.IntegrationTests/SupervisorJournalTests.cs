@@ -95,11 +95,14 @@ public class SupervisorJournalTests
             log.ForContext("SourceContext", typeof(BusOpsLogSink).FullName).Warning("Записи журнала не отправлены в шину");
             // A bus problem is worth the journal.
             log.ForContext("SourceContext", "Domovoy.MessageBus.RabbitMqConnection").Warning("Failed to connect to RabbitMQ");
+            // The plugin's «Журнал» window polls every 2 s: each request would leave records in the shared journal.
+            log.ForContext("SourceContext", "Microsoft.AspNetCore.Hosting.Diagnostics").Information("Request finished");
+            log.ForContext("SourceContext", "Microsoft.AspNetCore.Server.Kestrel").Warning("Connection reset");
             log.Information("Host resources: {Cores} cores", 16);
         }
 
         var shipped = Drain(queue).Select(r => r.Message).ToList();
-        Assert.Equal(new[] { "Failed to connect to RabbitMQ", "Host resources: 16 cores" }, shipped);
+        Assert.Equal(new[] { "Failed to connect to RabbitMQ", "Connection reset", "Host resources: 16 cores" }, shipped);
     }
 
     [Fact]
