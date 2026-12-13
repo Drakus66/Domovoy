@@ -47,6 +47,10 @@ internal static class Program
             // Вход в сборщик ESPHome через Домового: проверка пропуска для nginx auth_request (Программа ESP32).
             builder.Services.AddSingleton<Services.BuilderAccess>();
             builder.Services.AddSingleton<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, Services.PermissionAuthorizationHandler>();
+            // Plugin tokens (plan «учётки плагинов» Ф2): issued by the supervisor, checked with it, open only the
+            // endpoints that name a plugin scope.
+            builder.Services.AddSingleton<Services.PluginTokenIntrospector>();
+            builder.Services.AddSingleton<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, Services.PluginScopeAuthorizationHandler>();
 
             // Configure Swagger
             builder.Services.AddSwaggerGen(c =>
@@ -94,6 +98,8 @@ internal static class Program
                     options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
                     options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
                 })
+                .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, Services.PluginTokenAuthenticationHandler>(
+                    Services.PluginTokenAuthenticationHandler.SchemeName, _ => { })
                 .AddJwtBearer(options =>
                 {
                     // Short claim names are used verbatim (JwtTokenService writes sub/uname/role/perm).
@@ -133,11 +139,13 @@ internal static class Program
             {
                 // One policy per permission (named as the permission string) for [Authorize(Policy = ...)].
                 options.AddPermissionPolicies();
+                Services.PluginScopePolicies.AddPluginScopePolicies(options, jwtEnabled);
 
                 // When enforcement is on, every endpoint requires an authenticated user unless it opts out with
                 // [AllowAnonymous] (login/refresh) — that's the blanket gate that closes the whole API. Off in dev.
                 if (jwtEnabled)
-                    options.FallbackPolicy = new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder()
+                    // A person's JWT only: a plugin token authenticates nowhere but on its scopes' endpoints.
+                    options.FallbackPolicy = new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder(JwtBearerDefaults.AuthenticationScheme)
                         .RequireAuthenticatedUser()
                         .Build();
             });
@@ -174,13 +182,16 @@ internal static class Program
             });
 
             // PluginSupervisor hosts the plugin registry + lifecycle API (roadmap Epic 1C); proxy to it.
+            // Over its unix socket when the shared volume has it (plan «учётки плагинов» Ф3), TCP otherwise.
             var supervisorUrl = builder.Configuration["PluginSupervisor:BaseUrl"] ?? "http://plugin-supervisor:8080";
+            var supervisorSocket = builder.Configuration["PluginSupervisor:Socket"];
             builder.Services.AddHttpClient("plugin-supervisor", client =>
             {
                 client.BaseAddress = new Uri(supervisorUrl);
                 // Install extracts + places + restarts a plugin; give it more headroom than a status call.
                 client.Timeout = TimeSpan.FromSeconds(120);
-            });
+            })
+            .ConfigurePrimaryHttpMessageHandler(() => Services.SupervisorSocketHandler.Create(supervisorSocket));
 
             builder.Services.AddSignalR();
             // Without the section binding the bus falls back to the user/user defaults — invisible in dev

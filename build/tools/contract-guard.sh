@@ -35,7 +35,9 @@ fi
 # src/Plugins/*/plugin.json — объявленная поверхность плагина (id, capability, подписки, схема
 # настроек, ресурсные требования). Плагины едут внутри образа plugin-supervisor, поэтому их
 # манифест — такой же контракт с супервизором и UI, как Endpoints/ у сервиса.
-CONTRACT_PATTERNS='^(src/Common/Domovoy\.Contracts/|src/Gateway/[^/]+/Endpoints/|src/Gateway/[^/]+/Controllers/|src/Services/[^/]+/Endpoints/|src/Services/[^/]+/Controllers/|src/Plugins/[^/]+/plugin\.json$|docker-compose\.yml$)'
+# src/Services/Domovoy.PluginSupervisor/Program.cs — HTTP-API супервизора (plugin-api: /api/plugins,
+# интроспекция токенов плагинов) описан прямо там, минимальными эндпоинтами, а не в Endpoints/.
+CONTRACT_PATTERNS='^(src/Common/Domovoy\.Contracts/|src/Services/Domovoy\.PluginSupervisor/Program\.cs$|src/Gateway/[^/]+/Endpoints/|src/Gateway/[^/]+/Controllers/|src/Services/[^/]+/Endpoints/|src/Services/[^/]+/Controllers/|src/Plugins/[^/]+/plugin\.json$|docker-compose\.yml$)'
 
 CHANGED="$(git diff --name-only "$BASE" "$HEAD_REF")"
 TOUCHED="$(printf '%s\n' "$CHANGED" | grep -E "$CONTRACT_PATTERNS" || true)"

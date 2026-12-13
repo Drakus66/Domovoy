@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 
 using Domovoy.PluginSupervisor.Configuration;
+using Domovoy.PluginSupervisor.Plugins.Access;
 using Domovoy.PluginSupervisor.Plugins.Output;
 using Domovoy.PluginSupervisor.Resources;
 
@@ -29,17 +30,24 @@ public sealed class PluginSupervisor : BackgroundService
     private readonly ConcurrentDictionary<string, PluginEntry> _plugins = new();
     private readonly ConcurrentDictionary<string, PluginOutput> _outputs = new();
     private readonly IPluginLogSink _logSink;
+    private readonly PluginCredentials _credentials;
     private readonly object _installLock = new();
     private HostResources _host = new(0, 0, false, false);
     private FileSystemWatcher? _watcher;
 
     public PluginSupervisor(
-        IOptions<SupervisorOptions> options, ILogger<PluginSupervisor> logger, IPluginLogSink logSink)
+        IOptions<SupervisorOptions> options, ILogger<PluginSupervisor> logger, IPluginLogSink logSink,
+        PluginCredentials credentials, PluginIngressRelay relay)
     {
         _options = options.Value;
         _logger = logger;
         _logSink = logSink;
+        _credentials = credentials;
+        // A plugin's refused device message is news for its card, not only for the house journal.
+        relay.Refused = (id, reason) => OutputFor(id).Note(PluginLogLevels.Warning, reason, DateTime.UtcNow);
     }
+
+    public PluginCredentials Credentials => _credentials;
 
     public HostResources Host => _host;
     public IReadOnlyCollection<PluginEntry> Plugins => _plugins.Values.ToList();
@@ -56,6 +64,9 @@ public sealed class PluginSupervisor : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // Off the host's start path: issuing credentials calls the broker, which may be slow to answer.
+        await Task.Yield();
+
         _host = HostResources.Detect(_options);
         _logger.LogInformation("Host resources: {Cores} cores, {Mem} MB, GPU={Gpu}, Internet={Net}",
             _host.CpuCores, _host.MemoryMb, _host.Gpu, _host.Internet);
@@ -63,6 +74,8 @@ public sealed class PluginSupervisor : BackgroundService
         // Before discovery, and before anything is launched: the first-party plugins this image carries are
         // laid out on the host volume, so the update channel delivers them like any other component.
         BuiltInPluginSeeder.Seed(_options.BuiltInPluginsDirectory, _options.PluginsRoot, _logger);
+        // Leftover plugin users of a supervisor that died go; the supervisor's own files are locked down (Ф1, Ф3).
+        _credentials.Startup();
 
         foreach (var entry in ManifestLoader.Discover(_options.PluginsRoot, _logger))
         {
@@ -90,11 +103,13 @@ public sealed class PluginSupervisor : BackgroundService
         }
 
         _watcher?.Dispose();
-        // All at once, so the plugins finish side by side within one grace period, not one after another.
-        var running = _plugins.Values.Where(e => e.Process is { HasExited: false }).ToList();
-        _logger.LogInformation("Stopping {Count} running plugin(s)", running.Count);
-        foreach (var e in running) RequestStop(e.Process!);
-        foreach (var e in _plugins.Values) KillProcess(e);
+        var entries = _plugins.Values.ToList();
+        _logger.LogInformation("Stopping {Count} running plugin(s)",
+            entries.Count(e => e.Process is { HasExited: false }));
+        // All at once: the plugins finish side by side, so stuck ones cost one grace period in total, not one
+        // each — the journal's last flush still has to fit into Docker's stop timeout after this.
+        if (entries.Count > 0)
+            Parallel.ForEach(entries, new ParallelOptions { MaxDegreeOfParallelism = entries.Count }, KillProcess);
     }
 
     /// <summary>Decide the initial status from the operator switch + resource gating.</summary>
@@ -128,12 +143,17 @@ public sealed class PluginSupervisor : BackgroundService
 
         var (ok, reason) = _host.CanSatisfy(entry.Manifest.Resources);
         if (!ok) { entry.Status = PluginStatus.Blocked; entry.Detail = reason; return reason ?? "blocked"; }
-        if (entry.IsAlive) return "already running";
 
-        entry.StoppedByOperator = false;
-        entry.RestartCount = 0;
-        Launch(entry);
-        return entry.Status == PluginStatus.Running ? "started" : (entry.Detail ?? "failed to start");
+        // Under the entry's lock: a restart the monitor has due must not launch a second process beside this one.
+        lock (entry.Lifecycle)
+        {
+            if (entry.IsAlive) return "already running";
+
+            entry.StoppedByOperator = false;
+            entry.RestartCount = 0;
+            Launch(entry);
+            return entry.Status == PluginStatus.Running ? "started" : (entry.Detail ?? "failed to start");
+        }
     }
 
     /// <summary>Operator stop. Suppresses auto-restart until started again.</summary>
@@ -225,6 +245,7 @@ public sealed class PluginSupervisor : BackgroundService
 
             entry.StoppedByOperator = true;
             KillProcess(entry);
+            _credentials.Forget(id);
             _plugins.TryRemove(id, out _);
             _outputs.TryRemove(id, out _);
 
@@ -345,6 +366,35 @@ public sealed class PluginSupervisor : BackgroundService
             return;
         }
 
+        PluginLaunchPlan plan;
+        try
+        {
+            plan = _credentials.Prepare(m, entry.Folder, DeviceSourcesOfOthers(m.Id));
+            entry.Grant = plan.Grant;
+            entry.Uid = plan.Uid;
+        }
+        catch (PluginAccessException ex)
+        {
+            // The manifest asks for what cannot be granted: no amount of waiting fixes that.
+            entry.Status = PluginStatus.Failed;
+            entry.Detail = $"права: {ex.Message}";
+            _logger.LogError("Plugin {Id} not started: {Detail}", m.Id, entry.Detail);
+            OutputFor(m.Id).Note(PluginLogLevels.Error, $"Не запущен — права из манифеста не выдать: {ex.Message}", DateTime.UtcNow);
+            return;
+        }
+        catch (PluginCredentialsUnavailableException ex)
+        {
+            // Fail closed and wait: a plugin is never started without credentials of its own.
+            var retry = TimeSpan.FromSeconds(_options.RestartBackoffSeconds);
+            entry.Status = PluginStatus.Starting;
+            entry.Process = null;
+            entry.NextRestartAt = DateTime.UtcNow + retry;
+            entry.Detail = $"{ex.Message}; повтор через {retry.TotalSeconds:0} с";
+            _logger.LogWarning("Plugin {Id} waits: {Detail}", m.Id, entry.Detail);
+            OutputFor(m.Id).Note(PluginLogLevels.Warning, $"Ждёт: {entry.Detail}", DateTime.UtcNow);
+            return;
+        }
+
         try
         {
             entry.Status = PluginStatus.Starting;
@@ -352,7 +402,7 @@ public sealed class PluginSupervisor : BackgroundService
             // plugin by the pipe it came through, so a plugin cannot speak in another's name.
             var psi = new ProcessStartInfo
             {
-                FileName = m.Command,
+                FileName = plan.FileName,
                 WorkingDirectory = entry.Folder,
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
@@ -360,7 +410,10 @@ public sealed class PluginSupervisor : BackgroundService
                 StandardOutputEncoding = Encoding.UTF8,
                 StandardErrorEncoding = Encoding.UTF8,
             };
-            foreach (var arg in m.Args) psi.ArgumentList.Add(arg);
+            foreach (var arg in plan.Arguments) psi.ArgumentList.Add(arg);
+            // Its own environment only (plan «учётки плагинов» Р7): nothing of the supervisor's secrets.
+            psi.Environment.Clear();
+            foreach (var (name, value) in plan.Environment) psi.Environment[name] = value;
 
             var output = OutputFor(m.Id);
             var process = Process.Start(psi)
@@ -378,16 +431,39 @@ public sealed class PluginSupervisor : BackgroundService
             entry.Detail = null;
             entry.NextRestartAt = null;
             entry.LastStartedAt = DateTime.UtcNow;
-            _logger.LogInformation("Started plugin {Id} (pid {Pid})", m.Id, process.Id);
+            _logger.LogInformation("Started plugin {Id} (pid {Pid}, uid {Uid})", m.Id, process.Id, plan.Uid?.ToString() ?? "—");
             output.Note(PluginLogLevels.Information, $"Запущен (pid {process.Id})", DateTime.UtcNow);
         }
         catch (Exception ex)
         {
+            ReleaseCredentials(entry);
             entry.Status = PluginStatus.Failed;
             entry.Detail = ex.Message;
             _logger.LogError(ex, "Failed to start plugin {Id}", m.Id);
             OutputFor(m.Id).Note(PluginLogLevels.Error, $"Не удалось запустить: {ex.Message}", DateTime.UtcNow);
         }
+    }
+
+    /// <summary>Device sources other registered plugins speak for (source → plugin id), for the uniqueness check.</summary>
+    private Dictionary<string, string> DeviceSourcesOfOthers(string id)
+    {
+        var taken = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var other in _plugins.Values.Where(e => e.Manifest.Id != id && e.Status != PluginStatus.Disabled))
+        {
+            IReadOnlyList<string> sources;
+            try { sources = PluginAccessCompiler.DeviceSources(other.Manifest); }
+            catch (PluginAccessException) { continue; }
+            foreach (var source in sources) taken.TryAdd(source, other.Manifest.Id);
+        }
+        return taken;
+    }
+
+    /// <summary>The plugin's bus user and token go with its process (plan «учётки плагинов» Ф1, Ф2).</summary>
+    private void ReleaseCredentials(PluginEntry entry)
+    {
+        if (entry.Grant is null) return;
+        entry.Grant = null;
+        _credentials.Release(entry.Manifest.Id);
     }
 
     /// <summary>Detect exits, isolate failures, and restart crashed plugins with capped backoff.</summary>
@@ -398,80 +474,103 @@ public sealed class PluginSupervisor : BackgroundService
 
         foreach (var entry in _plugins.Values)
         {
-            // Pending restart due?
-            if (entry.Status == PluginStatus.Starting && entry.Process is null
-                && entry.NextRestartAt is { } due && now >= due)
-            {
-                Launch(entry);
-                continue;
-            }
+            // A start or stop in progress (operator, install, shutdown) owns the entry: an exit it causes is not a
+            // crash, and the next tick looks again.
+            if (!System.Threading.Monitor.TryEnter(entry.Lifecycle)) continue;
+            try { Supervise(entry, now); }
+            finally { System.Threading.Monitor.Exit(entry.Lifecycle); }
+        }
+    }
 
-            if (entry.Process is null) continue;
-            if (!entry.Process.HasExited) continue;
+    private void Supervise(PluginEntry entry, DateTime now)
+    {
+        // Pending restart due?
+        if (entry.Status == PluginStatus.Starting && entry.Process is null
+            && entry.NextRestartAt is { } due && now >= due)
+        {
+            Launch(entry);
+            return;
+        }
 
-            // The process exited. Its last lines — usually the reason — may still be in the pipe: let the
-            // pumps drain them before the handle (and with it the streams) is disposed.
-            var exitCode = SafeExitCode(entry.Process);
-            DrainOutput(entry);
-            entry.Process.Dispose();
-            entry.Process = null;
-            entry.LastExitAt = now;
+        if (entry.Process is null) return;
+        if (!entry.Process.HasExited) return;
 
-            if (entry.StoppedByOperator)
-            {
-                entry.Status = PluginStatus.Stopped;
-                continue;
-            }
+        // The process exited. Its last lines — usually the reason — may still be in the pipe: let the
+        // pumps drain them before the handle (and with it the streams) is disposed.
+        var exitCode = SafeExitCode(entry.Process);
+        DrainOutput(entry);
+        entry.Process.Dispose();
+        entry.Process = null;
+        entry.LastExitAt = now;
+        ReleaseCredentials(entry);
 
-            if (entry.Manifest.AutoStart && entry.RestartCount < _options.MaxRestarts)
-            {
-                entry.RestartCount++;
-                var backoff = TimeSpan.FromSeconds(_options.RestartBackoffSeconds * entry.RestartCount);
-                entry.NextRestartAt = now + backoff;
-                entry.Status = PluginStatus.Starting;
-                entry.Detail = $"exited (code {exitCode}); restart {entry.RestartCount}/{_options.MaxRestarts} in {backoff.TotalSeconds:0}s";
-                _logger.LogWarning("Plugin {Id} {Detail}", entry.Manifest.Id, entry.Detail);
-                OutputFor(entry.Manifest.Id).Note(PluginLogLevels.Warning,
-                    $"Завершился с кодом {exitCode}; перезапуск {entry.RestartCount} из {_options.MaxRestarts} через {backoff.TotalSeconds:0} с",
-                    now);
-            }
-            else
-            {
-                entry.Status = PluginStatus.Failed;
-                entry.Detail = $"exited (code {exitCode}); giving up after {entry.RestartCount} restart(s)";
-                _logger.LogError("Plugin {Id} {Detail}", entry.Manifest.Id, entry.Detail);
-                OutputFor(entry.Manifest.Id).Note(PluginLogLevels.Error,
-                    $"Завершился с кодом {exitCode}; перезапусков больше не будет (было {entry.RestartCount})", now);
-            }
+        if (entry.StoppedByOperator)
+        {
+            entry.Status = PluginStatus.Stopped;
+            return;
+        }
+
+        if (entry.Manifest.AutoStart && entry.RestartCount < _options.MaxRestarts)
+        {
+            entry.RestartCount++;
+            var backoff = TimeSpan.FromSeconds(_options.RestartBackoffSeconds * entry.RestartCount);
+            entry.NextRestartAt = now + backoff;
+            entry.Status = PluginStatus.Starting;
+            entry.Detail = $"exited (code {exitCode}); restart {entry.RestartCount}/{_options.MaxRestarts} in {backoff.TotalSeconds:0}s";
+            _logger.LogWarning("Plugin {Id} {Detail}", entry.Manifest.Id, entry.Detail);
+            OutputFor(entry.Manifest.Id).Note(PluginLogLevels.Warning,
+                $"Завершился с кодом {exitCode}; перезапуск {entry.RestartCount} из {_options.MaxRestarts} через {backoff.TotalSeconds:0} с",
+                now);
+        }
+        else
+        {
+            entry.Status = PluginStatus.Failed;
+            entry.Detail = $"exited (code {exitCode}); giving up after {entry.RestartCount} restart(s)";
+            _logger.LogError("Plugin {Id} {Detail}", entry.Manifest.Id, entry.Detail);
+            OutputFor(entry.Manifest.Id).Note(PluginLogLevels.Error,
+                $"Завершился с кодом {exitCode}; перезапусков больше не будет (было {entry.RestartCount})", now);
         }
     }
 
     /// <summary>
     /// Stops the plugin's process: asks first (SIGTERM — a .NET host then stops its services and logs it), kills
     /// the process tree when that is not possible or the plugin overstays <see cref="SupervisorOptions.StopGraceSeconds"/>.
+    /// A deliberate stop also cancels a pending crash restart, so the old entry is not relaunched while its folder is
+    /// replaced. Runs under the entry's <see cref="PluginEntry.Lifecycle"/>, out of the monitor's way.
     /// </summary>
     private void KillProcess(PluginEntry entry)
     {
-        try
+        lock (entry.Lifecycle)
         {
-            if (entry.Process is { HasExited: false } p
-                && !(RequestStop(p) && p.WaitForExit(TimeSpan.FromSeconds(_options.StopGraceSeconds))))
+            entry.NextRestartAt = null;
+            try
             {
-                p.Kill(entireProcessTree: true);
-                p.WaitForExit(3000);
+                if (entry.Process is { HasExited: false } p
+                    && !(RequestStop(p) && p.WaitForExit(TimeSpan.FromSeconds(_options.StopGraceSeconds))))
+                {
+                    p.Kill(entireProcessTree: true);
+                    p.WaitForExit(KillWait);
+                }
+                DrainOutput(entry);
+                entry.Process?.Dispose();
             }
-            DrainOutput(entry);
-            entry.Process?.Dispose();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Error stopping plugin {Id}", entry.Manifest.Id);
-        }
-        finally
-        {
-            entry.Process = null;
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Error stopping plugin {Id}", entry.Manifest.Id);
+            }
+            finally
+            {
+                entry.Process = null;
+                // Only once the process is gone: deleting the user first would show up as a dropped connection.
+                ReleaseCredentials(entry);
+            }
         }
     }
+
+    // A killed process is gone at once, and its pipes close with it: these bound a stop that went wrong, and keep
+    // grace + kill + drain within Docker's stop timeout together with the journal's last flush.
+    private static readonly TimeSpan KillWait = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan DrainWait = TimeSpan.FromSeconds(1);
 
     /// <summary>SIGTERM to the process; false where there is no such signal (Windows) or it could not be sent.</summary>
     private static bool RequestStop(Process process)
@@ -496,7 +595,7 @@ public sealed class PluginSupervisor : BackgroundService
     private static void DrainOutput(PluginEntry entry)
     {
         if (entry.OutputPumps is not { } pumps) return;
-        try { pumps.Wait(TimeSpan.FromSeconds(2)); }
+        try { pumps.Wait(DrainWait); }
         catch { /* a pump failing to drain must not stop supervision */ }
         entry.OutputPumps = null;
     }

@@ -112,11 +112,49 @@ public class RabbitMqConnection : IMessageBus, IAsyncDisposable
         }
     }
 
-    private async Task DeclareExchangeAsync(IChannel channel, string exchange, CancellationToken cancellationToken)
+    /// <summary>
+    /// Declares <paramref name="exchange"/> — or, without <see cref="RabbitMqConfig.DeclareTopology"/>, makes sure it
+    /// exists, waiting for it: a plugin started before the core finds its exchanges missing, and that is a pause, not
+    /// a crash. Returns the channel to go on with (the check runs on a channel of its own, so it is the one passed in).
+    /// </summary>
+    private async Task<IChannel> DeclareExchangeAsync(IChannel channel, string exchange, CancellationToken cancellationToken)
     {
-        if (_declaredExchanges.TryAdd(exchange, true))
+        if (_declaredExchanges.ContainsKey(exchange)) return channel;
+
+        if (_config.DeclareTopology)
+        {
             await channel.ExchangeDeclareAsync(exchange, ExchangeType.Topic, durable: true, cancellationToken: cancellationToken);
+            _declaredExchanges.TryAdd(exchange, true);
+            return channel;
+        }
+
+        for (var attempt = 1; ; attempt++)
+        {
+            // Checked on a channel of its own: a missing exchange closes the channel it is checked on, and the shared
+            // one carries every consumer of the service — they would die with it, silently.
+            var probe = await (_connection ?? throw new InvalidOperationException("RabbitMQ connection is not open"))
+                .CreateChannelAsync(cancellationToken: cancellationToken);
+            try
+            {
+                await probe.ExchangeDeclarePassiveAsync(exchange, cancellationToken);
+                _declaredExchanges.TryAdd(exchange, true);
+                return channel;
+            }
+            catch (OperationInterruptedException ex) when (ex.ShutdownReason?.ReplyCode == 404 && attempt < MissingExchangeAttempts)
+            {
+                if (attempt == 1)
+                    _logger.LogWarning("Обменника {Exchange} ещё нет — жду, пока его объявит ядро", exchange);
+                await Task.Delay(MissingExchangeRetryDelay, cancellationToken);
+            }
+            finally
+            {
+                try { await probe.DisposeAsync(); } catch (Exception) { /* closed by the broker already */ }
+            }
+        }
     }
+
+    private const int MissingExchangeAttempts = 60;
+    private static readonly TimeSpan MissingExchangeRetryDelay = TimeSpan.FromSeconds(5);
 
     public async Task PublishAsync<T>(string exchange, string routingKey, T message, CancellationToken cancellationToken = default)
     {
@@ -129,7 +167,7 @@ public class RabbitMqConnection : IMessageBus, IAsyncDisposable
             var body = JsonSerializer.SerializeToUtf8Bytes(message, DomovoyJson.Bus);
             var properties = new BasicProperties();
 
-            await DeclareExchangeAsync(channel, exchange, cancellationToken);
+            channel = await DeclareExchangeAsync(channel, exchange, cancellationToken);
             await channel.BasicPublishAsync(exchange, routingKey, mandatory: true, basicProperties: properties, body, cancellationToken: cancellationToken);
 
             _logger.LogDebug("Message published to {Exchange} with routing key {RoutingKey}", exchange, routingKey);
@@ -154,7 +192,7 @@ public class RabbitMqConnection : IMessageBus, IAsyncDisposable
         try
         {
             var channel = await EnsureChannelAsync(cancellationToken);
-            await DeclareExchangeAsync(channel, exchange, cancellationToken);
+            channel = await DeclareExchangeAsync(channel, exchange, cancellationToken);
             channel = await DeclareQueueWithDeadLetterAsync(channel, queue, limits, cancellationToken);
             await channel.QueueBindAsync(queue, exchange, routingKey, cancellationToken: cancellationToken);
 
@@ -172,6 +210,12 @@ public class RabbitMqConnection : IMessageBus, IAsyncDisposable
                         // Ack with CancellationToken.None: once the handler succeeded, the ack must go
                         // through even during shutdown, or the message is redelivered and reprocessed.
                         await consumerChannel.BasicAckAsync(ea.DeliveryTag, false, CancellationToken.None);
+                    }
+                    else
+                    {
+                        // An empty body ("null") is no message: settled, or it holds a prefetch slot until the channel
+                        // closes and stalls the queue behind it.
+                        await consumerChannel.BasicNackAsync(ea.DeliveryTag, false, requeue: false, CancellationToken.None);
                     }
                 }
                 catch (Exception ex)
@@ -229,9 +273,14 @@ public class RabbitMqConnection : IMessageBus, IAsyncDisposable
             };
         }
 
+        // Without the right to declare it, the dead-letter exchange is only checked — and waited for, like any other.
+        if (!_config.DeclareTopology)
+            channel = await DeclareExchangeAsync(channel, DeadLetterExchange, cancellationToken);
+
         try
         {
-            await channel.ExchangeDeclareAsync(DeadLetterExchange, ExchangeType.Direct, durable: true, cancellationToken: cancellationToken);
+            if (_config.DeclareTopology)
+                await channel.ExchangeDeclareAsync(DeadLetterExchange, ExchangeType.Direct, durable: true, cancellationToken: cancellationToken);
             await channel.QueueDeclareAsync($"{queue}.dlq", durable: true, exclusive: false, autoDelete: false, arguments: dlqArgs, cancellationToken: cancellationToken);
             await channel.QueueBindAsync($"{queue}.dlq", DeadLetterExchange, queue, cancellationToken: cancellationToken);
             // autoDelete is spelled out because RabbitMQ.Client defaults it to true: such a queue disappears with
@@ -253,6 +302,29 @@ public class RabbitMqConnection : IMessageBus, IAsyncDisposable
                 queue, queue);
             _channel = null; // the failed declaration closed the channel
             var fresh = await EnsureChannelAsync(cancellationToken);
+
+            if (limits is not null)
+            {
+                // A bounded queue re-declared without its arguments (and auto-deleted) is a second 406 and a crash.
+                // Use the queue as it is; if it is not there, the 406 came from its .dlq — declare the queue properly.
+                try
+                {
+                    await fresh.QueueDeclarePassiveAsync(queue, cancellationToken);
+                    _queueHasDlq[queue] = false;
+                    return fresh;
+                }
+                catch (OperationInterruptedException missing) when (missing.ShutdownReason?.ReplyCode == 404)
+                {
+                    _channel = null;
+                    fresh = await EnsureChannelAsync(cancellationToken);
+                    await fresh.QueueBindAsync($"{queue}.dlq", DeadLetterExchange, queue, cancellationToken: cancellationToken);
+                    await fresh.QueueDeclareAsync(queue, durable: true, exclusive: false, autoDelete: false,
+                        arguments: withDlq, cancellationToken: cancellationToken);
+                    _queueHasDlq[queue] = true;
+                    return fresh;
+                }
+            }
+
             await fresh.QueueDeclareAsync(queue, durable: true, exclusive: false, cancellationToken: cancellationToken);
             _queueHasDlq[queue] = false;
             return fresh;

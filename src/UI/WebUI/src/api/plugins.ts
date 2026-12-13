@@ -31,6 +31,20 @@ export interface Plugin {
   lastExitAt?: string | null;
   /** True when the plugin announced a settings schema — drives the settings button on the panel. */
   hasSettings: boolean;
+  /** What the plugin may touch — its credentials are issued from this (plan «учётки плагинов»). Absent from an older supervisor. */
+  access?: PluginAccessInfo;
+  /** The OS user it runs as; null when the supervisor does not isolate plugins. */
+  uid?: number | null;
+}
+
+/** The manifest's access block as the supervisor applies it (declared, or the device-adapter default). */
+export interface PluginAccessInfo {
+  /** False — the manifest declares nothing and the plugin runs with the device-adapter default. */
+  declared: boolean;
+  bus: { publish: string[]; subscribe: string[] };
+  mqtt: { publish: string[]; subscribe: string[] };
+  gateway: string[];
+  deviceSources: string[];
 }
 
 /** One configurable plugin setting (mirrors PluginSettingDescriptor; the shape the dialog renders). */
@@ -73,6 +87,8 @@ export interface PluginLogRecord {
 export interface PluginLogsResponse {
   records: PluginLogRecord[];
   lastSeq: number;
+  /** Which in-memory buffer the seqs belong to; changes when the supervisor restarts or the plugin is reinstalled. */
+  epoch?: string;
 }
 
 /** Detected host resources the supervisor gates against. */

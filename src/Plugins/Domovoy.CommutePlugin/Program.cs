@@ -16,22 +16,25 @@ using Microsoft.Extensions.Options;
 
 // Roadmap Epic 2M — the Commute planner plugin's entry point. This is a plain worker process (Generic
 // Host): the PluginSupervisor (Epic 1C) launches it as `dotnet Domovoy.CommutePlugin.dll` and it connects
-// to the bus on its own, exactly like a device adapter. Config comes from COMMUTE__* / RABBITMQ__*
-// environment set on the supervisor and inherited by this child process.
+// to the bus on its own, exactly like a device adapter. Its bus user and gateway token are its own, issued by the
+// supervisor from the manifest's access block (plan «учётки плагинов»).
 var builder = Host.CreateApplicationBuilder(args);
 builder.AddDomovoyPluginLogging(); // JSON lines on stdout → the supervisor → the house journal
+builder.AddDomovoyPluginBus();     // own bus user; device messages go through the supervisor
 
-builder.Services.Configure<RabbitMqConfig>(builder.Configuration.GetSection("RabbitMQ"));
 builder.Services.Configure<CommuteOptions>(builder.Configuration.GetSection(CommuteOptions.SectionName));
-builder.Services.AddSingleton<IMessageBus, RabbitMqConnection>();
 
-// Typed client to the public API gateway (site location + geocoder, Epic 2K).
+// Typed client to the public API gateway (site location + geocoder, Epic 2K). The address and the plugin's token
+// come from the supervisor (DOMOVOY__GATEWAYURL/GATEWAYTOKEN, plan «учётки плагинов» Ф2); COMMUTE__SETTINGSBASEURL
+// remains for running the plugin on its own.
 builder.Services.AddHttpClient<SettingsClient>((sp, client) =>
 {
     var options = sp.GetRequiredService<IOptions<CommuteOptions>>().Value;
-    client.BaseAddress = new Uri(options.SettingsBaseUrl);
+    var gateway = sp.GetRequiredService<PluginEnvironment>().GatewayUrl ?? options.SettingsBaseUrl;
+    client.BaseAddress = new Uri(gateway.EndsWith('/') ? gateway : gateway + "/");
     client.Timeout = TimeSpan.FromSeconds(10);
-});
+})
+.AddHttpMessageHandler(sp => new PluginGatewayTokenHandler(sp.GetRequiredService<PluginEnvironment>()));
 
 // HTTP client for the (optional) live TomTom backend; the planner builds the actual provider from the
 // live plugin settings so switching simulator↔TomTom takes effect without a restart.

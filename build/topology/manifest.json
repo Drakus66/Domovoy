@@ -20,6 +20,16 @@
   ],
 
   "_versionComment": [
+    "v11 (2026-12-13): свои учётки плагинам (план «учётки плагинов» Ф1–Ф4). plugin-supervisor запускается от root с",
+    "cap_drop ALL + CHOWN, DAC_OVERRIDE, SETUID, SETGID, KILL и no-new-privileges: каждый плагин — под своим uid, без",
+    "capabilities. API супервизора — Unix-сокет в новом томе plugin_supervisor_api (SUPERVISOR__APISOCKET), том",
+    "смонтирован и в api-gateway (PLUGINSUPERVISOR__SOCKET); TCP 8080 больше не слушается. Новая сеть domovoy-plugins:",
+    "в ней супервизор (только она), rabbitmq, api-gateway и prometheus; mongodb и db-gateway из неё не видны. У",
+    "prometheus снят --web.enable-lifecycle (им никто не пользовался, а плагины теперь видят prometheus). Из окружения",
+    "супервизора убраны COMMUTE__SETTINGSBASEURL, MQTT__USERNAME, MQTT__PASSWORD — плагины получают свои учётки.",
+    "plugin-supervisor 2.0 требует topology 11: на старой топологии он работает, но плагины не изолированы.",
+    "Супервизор старше 2.0 на топологии 11 тоже работает, но его плагины идут от root: обновлять вместе.",
+    "",
     "v10 (2026-12-13): у plugin-supervisor снят SERILOG_MONGO_URI (логи плагинов Л3). Свой журнал супервизор, как и",
     "журнал своих плагинов, шлёт по шине в сборщик db-gateway; плагины, наследующие его окружение, больше не",
     "получают адрес базы. Новый супервизор переменную игнорирует, поэтому работает и на топологии 9; старый на",
@@ -98,7 +108,7 @@
     "дефолтными учётными данными брокера, поэтому он объявляет requires.topology: 2."
   ],
 
-  "version": 10,
+  "version": 11,
   "minCompat": 1,
 
   "_assetsComment": [

@@ -31,7 +31,7 @@ namespace Domovoy.CommutePlugin.Services;
 public sealed class CommutePlanner : BackgroundService
 {
     private const string Source = CommuteCapabilities.Source;
-    private const string CommandQueue = "plugin-commute-commands-v1";
+    private const string CommandQueue = "plugin-commute-planner-commands-v1"; // plugin-<id>-…: the only queues its bus user may declare
 
     private readonly IMessageBus _bus;
     private readonly SettingsClient _settings;

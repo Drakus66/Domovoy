@@ -60,13 +60,19 @@ internal sealed class ShellyBridge : BackgroundService
     private int _rebroadcastScheduled;
 
     public ShellyBridge(
-        IMessageBus bus, IOptions<ShellyOptions> options, IOptions<RabbitMqConfig> busConfig, ILogger<ShellyBridge> logger)
+        IMessageBus bus, IOptions<ShellyOptions> options, IOptions<RabbitMqConfig> busConfig, ILogger<ShellyBridge> logger,
+        PluginEnvironment? environment = null)
     {
         _bus = bus;
         _options = options.Value;
         _busConfig = busConfig.Value;
         _logger = logger;
+        // The broker grants MQTT subscriptions by client id, and the supervisor names the one it granted.
+        _clientId = environment?.MqttClientId ?? DefaultClientId;
     }
+
+    private const string DefaultClientId = "Domovoy.ShellyPlugin";
+    private readonly string _clientId;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -95,10 +101,19 @@ internal sealed class ShellyBridge : BackgroundService
             while (!stoppingToken.IsCancellationRequested)
             {
                 await Task.Delay(interval, stoppingToken);
-                await BroadcastAnnounceAsync();
-                // Повтор инвентаря: db-gateway мог не быть готов, а обменник прошивок не хранит сообщений.
-                foreach (var node in _nodes.Values.Where(n => n.Status is not null))
-                    await PublishFirmwareAsync(node);
+                // Сбой брокера или шины в одном такте не должен останавливать плагин: исключение из ExecuteAsync
+                // гасит процесс, а каждый такой перезапуск супервизор считает в MaxRestarts.
+                try
+                {
+                    await BroadcastAnnounceAsync();
+                    // Повтор инвентаря: db-gateway мог не быть готов, а обменник прошивок не хранит сообщений.
+                    foreach (var node in _nodes.Values.Where(n => n.Status is not null))
+                        await PublishFirmwareAsync(node);
+                }
+                catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+                {
+                    _logger.LogWarning(ex, "Периодический опрос и повтор инвентаря не удались; повтор в следующем такте");
+                }
             }
         }
         catch (OperationCanceledException) { /* остановка */ }
@@ -115,7 +130,7 @@ internal sealed class ShellyBridge : BackgroundService
 
         return new MqttClientOptionsBuilder()
             .WithTcpServer(host, _options.Port)
-            .WithClientId("Domovoy.ShellyPlugin")
+            .WithClientId(_clientId)
             .WithCredentials(user, password)
             .WithCleanSession()
             .Build();
@@ -131,11 +146,18 @@ internal sealed class ShellyBridge : BackgroundService
             {
                 try
                 {
-                    await _mqtt!.ConnectAsync(_mqttOptions, token);
+                    // A pass that failed after connecting (subscribe, announce) retries without connecting again —
+                    // ConnectAsync on a connected client throws, and the loop would never get past it.
+                    if (!_mqtt!.IsConnected) await _mqtt.ConnectAsync(_mqttOptions, token);
                     var subscribe = new MqttClientSubscribeOptionsBuilder();
                     foreach (var filter in ShellyTopics.Subscriptions(RpcSource))
                         subscribe.WithTopicFilter(filter, MqttQualityOfServiceLevel.AtLeastOnce);
-                    await _mqtt.SubscribeAsync(subscribe.Build(), token);
+                    var subscribed = await _mqtt.SubscribeAsync(subscribe.Build(), token);
+                    // The broker grants each plugin only the filters its manifest declares; a refused one is not an
+                    // error to the client, just silence — say which.
+                    foreach (var item in subscribed.Items.Where(i => i.ResultCode > MqttClientSubscribeResultCode.GrantedQoS2))
+                        _logger.LogWarning("Shelly: брокер не дал подписку {Filter} ({Code}) — проверьте access.mqtt в plugin.json",
+                            item.TopicFilter.Topic, item.ResultCode);
                     _logger.LogInformation("Shelly: подключён к брокеру устройств, ищу платы");
                     await BroadcastAnnounceAsync();
                     return true;

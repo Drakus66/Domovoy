@@ -2,6 +2,9 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+using Domovoy.ApiGateway.Services;
+
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Domovoy.ApiGateway.Controllers;
@@ -18,7 +21,9 @@ public class SettingsController : ProxyController
 {
     public SettingsController(IHttpClientFactory httpClientFactory) : base(httpClientFactory) { }
 
+    /// <summary>Also for plugins with the <c>settings.location.read</c> scope (the commute planner's origin).</summary>
     [HttpGet("location")]
+    [Authorize(Policy = PluginScopePolicies.LocationRead)]
     public Task<IActionResult> GetLocation(CancellationToken ct)
         => Forward("api/settings/location", ct);
 
@@ -30,7 +35,9 @@ public class SettingsController : ProxyController
     public Task<IActionResult> Timezone(CancellationToken ct)
         => Forward("api/settings/timezone", ct);
 
+    /// <summary>Also for plugins with the <c>settings.geocode</c> scope.</summary>
     [HttpGet("geocode")]
+    [Authorize(Policy = PluginScopePolicies.Geocode)]
     public Task<IActionResult> Geocode(CancellationToken ct)
         => Forward("api/settings/geocode", ct);
 

@@ -29,10 +29,26 @@ internal static class Program
         {
             var builder = WebApplication.CreateBuilder(args);
             builder.Host.ConfigureSerilog();
-            builder.WebHost.ConfigureKestrel(options => options.ListenAnyIP(8080));
 
             builder.Services.Configure<SupervisorOptions>(
                 builder.Configuration.GetSection(SupervisorOptions.SectionName));
+            var supervisorOptions = builder.Configuration.GetSection(SupervisorOptions.SectionName).Get<SupervisorOptions>()
+                                    ?? new SupervisorOptions();
+
+            // The API on a unix socket shared with api-gateway only (plan «учётки плагинов» Ф3): a plugin runs in this
+            // container and would reach a TCP port on localhost. Without a socket configured — TCP :8080, as before.
+            var apiSocket = supervisorOptions.ApiSocket;
+            builder.WebHost.ConfigureKestrel(options =>
+            {
+                if (string.IsNullOrWhiteSpace(apiSocket))
+                {
+                    options.ListenAnyIP(8080);
+                    return;
+                }
+                Directory.CreateDirectory(Path.GetDirectoryName(apiSocket)!);
+                if (File.Exists(apiSocket)) File.Delete(apiSocket); // left by a supervisor that did not stop cleanly
+                options.ListenUnixSocket(apiSocket);
+            });
 
             // Uploaded plugin packages (zip + binaries) can be tens of MB — lift the default request cap.
             builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = 256 * 1024 * 1024);
@@ -58,7 +74,29 @@ internal static class Program
             builder.Services.AddSingleton<PluginSettingsRegistry>();
             builder.Services.AddHostedService(sp => sp.GetRequiredService<PluginSettingsRegistry>());
 
+            // Plugin credentials (plan «учётки плагинов» Ф1–Ф5).
+            builder.Services.Configure<Plugins.Access.DeviceBrokerOptions>(
+                builder.Configuration.GetSection(Plugins.Access.DeviceBrokerOptions.SectionName));
+            builder.Services.AddSingleton<Plugins.Access.IPluginCredentialIssuer>(sp =>
+            {
+                var bus = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<RabbitMqConfig>>().Value;
+                return new Plugins.Access.RabbitMqProvisioner(
+                    Plugins.Access.RabbitMqProvisioner.CreateClient(supervisorOptions.RabbitMqManagementUrl, bus.UserName, bus.Password),
+                    bus.VirtualHost);
+            });
+            builder.Services.AddSingleton<Plugins.Access.PluginTokenRegistry>();
+            builder.Services.AddSingleton(sp => new Plugins.Access.PluginIsolation(
+                supervisorOptions.PluginsRoot, supervisorOptions.PluginHomesRoot, supervisorOptions.IsolatePlugins,
+                sp.GetRequiredService<ILogger<Plugins.Access.PluginIsolation>>()));
+            builder.Services.AddSingleton(_ => new Plugins.Access.PluginDeviceOwnership(
+                Path.Combine(supervisorOptions.PluginsRoot, Plugins.Access.PluginDeviceOwnership.FileName)));
+            builder.Services.AddSingleton<Plugins.Access.PluginIngressRelay>();
+            builder.Services.AddSingleton<Plugins.Access.PluginCredentials>();
+
             var app = builder.Build();
+
+            if (!string.IsNullOrWhiteSpace(apiSocket))
+                app.Lifetime.ApplicationStarted.Register(() => SecureApiSocket(apiSocket, supervisorOptions.ApiSocketGroupId));
 
             var metricServer = new MetricServer(port: 9090);
             metricServer.Start();
@@ -103,6 +141,8 @@ internal static class Program
                 {
                     records = buffer?.After(after ?? 0, take) ?? (IReadOnlyList<Plugins.Output.PluginLogRecord>)Array.Empty<Plugins.Output.PluginLogRecord>(),
                     lastSeq = buffer?.LastSeq ?? 0,
+                    // Changes when the supervisor restarts: the card then starts over instead of waiting for old seqs.
+                    epoch = buffer?.Epoch,
                 });
             });
 
@@ -133,6 +173,11 @@ internal static class Program
                     _ => Results.Json(payload, statusCode: 500),
                 };
             });
+
+            // Who a plugin's gateway token belongs to (plan «учётки плагинов» Ф2) — asked by api-gateway on the plugin's
+            // requests. A token that is not (or no longer) issued is a 404.
+            app.MapPost("/internal/plugin-tokens/introspect", (TokenIntrospection body, Plugins.Access.PluginTokenRegistry tokens) =>
+                tokens.Introspect(body.Token) is { } info ? Results.Ok(info) : Results.NotFound());
 
             // Uninstall: stop the process and remove its folder from the plugins root.
             app.MapDelete("/api/plugins/{id}", (string id, Plugins.PluginSupervisor sv) =>
@@ -170,8 +215,49 @@ internal static class Program
         lastStartedAt = e.LastStartedAt,
         lastExitAt = e.LastExitAt,
         hasSettings = settings.HasSchema(e.Manifest.Id),
+        // What the plugin is allowed (plan «учётки плагинов» Ф1): declared in its manifest, or the default (Р3).
+        access = AccessDto(e),
+        uid = e.Uid,
     };
+
+    private static object AccessDto(PluginEntry e)
+    {
+        var access = Plugins.Access.PluginAccessCompiler.Effective(e.Manifest);
+        IReadOnlyList<string> sources;
+        try { sources = Plugins.Access.PluginAccessCompiler.DeviceSources(e.Manifest); }
+        catch (Plugins.Access.PluginAccessException) { sources = access.DeviceSources; }
+        return new
+        {
+            declared = e.Manifest.Access is not null,
+            bus = new { publish = access.Bus.Publish, subscribe = access.Bus.Subscribe },
+            mqtt = new { publish = access.Mqtt.Publish, subscribe = access.Mqtt.Subscribe },
+            gateway = access.Gateway,
+            deviceSources = sources,
+        };
+    }
+
+    /// <summary>The API socket: root's, connectable by the gateway's group only — not by a plugin's user.</summary>
+    private static void SecureApiSocket(string path, int groupId)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        try
+        {
+            if (Chown(path, 0, groupId) != 0)
+                Log.Warning("API socket {Path}: chown failed (errno {Errno})", path, System.Runtime.InteropServices.Marshal.GetLastPInvokeError());
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.GroupWrite);
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "API socket {Path} left with default permissions", path);
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "chown", SetLastError = true)]
+    private static extern int Chown(string path, int owner, int group);
 }
 
 /// <summary>Body of <c>PUT /api/plugins/{id}/settings</c> — the operator's chosen values keyed by setting key.</summary>
 internal sealed record PluginSettingsUpdate(Dictionary<string, object?>? Values);
+
+/// <summary>Body of <c>POST /internal/plugin-tokens/introspect</c>.</summary>
+internal sealed record TokenIntrospection(string? Token);

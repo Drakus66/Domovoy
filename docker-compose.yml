@@ -3,6 +3,11 @@ name: domovoy
 networks:
   domovoy-network:
     driver: bridge
+  # Topology v11 (plan «учётки плагинов» Ф4): the plugin supervisor and its plugins live here only — with the bus,
+  # the gateway and the metrics collector, never with mongodb or db-gateway. Not internal: cloud plugins need
+  # the internet.
+  domovoy-plugins:
+    driver: bridge
 
 services:
   # ============ Application Services ============
@@ -102,6 +107,8 @@ services:
         condition: service_started
     networks:
       - domovoy-network
+      # topology v11: plugins reach the gateway with their tokens, and nothing else of the core.
+      - domovoy-plugins
     ports:
       - "5000:8080"
     environment:
@@ -110,6 +117,9 @@ services:
       - RABBITMQ__USERNAME=${RABBITMQ_DEFAULT_USER}
       - RABBITMQ__PASSWORD=${RABBITMQ_DEFAULT_PASS}
       - AUTOMATIONSERVICE__BASEURL=http://automation-service:8080
+      # topology v11: the plugin supervisor's API is a unix socket on the shared volume below, not a port its
+      # plugins could reach. Without the socket (an older supervisor) the gateway falls back to TCP.
+      - PLUGINSUPERVISOR__SOCKET=/run/domovoy-supervisor/api.sock
       - SERILOG_MONGO_URI=mongodb://mongodb:27017/domovoy
       # Local authentication (mobile-app / remote-access track). ON = the API is gated by login + permissions;
       # this is the posture required before any external exposure (IPv6-direct / SSH-tunnel).
@@ -127,7 +137,8 @@ services:
       # below. ⚠️ Mounting docker.sock grants root-equivalent host access to the gateway — enable ONLY on a
       # trusted host, ideally not internet-exposed.
       # - SYSTEMCONTROL__DOCKERENABLED=true
-    # volumes:
+    volumes:
+      - plugin_supervisor_api:/run/domovoy-supervisor
     #   - /var/run/docker.sock:/var/run/docker.sock:ro   # :ro still allows restart/stop/start
     restart: unless-stopped
 
@@ -219,33 +230,47 @@ services:
     build:
       context: .
       dockerfile: src/Services/Domovoy.PluginSupervisor/Dockerfile
+    # topology v11 (plan «учётки плагинов» Ф3): root, but only with what running plugins as their own users takes —
+    # each plugin is dropped to a uid of its own, without capabilities, and cannot read this process's environment,
+    # the other plugins' files or the API socket.
+    user: "0:0"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN         # plugin folders to their users, the API socket to the gateway's group
+      - DAC_OVERRIDE  # the plugins volume was written by the earlier non-root supervisor
+      - SETUID        # setpriv: the plugin's uid
+      - SETGID        # setpriv: the plugin's gid, no supplementary groups
+      - KILL          # stop plugins running as other users
+    security_opt:
+      - no-new-privileges:true
     networks:
-      - domovoy-network
+      # topology v11 (Ф4): no mongodb, no db-gateway — the bus, the gateway, the metrics collector.
+      - domovoy-plugins
     volumes:
       # Read-write: the supervisor extracts UI-uploaded plugin packages here (Epic 1C install), so drops
       # persist on the host and survive a restart. Was :ro before UI install existed.
       - ./plugins:/app/plugins
+      # topology v11: the API socket, shared with api-gateway only.
+      - plugin_supervisor_api:/run/domovoy-supervisor
     environment:
       - SUPERVISOR__GPUAVAILABLE=false
       - SUPERVISOR__INTERNETAVAILABLE=true
+      - SUPERVISOR__APISOCKET=/run/domovoy-supervisor/api.sock
       # topology v10: no SERILOG_MONGO_URI — the supervisor's log and its plugins' go to the house journal over
       # the bus (db-gateway collects it), so neither the supervisor nor a plugin inheriting this environment
       # is handed the database's address.
-      # The supervisor connects to the bus itself (plugin-settings channel) and plugin processes inherit its
-      # environment, so the bus + gateway coordinates the commute-planner plugin (Epic 2M) needs are declared
-      # here. The traffic source (offline simulator vs. live TomTom) and its key are now plugin *settings*
-      # edited from the plugins panel — no longer COMMUTE__PROVIDER/COMMUTE__TOMTOMAPIKEY env.
+      # The bus administrator's account is the supervisor's alone (topology v11, plan «учётки плагинов» Ф1): with it
+      # the supervisor creates a RabbitMQ user per plugin (AMQP and MQTT) from the plugin's manifest, on every
+      # launch with a new password, and removes it on stop. A plugin gets its own environment — never this one.
       - RABBITMQ__HOSTNAME=rabbitmq
       - RABBITMQ__PORT=5672
       - RABBITMQ__USERNAME=${RABBITMQ_DEFAULT_USER}
       - RABBITMQ__PASSWORD=${RABBITMQ_DEFAULT_PASS}
-      - COMMUTE__SETTINGSBASEURL=http://api-gateway:8080
-      # topology v8: брокер устройств для плагина Shelly (Ш4) — тот же контур, что у connectivity-service.
-      # Без этих полей плагин берёт адрес и учётные данные шины (в эталонной установке это один RabbitMQ).
+      # The device broker plugins with MQTT access are pointed at (topology v8). Being the bus's RabbitMQ, the
+      # plugin's own user serves there too; an external broker would need MQTT__USERNAME/PASSWORD here.
       - MQTT__BROKER=rabbitmq
       - MQTT__PORT=1883
-      - MQTT__USERNAME=${RABBITMQ_DEFAULT_USER}
-      - MQTT__PASSWORD=${RABBITMQ_DEFAULT_PASS}
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -441,6 +466,7 @@ services:
     hostname: rabbitmq
     networks:
       - domovoy-network
+      - domovoy-plugins # topology v11: plugins and the supervisor reach the bus (and its management API) only here
     # MQTT stays open to the LAN — that is where the devices are. AMQP and the management UI are the
     # services' own bus: loopback only (topology v6), DOMOVOY_INTERNAL_BIND=0.0.0.0 reopens them.
     ports:
@@ -475,6 +501,9 @@ services:
     container_name: prometheus
     networks:
       - domovoy-network
+      # topology v11: scrapes the plugin supervisor where it lives. Plugins can reach this Prometheus too, hence no
+      # --web.enable-lifecycle (POST /-/quit, /-/reload) — nothing in the house used it.
+      - domovoy-plugins
     ports:
       - "9090:9090"
     volumes:
@@ -484,7 +513,6 @@ services:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.retention.time=7d'
       - '--storage.tsdb.retention.size=2GB'
-      - '--web.enable-lifecycle'
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -594,3 +622,5 @@ volumes:
   esphome_build:
   # Topology v9: the ESPHome builder's Unix socket, shared with the WebUI's nginx (the only way in).
   esphome_socket:
+  # Topology v11: the plugin supervisor's API socket, shared with api-gateway (the only way in).
+  plugin_supervisor_api:

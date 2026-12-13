@@ -17,6 +17,13 @@ public sealed class PluginLogBuffer
 
     public PluginLogBuffer(int capacity) => _ring = new PluginLogRecord[Math.Max(1, capacity)];
 
+    /// <summary>
+    /// Which buffer the seqs belong to. The buffer lives in memory and starts again at seq 1 — after a supervisor
+    /// restart or a reinstall — so a reader holding a seq checks the epoch too: a changed one means start over, even
+    /// when the new buffer has already passed the old seq.
+    /// </summary>
+    public string Epoch { get; } = Guid.NewGuid().ToString("N");
+
     public long LastSeq
     {
         get { lock (_lock) return _lastSeq; }

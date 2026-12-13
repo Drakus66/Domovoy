@@ -36,6 +36,20 @@ const reqText = (r: Plugin['resources']): string => {
   return parts.length ? parts.join(' · ') : i18n.t('plugins:resources.none');
 };
 
+/** One line of what the plugin may touch — its credentials are issued from exactly this. */
+const accessText = (p: Plugin, t: (key: string, options?: Record<string, unknown>) => string): string => {
+  const a = p.access!;
+  const parts: string[] = [
+    t('access.bus', { publish: a.bus.publish.length, subscribe: a.bus.subscribe.length }),
+  ];
+  if (a.mqtt.publish.length || a.mqtt.subscribe.length)
+    parts.push(t('access.mqtt', { topics: [...a.mqtt.publish, ...a.mqtt.subscribe].length }));
+  if (a.gateway.length) parts.push(t('access.gateway', { scopes: a.gateway.join(', ') }));
+  if (a.deviceSources.length) parts.push(t('access.sources', { sources: a.deviceSources.join(', ') }));
+  parts.push(p.uid != null ? t('access.isolated', { uid: p.uid }) : t('access.shared'));
+  return parts.join(' · ');
+};
+
 export default function Plugins() {
   const { t } = useTranslation('plugins');
   const [plugins, setPlugins] = useState<Plugin[]>([]);
@@ -182,6 +196,11 @@ export default function Plugins() {
                       <Typography fontWeight={700}>{p.name}</Typography>
                       <Typography variant="caption" color="text.secondary">{t('version', { version: p.version })}</Typography>
                       <Chip size="small" variant="outlined" color={STATUS_COLOR[p.status]} label={t(`status.${p.status}`)} />
+                      {p.access && !p.access.declared && (
+                        <Tooltip title={t('access.undeclaredHint')}>
+                          <Chip size="small" variant="outlined" color="warning" label={t('access.undeclared')} />
+                        </Tooltip>
+                      )}
                     </Stack>
                     {p.description && (
                       <Typography variant="body2" color="text.secondary">{p.description}</Typography>
@@ -191,6 +210,11 @@ export default function Plugins() {
                       {p.providedCapabilities.length > 0 && t('provides', { capabilities: p.providedCapabilities.join(', ') })}
                       {p.detail ? ` · ${p.detail}` : ''}
                     </Typography>
+                    {p.access && (
+                      <Typography variant="caption" color="text.secondary" component="div">
+                        {accessText(p, t)}
+                      </Typography>
+                    )}
                   </Box>
                   {canStart(p.status) && (
                     <Tooltip title={t('actions.start')}>

@@ -14,6 +14,7 @@
         <PackageReference Include="xunit.runner.visualstudio" />
         <PackageReference Include="Testcontainers.RabbitMq" />
         <PackageReference Include="Testcontainers.MongoDb" />
+        <PackageReference Include="MQTTnet" />
     </ItemGroup>
 
     <ItemGroup>

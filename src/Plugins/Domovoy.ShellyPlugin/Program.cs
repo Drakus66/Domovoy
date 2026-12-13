@@ -11,13 +11,12 @@ using Microsoft.Extensions.Hosting;
 
 // Программа ESP32, Ш4 (Эпик 4R): плагин Shelly Gen2+. Обычный рабочий процесс (Generic Host): супервизор
 // запускает `dotnet Domovoy.ShellyPlugin.dll`, плагин сам подключается к шине (RABBITMQ__*) и к брокеру
-// устройств (MQTT__*, без них — к брокеру шины). Окружение наследуется от контейнера супервизора.
+// устройств (MQTT__*, без них — к брокеру шины). Учётки — свои, их выдаёт супервизор по блоку access манифеста.
 var builder = Host.CreateApplicationBuilder(args);
 builder.AddDomovoyPluginLogging(); // JSON lines on stdout → the supervisor → the house journal
+builder.AddDomovoyPluginBus();     // own bus user; device messages go through the supervisor
 
-builder.Services.Configure<RabbitMqConfig>(builder.Configuration.GetSection("RabbitMQ"));
 builder.Services.Configure<ShellyOptions>(builder.Configuration.GetSection(ShellyOptions.SectionName));
-builder.Services.AddSingleton<IMessageBus, RabbitMqConnection>();
 builder.Services.AddHostedService<ShellyBridge>();
 
 await builder.Build().RunAsync();

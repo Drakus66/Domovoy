@@ -237,7 +237,8 @@ public class PluginOutputTests
             BuiltInPluginsDirectory = Path.Combine(root, "no-builtins"),
             MaxRestarts = 0,
         });
-        var supervisor = new Supervisor(options, NullLogger<Supervisor>.Instance, sink);
+        var (credentials, relay, _, _) = PluginCredentialsTestKit.Create(options.Value);
+        var supervisor = new Supervisor(options, NullLogger<Supervisor>.Instance, sink, credentials, relay);
 
         await supervisor.StartAsync(CancellationToken.None);
         try

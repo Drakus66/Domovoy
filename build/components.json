@@ -46,7 +46,7 @@
   "topology": {
     "image": "topology",
     "_comment": "Держать в согласии с build/topology/manifest.json — там же и обоснование версии.",
-    "version": 10,
+    "version": 11,
     "minCompat": 1,
     "_pathsComment": [
       "Инструменты сборки бандла входят сюда наравне с его содержимым: они определяют не только",
@@ -78,7 +78,11 @@
         "ops_logs (логи плагинов Л2). Интерфейс объявлен отдельно, потому что без сборщика логи плагинов пропадают",
         "молча: шина такую зависимость не выражает, а requires — да.",
         "db-api 9: GET /api/activity[/count]?source=plugin — записи плагинов (Service plugin:<id>) отдельным",
-        "источником; source=system их больше не включает (логи плагинов Л3)."
+        "источником; source=system их больше не включает (логи плагинов Л3).",
+        "minCompat db-api остаётся 1 сознательно, вопреки правилу «изменили семантику → minCompat = версии»: source=system",
+        "читает только api-gateway, а он требует db-api 9. Старый api-gateway с новым db-gateway просто не покажет записи",
+        "плагинов в «Системе» — ухудшение показа, не поломка. minCompat 9 заставил бы обновлять automation-service, updater",
+        "и assistant-service, которые /api/activity не вызывают."
       ],
       "bus": { "speaks": 6, "understands": 3 },
       "provides": { "db-api": { "version": 9, "minCompat": 1 }, "ops-log-intake": { "version": 1, "minCompat": 1 } },
@@ -128,17 +132,22 @@
       "dockerfile": "src/Gateway/Domovoy.ApiGateway/Dockerfile",
       "context": ".",
       "runtime": "dotnet",
-      "version": "1.4",
+      "version": "1.5",
       "bus": { "speaks": 4, "understands": 3 },
       "_comment": [
         "rest-api 5: GET /api/firmware/targets[/by-device/{id}] — инвентарь прошивок (Эпик 4O Ф1), из db-api 8.",
         "rest-api 6: /api/firmware/builder/{session,access} — пропуск хозяина в сборщик ESPHome (кука на /esphome)",
         "и его проверка для auth_request в nginx webui.",
         "rest-api 7: GET /api/plugins/{id}/logs — вывод плагина из буфера супервизора (логи плагинов Л1), из plugin-api 1.",
-        "rest-api 8: /api/activity понимает source=plugin (сквозной прокси, из db-api 9; логи плагинов Л3)."
+        "rest-api 8: /api/activity понимает source=plugin (сквозной прокси, из db-api 9; логи плагинов Л3).",
+        "rest-api 9 (учётки плагинов Ф2): вход по токену плагина (Authorization: Plugin <токен>) — только на",
+        "эндпоинты с областью плагина (GET /api/settings/location, /api/settings/geocode); /api/plugins отдаёт",
+        "access и uid плагина. Токен проверяется у супервизора (plugin-api 2: /internal/plugin-tokens/introspect).",
+        "Супервизор — через Unix-сокет из тома plugin_supervisor_api, если он есть (топология 11), иначе по TCP:",
+        "requires.topology не поднят."
       ],
-      "provides": { "rest-api": { "version": 8, "minCompat": 1 } },
-      "requires": { "db-api": 9, "automation-api": 1, "updater-api": 1, "plugin-api": 1, "topology": 3 },
+      "provides": { "rest-api": { "version": 9, "minCompat": 1 } },
+      "requires": { "db-api": 9, "automation-api": 1, "updater-api": 1, "plugin-api": 2, "topology": 3 },
       "paths": ["src/Gateway/Domovoy.ApiGateway/**"]
     },
     {
@@ -147,18 +156,24 @@
       "dockerfile": "src/Services/Domovoy.PluginSupervisor/Dockerfile",
       "context": ".",
       "runtime": "dotnet",
-      "version": "1.4",
+      "version": "2.0",
       "_busComment": "bus.speaks 5: встроенный плагин Shelly (Ш4) публикует инвентарь прошивок FirmwareInventoryReportedV1 (шина v5). bus.speaks 6: логи плагинов пачками OpsLogBatchV1 в db-gateway (Л2) — требует ops-log-intake 1, иначе их некому принять.",
       "_comment": [
         "plugin-api — HTTP супервизора, который проксирует api-gateway. Объявлен с версией 1 вместе с первым",
         "эндпоинтом, без которого шлюз не обходится: GET /api/plugins/{id}/logs (логи плагинов Л1). Супервизор",
         "старше 1.4 его не объявляет — решатель обновит его вместе с шлюзом, а не оставит шлюз с 404.",
         "Л3: свой журнал супервизор шлёт той же дорогой (ops-log-intake 1), SERILOG_MONGO_URI игнорирует — на",
-        "топологии 9 работает так же; плагинам — мягкая остановка (SIGTERM, затем SIGKILL)."
+        "топологии 9 работает так же; плагинам — мягкая остановка (SIGTERM, затем SIGKILL).",
+        "2.0 — учётки плагинов (Ф0–Ф5): свой пользователь RabbitMQ (AMQP+MQTT) из блока access манифеста, токен шлюза,",
+        "свой uid ОС (topology 11: root с урезанными capabilities, сокет API, сеть domovoy-plugins), сообщения плагинов",
+        "об устройствах — через обменник domovoy.plugins и проверку супервизора. plugin-api 2: POST",
+        "/internal/plugin-tokens/introspect, в /api/plugins — access и uid. requires rest-api 9: Commute читает адрес",
+        "дома по токену плагина. Шина: новых типов сообщений нет, плагины говорят те же, супервизор переотправляет их",
+        "на прежние маршруты — bus не поднимался."
       ],
       "bus": { "speaks": 6, "understands": 3 },
-      "provides": { "plugin-api": { "version": 1, "minCompat": 1 } },
-      "requires": { "rest-api": 1, "ops-log-intake": 1 },
+      "provides": { "plugin-api": { "version": 2, "minCompat": 1 } },
+      "requires": { "rest-api": 9, "ops-log-intake": 1, "topology": 11 },
       "_pathsComment": [
         "src/Plugins/** входит сюда намеренно: первопартийные плагины публикуются ВНУТРЬ образа",
         "супервизора (его Dockerfile) и раскладываются им в plugins-root на старте. Плагин — папка",
@@ -173,16 +188,18 @@
       "dockerfile": "Dockerfile",
       "context": "src/UI/WebUI",
       "runtime": "node",
-      "version": "1.4",
+      "version": "1.5",
       "bus": null,
       "_comment": [
         "rest-api 6 + topology 9: /esphome/ проксируется на сокет сборщика (том esphome_socket) за auth_request",
         "к /api/firmware/builder/access. Без них карточка ESPHome в настройках честно пишет «недоступен».",
         "rest-api 7: окно «Журнал» в карточке плагина читает GET /api/plugins/{id}/logs (логи плагинов Л1).",
-        "rest-api 8: фильтр «Плагины» на /logs (source=plugin; логи плагинов Л3)."
+        "rest-api 8: фильтр «Плагины» на /logs (source=plugin; логи плагинов Л3).",
+        "rest-api 9: карточка плагина показывает его права (access) и uid (учётки плагинов). Поле необязательное:",
+        "со старым шлюзом строки прав просто нет."
       ],
       "provides": {},
-      "requires": { "rest-api": 8, "topology": 9 },
+      "requires": { "rest-api": 9, "topology": 9 },
       "paths": ["src/UI/WebUI/**"]
     },
     {

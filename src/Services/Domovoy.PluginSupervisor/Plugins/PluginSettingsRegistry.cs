@@ -104,6 +104,12 @@ public sealed class PluginSettingsRegistry : BackgroundService
     {
         var data = envelope.Data;
         if (data is null || string.IsNullOrWhiteSpace(data.PluginId)) return;
+        // The id becomes a file name: whatever passed the relay's check, never a path.
+        if (!PluginPackage.IsSafeId(data.PluginId))
+        {
+            _logger.LogWarning("Settings schema with an unsafe plugin id {PluginId} ignored", data.PluginId);
+            return;
+        }
 
         var stored = Load(data.PluginId);
         var merged = new StoredSettings(data.Settings.ToList(), stored?.Values ?? new());

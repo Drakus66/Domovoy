@@ -324,6 +324,9 @@ Domovoy.Contracts.Devices.CapabilityState
   method Domovoy.Contracts.Devices.CapabilityState Set(System.String capabilityId, System.Object value)
   prop System.Collections.Generic.IReadOnlyDictionary<System.String, System.Object> Values { get }
 
+Domovoy.Contracts.Devices.CoreDeviceSources
+  field System.Collections.Generic.IReadOnlySet<System.String> All
+
 Domovoy.Contracts.Devices.DeviceArchetypes
   const System.String Alarm = "alarm"
   const System.String Calendar = "calendar"
@@ -638,6 +641,24 @@ Domovoy.Contracts.Messaging.BlockTriggeredV1
   prop System.String Summary { get set }
   prop System.String TypeId { get set }
 
+Domovoy.Contracts.Messaging.BusRoutes
+  field System.Collections.Generic.IReadOnlySet<System.String> CoreOnly
+  field System.Collections.Generic.IReadOnlySet<System.String> RelayedForPlugins
+  method Domovoy.Contracts.Messaging.BusRoutes+Route For(System.String messageType)
+  prop System.Collections.Generic.IReadOnlyDictionary<System.String, Domovoy.Contracts.Messaging.BusRoutes+Route> All { get }
+
+Domovoy.Contracts.Messaging.BusRoutes+Route
+  ctor (System.String Exchange, System.String RoutingKey, System.Boolean PerSender)
+  method Domovoy.Contracts.Messaging.BusRoutes+Route <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Messaging.BusRoutes+Route other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.String& Exchange, System.String& RoutingKey, System.Boolean& PerSender)
+  prop System.Boolean PerSender { get set }
+  prop System.String Exchange { get set }
+  prop System.String RoutingKey { get set }
+
 Domovoy.Contracts.Messaging.BusTopology
   const System.String AutomationTriggeredKey = "automation.triggered"
   const System.String BlockTriggeredKey = "block.triggered"
@@ -655,12 +676,14 @@ Domovoy.Contracts.Messaging.BusTopology
   const System.String NotificationRaisedKey = "notification.raised"
   const System.String NotificationRequestedKey = "notification.requested"
   const System.String OpsLogKeyPrefix = "ops.log"
+  const System.String PluginIngressExchange = "domovoy.plugins"
   const System.String PluginSettingsAppliedKeyPrefix = "plugin.settings.applied"
   const System.String PluginSettingsSchemaKey = "plugin.settings.schema"
   const System.String PresenceReportedKey = "presence.reported"
   const System.String StateExchange = "domovoy.state"
   const System.String SystemControlKey = "system.control"
   method System.String OpsLogKey(System.String source)
+  method System.String PluginIngressKey(System.String pluginId, System.String routingKey)
   method System.String PluginSettingsAppliedKey(System.String pluginId)
 
 Domovoy.Contracts.Messaging.DeviceCommandV1
@@ -1122,8 +1145,27 @@ Domovoy.Contracts.Notifications.NotificationSeverities
   const System.String Warning = "warning"
   method System.Boolean IsSafety(System.String severity)
 
+Domovoy.Contracts.Plugins.PluginAccess
+  ctor ()
+  method Domovoy.Contracts.Plugins.PluginAccess DeviceAdapterDefault()
+  prop Domovoy.Contracts.Plugins.PluginBusAccess Bus { get set }
+  prop Domovoy.Contracts.Plugins.PluginMqttAccess Mqtt { get set }
+  prop System.Collections.Generic.List<System.String> DeviceSources { get set }
+  prop System.Collections.Generic.List<System.String> Gateway { get set }
+
+Domovoy.Contracts.Plugins.PluginBusAccess
+  ctor ()
+  prop System.Collections.Generic.List<System.String> Publish { get set }
+  prop System.Collections.Generic.List<System.String> Subscribe { get set }
+
+Domovoy.Contracts.Plugins.PluginGatewayScopes
+  const System.String Geocode = "settings.geocode"
+  const System.String SettingsLocationRead = "settings.location.read"
+  field System.Collections.Generic.IReadOnlyList<System.String> All
+
 Domovoy.Contracts.Plugins.PluginManifest
   ctor ()
+  prop Domovoy.Contracts.Plugins.PluginAccess Access { get set }
   prop Domovoy.Contracts.Plugins.ResourceRequirements Resources { get set }
   prop System.Boolean AutoStart { get set }
   prop System.Boolean Enabled { get set }
@@ -1138,6 +1180,11 @@ Domovoy.Contracts.Plugins.PluginManifest
   prop System.String Kind { get set }
   prop System.String Name { get set }
   prop System.String Version { get set }
+
+Domovoy.Contracts.Plugins.PluginMqttAccess
+  ctor ()
+  prop System.Collections.Generic.List<System.String> Publish { get set }
+  prop System.Collections.Generic.List<System.String> Subscribe { get set }
 
 Domovoy.Contracts.Plugins.PluginSettingDescriptor
   ctor ()

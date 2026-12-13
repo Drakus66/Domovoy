@@ -68,5 +68,15 @@
       "stderr": "stderr",
       "supervisor": "supervisor"
     }
+  },
+  "access": {
+    "undeclared": "access not declared",
+    "undeclaredHint": "The manifest does not say what the plugin needs: it runs with the device-adapter set — announce and update its devices, receive commands.",
+    "bus": "Bus: publishes {{publish}}, reads {{subscribe}}",
+    "mqtt": "MQTT: {{topics}} topics",
+    "gateway": "Gateway: {{scopes}}",
+    "sources": "Devices: {{sources}}",
+    "isolated": "own OS user (uid {{uid}})",
+    "shared": "no separate OS user"
   }
 }

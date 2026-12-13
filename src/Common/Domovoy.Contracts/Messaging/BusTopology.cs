@@ -69,6 +69,13 @@ public static class BusTopology
     /// <summary>Operational logs on their way to the journal (<see cref="MessageTypes.OpsLogBatch"/>).</summary>
     public const string LogsExchange = "domovoy.logs";
 
+    /// <summary>
+    /// What plugins say about their devices, on its way to the supervisor (plan «учётки плагинов» Ф5): it checks the
+    /// devices are the plugin's own and republishes the message on its usual route
+    /// (<see cref="BusRoutes.RelayedForPlugins"/>). Keys: <see cref="PluginIngressKey"/>.
+    /// </summary>
+    public const string PluginIngressExchange = "domovoy.plugins";
+
     // Routing keys
     public const string DeviceDiscoveredKey = "device.discovered";
     public const string DeviceCommandKey = "device.command";
@@ -107,4 +114,10 @@ public static class BusTopology
 
     /// <summary>Routing key of one producer's log batches, e.g. <c>ops.log.plugin-supervisor</c>.</summary>
     public static string OpsLogKey(string source) => $"{OpsLogKeyPrefix}.{source}";
+
+    /// <summary>
+    /// Key of a plugin's message on <see cref="PluginIngressExchange"/>: the plugin id, then the message's usual key —
+    /// e.g. <c>shelly.device.state.updated</c>. The broker lets a plugin write only keys starting with its own id.
+    /// </summary>
+    public static string PluginIngressKey(string pluginId, string routingKey) => $"{pluginId}.{routingKey}";
 }

@@ -56,7 +56,19 @@ public sealed class PluginEntry
     /// <summary>True once an operator stopped it — suppresses auto-restart until started again.</summary>
     [JsonIgnore] public bool StoppedByOperator { get; set; }
 
+    /// <summary>
+    /// Held while the process is being started or stopped. A stop takes seconds (grace period, kill, draining the
+    /// pipes); the monitor skips an entry it cannot take, so a deliberate stop is never counted as a crash.
+    /// </summary>
+    [JsonIgnore] public object Lifecycle { get; } = new();
+
     [JsonIgnore] public Process? Process { get; set; }
+
+    /// <summary>What the running process was granted (plan «учётки плагинов»); null when it holds no credentials.</summary>
+    [JsonIgnore] public Access.PluginGrant? Grant { get; set; }
+
+    /// <summary>The OS user it runs as (Ф3); null when isolation is off.</summary>
+    public int? Uid { get; set; }
 
     /// <summary>Readers of the process's stdout/stderr; complete when both pipes close.</summary>
     [JsonIgnore] public Task? OutputPumps { get; set; }

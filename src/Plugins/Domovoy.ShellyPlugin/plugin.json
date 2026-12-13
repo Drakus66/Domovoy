@@ -1,7 +1,7 @@
 {
   "id": "shelly",
   "name": "Shelly",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Shelly Gen2+ devices (Plus, Pro, Gen3, Gen4) over their own MQTT RPC. Point the device's MQTT at the home broker and it appears by itself: relays, dimmers and covers are controllable, power and energy feed energy accounting, inputs report presses, a lost connection marks the device offline. Firmware versions land in the firmware inventory.",
   "kind": "process",
   "command": "dotnet",
@@ -26,6 +26,29 @@
   "subscriptions": ["domovoy.device.command.v1"],
   "commands": ["domovoy.device.command.v1"],
   "permissions": ["publish:events", "publish:state", "subscribe:commands", "net:mqtt"],
+  "access": {
+    "bus": {
+      "publish": [
+        "domovoy.device.discovered.v1",
+        "domovoy.device.state.v1",
+        "domovoy.device.online.v1",
+        "domovoy.firmware.inventory.v1"
+      ],
+      "subscribe": ["domovoy.device.command.v1"]
+    },
+    "mqtt": {
+      "publish": ["+/rpc", "+/+/rpc", "shellies/command"],
+      "subscribe": [
+        "shellies/announce",
+        "+/announce", "+/+/announce",
+        "+/online", "+/+/online",
+        "+/events/rpc", "+/+/events/rpc",
+        "domovoy-shelly/rpc"
+      ]
+    },
+    "gateway": [],
+    "deviceSources": ["Shelly"]
+  },
   "resources": {
     "cpuCores": 1,
     "memoryMb": 128,
