@@ -55,6 +55,26 @@ export interface PluginSettingsResponse {
   values: Record<string, unknown>;
 }
 
+/** Serilog level names — what the supervisor assigns to captured plugin output. */
+export type PluginLogLevel = 'Verbose' | 'Debug' | 'Information' | 'Warning' | 'Error' | 'Fatal';
+
+/** One record of a plugin's output, captured by the supervisor from its stdout/stderr. */
+export interface PluginLogRecord {
+  seq: number;
+  timestamp: string;
+  level: PluginLogLevel | string;
+  message: string;
+  exception?: string | null;
+  /** `stdout`, `stderr`, or `supervisor` for notes about the plugin (started, exited, lines dropped). */
+  stream: string;
+  category?: string | null;
+}
+
+export interface PluginLogsResponse {
+  records: PluginLogRecord[];
+  lastSeq: number;
+}
+
 /** Detected host resources the supervisor gates against. */
 export interface HostResources {
   cpuCores: number;
@@ -97,6 +117,12 @@ export const pluginsApi = {
 
   uninstall: (id: string): Promise<{ result: string }> =>
     apiClient.delete(`/api/plugins/${encodeURIComponent(id)}`).then((r) => r.data),
+
+  /** Recent output of a plugin; `after` = last seq already shown, so polling returns only news. */
+  getLogs: (id: string, after = 0): Promise<PluginLogsResponse> =>
+    apiClient
+      .get<PluginLogsResponse>(`/api/plugins/${encodeURIComponent(id)}/logs`, { params: { after } })
+      .then((r) => r.data),
 
   /** Schema + current values of a plugin's settings (secrets masked). */
   getSettings: (id: string): Promise<PluginSettingsResponse> =>

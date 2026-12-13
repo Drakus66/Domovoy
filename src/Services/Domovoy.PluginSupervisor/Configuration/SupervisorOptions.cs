@@ -35,4 +35,22 @@ public class SupervisorOptions
 
     /// <summary>Give up auto-restarting after this many consecutive crashes.</summary>
     public int MaxRestarts { get; set; } = 5;
+
+    // Plugin output (plan «логи плагинов» Л1, Л-Р6). ops_logs is shared by the whole house, so one plugin's
+    // output is capped; excess is dropped and the journal says how much.
+
+    /// <summary>Records per second a plugin may write on average.</summary>
+    public double LogRatePerSecond { get; set; } = 50;
+
+    /// <summary>Records a plugin may write in one burst before the average applies.</summary>
+    public int LogBurst { get; set; } = 500;
+
+    /// <summary>Longer lines are cut; the rest of the line is skipped, not buffered.</summary>
+    public int LogMaxLineLength { get; set; } = 16 * 1024;
+
+    /// <summary>Records kept in memory per plugin for its card.</summary>
+    public int LogBufferSize { get; set; } = 500;
+
+    /// <summary>Silence after which the last record of a burst is considered complete (stack traces arrive line by line).</summary>
+    public int LogFlushMilliseconds { get; set; } = 200;
 }

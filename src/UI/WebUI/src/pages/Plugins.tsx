@@ -16,8 +16,10 @@ import MemoryRoundedIcon from '@mui/icons-material/MemoryRounded';
 import UploadRoundedIcon from '@mui/icons-material/UploadRounded';
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded';
+import ReceiptLongRoundedIcon from '@mui/icons-material/ReceiptLongRounded';
 import { pluginsApi, Plugin, PluginStatus, HostResources } from '../api/plugins';
 import PluginSettingsDialog from '../components/plugins/PluginSettingsDialog';
+import PluginLogDialog from '../components/plugins/PluginLogDialog';
 import { confirmAction } from '../store/confirmStore';
 
 const STATUS_COLOR: Record<PluginStatus, 'success' | 'warning' | 'error' | 'info' | 'default'> = {
@@ -44,6 +46,7 @@ export default function Plugins() {
   const [busy, setBusy] = useState<string | null>(null);
   const [installing, setInstalling] = useState(false);
   const [settingsFor, setSettingsFor] = useState<Plugin | null>(null);
+  const [logsFor, setLogsFor] = useState<Plugin | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
@@ -205,6 +208,12 @@ export default function Plugins() {
                       </span>
                     </Tooltip>
                   )}
+                  <Tooltip title={t('logs.button')}>
+                    <span>
+                      <Button size="small" startIcon={<ReceiptLongRoundedIcon />}
+                        onClick={() => setLogsFor(p)}>{t('logs.button')}</Button>
+                    </span>
+                  </Tooltip>
                   {p.hasSettings && (
                     <Tooltip title={t('settings.button')}>
                       <span>
@@ -225,6 +234,15 @@ export default function Plugins() {
           </Stack>
         )}
       </Box>
+
+      {logsFor && (
+        <PluginLogDialog
+          open={!!logsFor}
+          pluginId={logsFor.id}
+          pluginName={logsFor.name}
+          onClose={() => setLogsFor(null)}
+        />
+      )}
 
       {settingsFor && (
         <PluginSettingsDialog

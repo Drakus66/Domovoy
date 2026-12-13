@@ -123,15 +123,16 @@
       "dockerfile": "src/Gateway/Domovoy.ApiGateway/Dockerfile",
       "context": ".",
       "runtime": "dotnet",
-      "version": "1.3",
+      "version": "1.4",
       "bus": { "speaks": 4, "understands": 3 },
       "_comment": [
         "rest-api 5: GET /api/firmware/targets[/by-device/{id}] — инвентарь прошивок (Эпик 4O Ф1), из db-api 8.",
         "rest-api 6: /api/firmware/builder/{session,access} — пропуск хозяина в сборщик ESPHome (кука на /esphome)",
-        "и его проверка для auth_request в nginx webui."
+        "и его проверка для auth_request в nginx webui.",
+        "rest-api 7: GET /api/plugins/{id}/logs — вывод плагина из буфера супервизора (логи плагинов Л1), из plugin-api 1."
       ],
-      "provides": { "rest-api": { "version": 6, "minCompat": 1 } },
-      "requires": { "db-api": 8, "automation-api": 1, "updater-api": 1, "topology": 3 },
+      "provides": { "rest-api": { "version": 7, "minCompat": 1 } },
+      "requires": { "db-api": 8, "automation-api": 1, "updater-api": 1, "plugin-api": 1, "topology": 3 },
       "paths": ["src/Gateway/Domovoy.ApiGateway/**"]
     },
     {
@@ -140,10 +141,15 @@
       "dockerfile": "src/Services/Domovoy.PluginSupervisor/Dockerfile",
       "context": ".",
       "runtime": "dotnet",
-      "version": "1.3",
+      "version": "1.4",
       "_busComment": "bus.speaks 5: встроенный плагин Shelly (Ш4) публикует инвентарь прошивок FirmwareInventoryReportedV1 (шина v5).",
+      "_comment": [
+        "plugin-api — HTTP супервизора, который проксирует api-gateway. Объявлен с версией 1 вместе с первым",
+        "эндпоинтом, без которого шлюз не обходится: GET /api/plugins/{id}/logs (логи плагинов Л1). Супервизор",
+        "старше 1.4 его не объявляет — решатель обновит его вместе с шлюзом, а не оставит шлюз с 404."
+      ],
       "bus": { "speaks": 5, "understands": 3 },
-      "provides": {},
+      "provides": { "plugin-api": { "version": 1, "minCompat": 1 } },
       "requires": { "rest-api": 1 },
       "_pathsComment": [
         "src/Plugins/** входит сюда намеренно: первопартийные плагины публикуются ВНУТРЬ образа",
@@ -159,14 +165,15 @@
       "dockerfile": "Dockerfile",
       "context": "src/UI/WebUI",
       "runtime": "node",
-      "version": "1.3",
+      "version": "1.4",
       "bus": null,
       "_comment": [
         "rest-api 6 + topology 9: /esphome/ проксируется на сокет сборщика (том esphome_socket) за auth_request",
-        "к /api/firmware/builder/access. Без них карточка ESPHome в настройках честно пишет «недоступен»."
+        "к /api/firmware/builder/access. Без них карточка ESPHome в настройках честно пишет «недоступен».",
+        "rest-api 7: окно «Журнал» в карточке плагина читает GET /api/plugins/{id}/logs (логи плагинов Л1)."
       ],
       "provides": {},
-      "requires": { "rest-api": 6, "topology": 9 },
+      "requires": { "rest-api": 7, "topology": 9 },
       "paths": ["src/UI/WebUI/**"]
     },
     {

@@ -4,8 +4,10 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text;
 
 using Domovoy.PluginSupervisor.Configuration;
+using Domovoy.PluginSupervisor.Plugins.Output;
 using Domovoy.PluginSupervisor.Resources;
 
 using Microsoft.Extensions.Options;
@@ -24,19 +26,32 @@ public sealed class PluginSupervisor : BackgroundService
     private readonly SupervisorOptions _options;
     private readonly ILogger<PluginSupervisor> _logger;
     private readonly ConcurrentDictionary<string, PluginEntry> _plugins = new();
+    private readonly ConcurrentDictionary<string, PluginOutput> _outputs = new();
+    private readonly IPluginLogSink _logSink;
     private readonly object _installLock = new();
     private HostResources _host = new(0, 0, false, false);
     private FileSystemWatcher? _watcher;
 
-    public PluginSupervisor(IOptions<SupervisorOptions> options, ILogger<PluginSupervisor> logger)
+    public PluginSupervisor(
+        IOptions<SupervisorOptions> options, ILogger<PluginSupervisor> logger, IPluginLogSink logSink)
     {
         _options = options.Value;
         _logger = logger;
+        _logSink = logSink;
     }
 
     public HostResources Host => _host;
     public IReadOnlyCollection<PluginEntry> Plugins => _plugins.Values.ToList();
     public PluginEntry? Get(string id) => _plugins.TryGetValue(id, out var e) ? e : null;
+
+    /// <summary>The plugin's recent output for its card, or null when it never ran since the supervisor started.</summary>
+    public PluginLogBuffer? GetLogs(string id) => _outputs.TryGetValue(id, out var o) ? o.Buffer : null;
+
+    private PluginOutput OutputFor(string id) => _outputs.GetOrAdd(id, key => new PluginOutput(
+        key,
+        new PluginLogBuffer(_options.LogBufferSize),
+        new PluginLogLimiter(_options.LogRatePerSecond, _options.LogBurst),
+        _logSink));
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -118,6 +133,7 @@ public sealed class PluginSupervisor : BackgroundService
         entry.NextRestartAt = null;
         KillProcess(entry);
         entry.Status = PluginStatus.Stopped;
+        OutputFor(id).Note(PluginLogLevels.Information, "Остановлен владельцем", DateTime.UtcNow);
         return "stopped";
     }
 
@@ -198,6 +214,7 @@ public sealed class PluginSupervisor : BackgroundService
             entry.StoppedByOperator = true;
             KillProcess(entry);
             _plugins.TryRemove(id, out _);
+            _outputs.TryRemove(id, out _);
 
             try
             {
@@ -319,16 +336,30 @@ public sealed class PluginSupervisor : BackgroundService
         try
         {
             entry.Status = PluginStatus.Starting;
+            // Output is captured, not inherited (plan «логи плагинов» Л1): each line is attributed to this
+            // plugin by the pipe it came through, so a plugin cannot speak in another's name.
             var psi = new ProcessStartInfo
             {
                 FileName = m.Command,
                 WorkingDirectory = entry.Folder,
                 UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
             };
             foreach (var arg in m.Args) psi.ArgumentList.Add(arg);
 
+            var output = OutputFor(m.Id);
             var process = Process.Start(psi)
                 ?? throw new InvalidOperationException("Process.Start returned null");
+
+            var flushAfter = TimeSpan.FromMilliseconds(_options.LogFlushMilliseconds);
+            entry.OutputPumps = Task.WhenAll(
+                PluginOutputPump.RunAsync(process.StandardOutput, PluginLogStreams.Stdout, output,
+                    _options.LogMaxLineLength, flushAfter),
+                PluginOutputPump.RunAsync(process.StandardError, PluginLogStreams.Stderr, output,
+                    _options.LogMaxLineLength, flushAfter));
 
             entry.Process = process;
             entry.Status = PluginStatus.Running;
@@ -336,12 +367,14 @@ public sealed class PluginSupervisor : BackgroundService
             entry.NextRestartAt = null;
             entry.LastStartedAt = DateTime.UtcNow;
             _logger.LogInformation("Started plugin {Id} (pid {Pid})", m.Id, process.Id);
+            output.Note(PluginLogLevels.Information, $"Запущен (pid {process.Id})", DateTime.UtcNow);
         }
         catch (Exception ex)
         {
             entry.Status = PluginStatus.Failed;
             entry.Detail = ex.Message;
             _logger.LogError(ex, "Failed to start plugin {Id}", m.Id);
+            OutputFor(m.Id).Note(PluginLogLevels.Error, $"Не удалось запустить: {ex.Message}", DateTime.UtcNow);
         }
     }
 
@@ -349,6 +382,8 @@ public sealed class PluginSupervisor : BackgroundService
     private void Monitor()
     {
         var now = DateTime.UtcNow;
+        foreach (var output in _outputs.Values) output.Tick(now);
+
         foreach (var entry in _plugins.Values)
         {
             // Pending restart due?
@@ -362,8 +397,10 @@ public sealed class PluginSupervisor : BackgroundService
             if (entry.Process is null) continue;
             if (!entry.Process.HasExited) continue;
 
-            // The process exited.
+            // The process exited. Its last lines — usually the reason — may still be in the pipe: let the
+            // pumps drain them before the handle (and with it the streams) is disposed.
             var exitCode = SafeExitCode(entry.Process);
+            DrainOutput(entry);
             entry.Process.Dispose();
             entry.Process = null;
             entry.LastExitAt = now;
@@ -382,12 +419,17 @@ public sealed class PluginSupervisor : BackgroundService
                 entry.Status = PluginStatus.Starting;
                 entry.Detail = $"exited (code {exitCode}); restart {entry.RestartCount}/{_options.MaxRestarts} in {backoff.TotalSeconds:0}s";
                 _logger.LogWarning("Plugin {Id} {Detail}", entry.Manifest.Id, entry.Detail);
+                OutputFor(entry.Manifest.Id).Note(PluginLogLevels.Warning,
+                    $"Завершился с кодом {exitCode}; перезапуск {entry.RestartCount} из {_options.MaxRestarts} через {backoff.TotalSeconds:0} с",
+                    now);
             }
             else
             {
                 entry.Status = PluginStatus.Failed;
                 entry.Detail = $"exited (code {exitCode}); giving up after {entry.RestartCount} restart(s)";
                 _logger.LogError("Plugin {Id} {Detail}", entry.Manifest.Id, entry.Detail);
+                OutputFor(entry.Manifest.Id).Note(PluginLogLevels.Error,
+                    $"Завершился с кодом {exitCode}; перезапусков больше не будет (было {entry.RestartCount})", now);
             }
         }
     }
@@ -401,6 +443,7 @@ public sealed class PluginSupervisor : BackgroundService
                 p.Kill(entireProcessTree: true);
                 p.WaitForExit(3000);
             }
+            DrainOutput(entry);
             entry.Process?.Dispose();
         }
         catch (Exception ex)
@@ -411,6 +454,15 @@ public sealed class PluginSupervisor : BackgroundService
         {
             entry.Process = null;
         }
+    }
+
+    /// <summary>Gives the output pumps a moment to read what the exited process left in its pipes.</summary>
+    private static void DrainOutput(PluginEntry entry)
+    {
+        if (entry.OutputPumps is not { } pumps) return;
+        try { pumps.Wait(TimeSpan.FromSeconds(2)); }
+        catch { /* a pump failing to drain must not stop supervision */ }
+        entry.OutputPumps = null;
     }
 
     private static int SafeExitCode(Process p)

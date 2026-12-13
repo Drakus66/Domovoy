@@ -56,5 +56,17 @@
     "Disabled": "Disabled",
     "Stopped": "Stopped",
     "Discovered": "Discovered"
+  },
+  "logs": {
+    "button": "Log",
+    "title": "{{name}} — log",
+    "hint": "The last 500 records of the plugin's output, refreshed automatically. Everything else is in Activity, source plugin:{{id}}.",
+    "empty": "The plugin has not written anything yet.",
+    "loadError": "Could not load the plugin log.",
+    "close": "Close",
+    "stream": {
+      "stderr": "stderr",
+      "supervisor": "supervisor"
+    }
   }
 }

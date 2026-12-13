@@ -33,6 +33,9 @@ internal static class Program
             // Uploaded plugin packages (zip + binaries) can be tens of MB — lift the default request cap.
             builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = 256 * 1024 * 1024);
 
+            // Plugin output → the house journal (plan «логи плагинов» Л1: through this service's Serilog).
+            builder.Services.AddSingleton<Plugins.Output.IPluginLogSink, Plugins.Output.SerilogPluginLogSink>();
+
             // The supervisor is both a hosted background service and an injectable for the API.
             builder.Services.AddSingleton<Plugins.PluginSupervisor>();
             builder.Services.AddHostedService(sp => sp.GetRequiredService<Plugins.PluginSupervisor>());
@@ -75,6 +78,21 @@ internal static class Program
             {
                 var ok = settings.UpdateSettings(id, body.Values ?? new Dictionary<string, object?>());
                 return ok ? Results.Ok(new { result = "applied" }) : Results.NotFound(new { result = "no settings" });
+            });
+
+            // Recent output of a plugin for its card (plan «логи плагинов» Л1). `after` = last seq the caller
+            // has, so polling returns only news; the buffer survives restarts of the plugin.
+            app.MapGet("/api/plugins/{id}/logs", (string id, long? after, int? limit, Plugins.PluginSupervisor sv) =>
+            {
+                var buffer = sv.GetLogs(id);
+                if (buffer is null && sv.Get(id) is null) return Results.NotFound(new { result = "not found" });
+
+                var take = Math.Clamp(limit ?? 500, 1, 500);
+                return Results.Ok(new
+                {
+                    records = buffer?.After(after ?? 0, take) ?? (IReadOnlyList<Plugins.Output.PluginLogRecord>)Array.Empty<Plugins.Output.PluginLogRecord>(),
+                    lastSeq = buffer?.LastSeq ?? 0,
+                });
             });
 
             app.MapPost("/api/plugins/{id}/start", (string id, Plugins.PluginSupervisor sv) =>

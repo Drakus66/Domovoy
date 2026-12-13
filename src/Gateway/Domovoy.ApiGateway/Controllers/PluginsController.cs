@@ -32,6 +32,14 @@ public class PluginsController : ProxyController
     public Task<IActionResult> Get(string id, CancellationToken ct)
         => Forward($"api/plugins/{Uri.EscapeDataString(id)}", ct);
 
+    /// <summary>
+    /// Recent output of a plugin, captured by the supervisor (plan «логи плагинов» Л1). Query <c>after</c> (last
+    /// seq already shown) and <c>limit</c> pass through as they are.
+    /// </summary>
+    [HttpGet("{id}/logs")]
+    public Task<IActionResult> Logs(string id, CancellationToken ct)
+        => Forward($"api/plugins/{Uri.EscapeDataString(id)}/logs", ct);
+
     [HttpPost("{id}/start")]
     public Task<IActionResult> Start(string id, CancellationToken ct)
         => Forward($"api/plugins/{Uri.EscapeDataString(id)}/start", ct);

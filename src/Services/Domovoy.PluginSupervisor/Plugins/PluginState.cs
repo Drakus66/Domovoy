@@ -58,6 +58,9 @@ public sealed class PluginEntry
 
     [JsonIgnore] public Process? Process { get; set; }
 
+    /// <summary>Readers of the process's stdout/stderr; complete when both pipes close.</summary>
+    [JsonIgnore] public Task? OutputPumps { get; set; }
+
     public bool IsAlive => Process is { HasExited: false };
 }
 

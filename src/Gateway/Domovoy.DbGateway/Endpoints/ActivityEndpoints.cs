@@ -30,6 +30,15 @@ public static class ActivityEndpoints
     public const string SourceSystem = "system";
 
     /// <summary>
+    /// Time field of an <c>ops_logs</c> document. Serilog.Sinks.MongoDB 7 writes <c>UtcTimeStamp</c> (older
+    /// versions wrote <c>Timestamp</c>); reading the old name made the system source silently empty.
+    /// </summary>
+    public const string OpsLogTimeField = "UtcTimeStamp";
+
+    // ops_logs is capped, so natural order is insertion order — newest first without an index on the time field.
+    private static readonly SortDefinition<BsonDocument> NewestFirst = new BsonDocument("$natural", -1);
+
+    /// <summary>
     /// One unified activity row for the client. <c>TriggerKind/TriggerId/TriggerName</c> carry the concrete
     /// initiator ("who exactly did it"): kind is the coarse bucket (user/rule/block/device/presence/ml),
     /// id is the actor's id (rule id, block id, device id, user id) and name is resolved server-side so the
@@ -62,7 +71,7 @@ public static class ActivityEndpoints
             if (want(SourceDevice)) entries.AddRange(await DeviceEntries(db, tokenStore, lo, hi, deviceId, take));
             if (want(SourceAutomation)) entries.AddRange(await AutomationEntries(db, lo, hi, take));
             if (want(SourceBlock) && deviceId is null) entries.AddRange(await BlockEntries(db, lo, hi, take));
-            if (want(SourceSystem)) entries.AddRange(await SystemEntries(db, lo, hi, take));
+            if (want(SourceSystem)) entries.AddRange(await SystemEntries(db, lo, hi, take, severity, q));
 
             IEnumerable<ActivityEntry> result = entries;
             if (!string.IsNullOrWhiteSpace(severity))
@@ -129,7 +138,7 @@ public static class ActivityEndpoints
         {
             var b = Builders<BsonDocument>.Filter;
             return await db.GetCollection<BsonDocument>(SerilogBootstrap.OpsLogCollection)
-                .CountDocumentsAsync(b.And(b.Gte("Timestamp", lo), b.Lte("Timestamp", hi)));
+                .CountDocumentsAsync(b.And(b.Gte(OpsLogTimeField, lo), b.Lte(OpsLogTimeField, hi)));
         }
         catch
         {
@@ -277,24 +286,35 @@ public static class ActivityEndpoints
             TriggerKind: TriggerSources.Block, TriggerId: h.BlockId, TriggerName: h.BlockName));
     }
 
+    /// <summary>
+    /// Severity and search are applied in the query here, not after it like for the other sources: services
+    /// write hundreds of records a minute, so the newest <paramref name="take"/> rows span seconds, and a
+    /// filter applied afterwards would find a plugin's or a quiet service's record only by luck.
+    /// </summary>
     private static async Task<IEnumerable<ActivityEntry>> SystemEntries(
-        IMongoDatabase db, DateTime lo, DateTime hi, int take)
+        IMongoDatabase db, DateTime lo, DateTime hi, int take, string? severity = null, string? q = null)
     {
         try
         {
             var b = Builders<BsonDocument>.Filter;
-            var docs = await db.GetCollection<BsonDocument>(SerilogBootstrap.OpsLogCollection)
-                .Find(b.And(b.Gte("Timestamp", lo), b.Lte("Timestamp", hi)))
-                .SortByDescending(x => x["Timestamp"]).Limit(take).ToListAsync();
+            var filter = b.And(b.Gte(OpsLogTimeField, lo), b.Lte(OpsLogTimeField, hi));
 
-            return docs.Select(d => new ActivityEntry(
-                Timestamp: d.TryGetValue("Timestamp", out var ts) && ts.IsValidDateTime ? ts.ToUniversalTime() : DateTime.UtcNow,
-                Source: SourceSystem,
-                Severity: MapLevel(Str(d, "Level")),
-                Title: Str(d, "RenderedMessage", "MessageTemplate"),
-                Detail: d.TryGetValue("Exception", out var ex) && !ex.IsBsonNull ? ex.AsString : null,
-                DeviceId: null, Kind: "log",
-                Service: d.TryGetValue("Properties", out var p) && p.IsBsonDocument && p.AsBsonDocument.TryGetValue("Service", out var svc) && !svc.IsBsonNull ? svc.ToString() : null));
+            if (LevelsOf(severity) is { } levels) filter &= b.In("Level", levels);
+
+            if (!string.IsNullOrWhiteSpace(q))
+            {
+                var needle = new BsonRegularExpression(System.Text.RegularExpressions.Regex.Escape(q.Trim()), "i");
+                filter &= b.Or(
+                    b.Regex("RenderedMessage", needle),
+                    b.Regex("Properties.Service", needle),
+                    b.Regex("Exception.Message", needle),
+                    b.Regex("Exception", needle));
+            }
+
+            var docs = await db.GetCollection<BsonDocument>(SerilogBootstrap.OpsLogCollection)
+                .Find(filter).Sort(NewestFirst).Limit(take).ToListAsync();
+
+            return docs.Select(SystemEntry);
         }
         catch
         {
@@ -302,6 +322,57 @@ public static class ActivityEndpoints
             return Array.Empty<ActivityEntry>();
         }
     }
+
+    /// <summary>One <c>ops_logs</c> document (as Serilog.Sinks.MongoDB 7 writes it) → an activity row.</summary>
+    public static ActivityEntry SystemEntry(BsonDocument d) => new(
+        Timestamp: TimeOf(d) ?? DateTime.UtcNow,
+        Source: SourceSystem,
+        Severity: MapLevel(Str(d, "Level")),
+        Title: Str(d, "RenderedMessage"),
+        Detail: d.TryGetValue("Exception", out var ex) ? ExceptionText(ex) : null,
+        DeviceId: null, Kind: "log",
+        Service: d.TryGetValue("Properties", out var p) && p.IsBsonDocument && p.AsBsonDocument.TryGetValue("Service", out var svc) && !svc.IsBsonNull ? svc.ToString() : null);
+
+    private static DateTime? TimeOf(BsonDocument d)
+    {
+        foreach (var field in new[] { OpsLogTimeField, "Timestamp" })
+            if (d.TryGetValue(field, out var ts) && ts.IsValidDateTime) return ts.ToUniversalTime();
+        return null;
+    }
+
+    /// <summary>
+    /// The sink stores an exception as its serialized object (<c>_t</c>, <c>Message</c>, <c>StackTrace</c>,
+    /// <c>InnerException</c>), or <c>{_csharpnull: true}</c> when there is none; older documents held a string.
+    /// An exception without a stack trace is text someone reported (a plugin's printed trace) — its message is
+    /// the whole story.
+    /// </summary>
+    public static string? ExceptionText(BsonValue value, int depth = 0)
+    {
+        if (value.IsBsonNull) return null;
+        if (value.IsString) return value.AsString;
+        if (!value.IsBsonDocument) return value.ToString();
+
+        var doc = value.AsBsonDocument;
+        if (doc.TryGetValue("_csharpnull", out var isNull) && isNull.IsBoolean && isNull.AsBoolean) return null;
+
+        var message = doc.TryGetValue("Message", out var m) && m.IsString ? m.AsString : string.Empty;
+        var trace = doc.TryGetValue("StackTrace", out var st) && st.IsString ? st.AsString : null;
+        var type = doc.TryGetValue("_t", out var t) ? (t.IsBsonArray ? t.AsBsonArray.Last().ToString() : t.ToString()) : null;
+
+        var text = trace is null ? message : $"{type}: {message}\n{trace}";
+        if (depth < 3 && doc.TryGetValue("InnerException", out var inner) && ExceptionText(inner, depth + 1) is { } innerText)
+            text += $"\n ---> {innerText}";
+        return text;
+    }
+
+    /// <summary>Serilog levels behind a severity of the activity feed (the inverse of <see cref="MapLevel"/>).</summary>
+    private static string[]? LevelsOf(string? severity) => severity?.Trim().ToLowerInvariant() switch
+    {
+        "error" => new[] { "Error", "Fatal" },
+        "warn" => new[] { "Warning" },
+        "info" => new[] { "Information", "Debug", "Verbose" },
+        _ => null,
+    };
 
     private static string MapLevel(string? level) => level switch
     {
