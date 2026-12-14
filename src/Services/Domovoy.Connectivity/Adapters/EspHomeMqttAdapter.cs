@@ -4,6 +4,7 @@
 
 using System.Collections.Concurrent;
 
+using Domovoy.Connectivity.EspHomeApi;
 using Domovoy.Connectivity.Services;
 using Domovoy.Contracts.Devices;
 using Domovoy.Contracts.Firmware;
@@ -28,6 +29,9 @@ namespace Domovoy.Connectivity.Adapters;
 ///
 /// <para>Nothing else in the stack changes — the device flows through the common capability path, so the 2D
 /// classifier assigns its archetype and the WebUI/automations/ML see it like any other device.</para>
+/// <para>A board that the native API also reaches (Epic 4Q) keeps its device id; while the API holds its connection,
+/// <see cref="EspHomeChannelArbiter"/> keeps this adapter silent for it — no discovery, state, online or commands —
+/// and the adapter only remembers what it hears, to take the board back when the API lets go.</para>
 /// </summary>
 public sealed class EspHomeMqttAdapter : IProtocolAdapter
 {
@@ -42,6 +46,7 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
     private readonly ILogger<EspHomeMqttAdapter> _logger;
     private readonly IMessageBus _messageBus;
     private readonly FirmwareInventoryPublisher _firmware;
+    private readonly EspHomeChannelArbiter _arbiter;
     private IMqttClient? _mqttClient;
 
     // deviceKey (board identifier) → aggregated device. One board fronts many entities as one device.
@@ -75,11 +80,14 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
     public string Name => "EspHome";
 
     public EspHomeMqttAdapter(
-        ILogger<EspHomeMqttAdapter> logger, IMessageBus messageBus, FirmwareInventoryPublisher firmware)
+        ILogger<EspHomeMqttAdapter> logger, IMessageBus messageBus, FirmwareInventoryPublisher firmware,
+        EspHomeChannelArbiter? arbiter = null)
     {
         _logger = logger;
         _messageBus = messageBus;
         _firmware = firmware;
+        _arbiter = arbiter ?? new EspHomeChannelArbiter();
+        _arbiter.RegisterMqttTakeOver(TakeOverAsync);
     }
 
     public async Task StartAsync(IMqttClient mqttClient, CancellationToken token)
@@ -334,7 +342,7 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
         var capabilities = device.ChannelsByCap.Values.Select(c => c.Capability).ToList();
         var source = SourceOf(device);
         device.PublishedSource = source;
-        if (capabilities.Count == 0) return;
+        if (capabilities.Count == 0 || _arbiter.ApiLeads(device.DeviceId)) return;
 
         var descriptor = new DeviceDescriptor(
             Id: device.DeviceId,
@@ -365,12 +373,20 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
                 state[channel.CapabilityId] = value;
 
         if (state.Count == 0) return;
+        if (_devicesById.TryGetValue(binding.DeviceId, out var device))
+            foreach (var (cap, value) in state) device.LastState[cap] = value;
+        if (_arbiter.ApiLeads(binding.DeviceId)) return;
 
+        await PublishStateAsync(binding.DeviceId, state);
+    }
+
+    private async Task PublishStateAsync(Guid deviceId, Dictionary<string, object?> state)
+    {
         var envelope = Envelope<DeviceStateReportV1>.Create(
             MessageTypes.DeviceState,
             source: $"connectivity/{Name}",
-            data: new DeviceStateReportV1(binding.DeviceId, state),
-            subject: binding.DeviceId.ToString());
+            data: new DeviceStateReportV1(deviceId, state),
+            subject: deviceId.ToString());
 
         await _messageBus.PublishAsync(BusTopology.StateExchange, BusTopology.DeviceStateUpdatedKey, envelope);
     }
@@ -385,13 +401,44 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
 
         foreach (var deviceId in binding.DeviceIds)
         {
-            var envelope = Envelope<DeviceOnlineChangedV1>.Create(
-                MessageTypes.DeviceOnlineChanged,
-                source: $"connectivity/{Name}",
-                data: new DeviceOnlineChangedV1(deviceId, isOnline),
-                subject: deviceId.ToString());
+            if (_devicesById.TryGetValue(deviceId, out var device)) device.LastOnline = isOnline;
+            if (_arbiter.ApiLeads(deviceId)) continue;
+            await PublishOnlineAsync(deviceId, isOnline);
+        }
+    }
 
-            await _messageBus.PublishAsync(BusTopology.EventsExchange, BusTopology.DeviceOnlineChangedKey, envelope);
+    private Task PublishOnlineAsync(Guid deviceId, bool isOnline)
+    {
+        var envelope = Envelope<DeviceOnlineChangedV1>.Create(
+            MessageTypes.DeviceOnlineChanged,
+            source: $"connectivity/{Name}",
+            data: new DeviceOnlineChangedV1(deviceId, isOnline),
+            subject: deviceId.ToString());
+
+        return _messageBus.PublishAsync(BusTopology.EventsExchange, BusTopology.DeviceOnlineChangedKey, envelope);
+    }
+
+    /// <summary>
+    /// The native API let go of the board: speak for it again — discovery, the last state heard, availability. True
+    /// when the availability is known (MQTT really speaks for the board now); false leaves the offline report to the
+    /// API side.
+    /// </summary>
+    private async Task<bool> TakeOverAsync(Guid deviceId)
+    {
+        if (!_devicesById.TryGetValue(deviceId, out var device) || device.ChannelsByCap.IsEmpty) return false;
+        try
+        {
+            await PublishDiscoveryAsync(device);
+            if (!device.LastState.IsEmpty) await PublishStateAsync(deviceId, new Dictionary<string, object?>(device.LastState));
+            if (device.LastOnline is not { } online) return false;
+            await PublishOnlineAsync(deviceId, online);
+            _logger.LogInformation("ESPHome board {DeviceId}: MQTT speaks for it again", deviceId);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "ESPHome board {DeviceId}: MQTT could not take it over", deviceId);
+            return false;
         }
     }
 
@@ -400,6 +447,7 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
         var command = envelope.Data;
         if (command is null || _mqttClient is null) return;
         if (!_devicesById.TryGetValue(command.DeviceId, out var device)) return; // not ours
+        if (_arbiter.ApiLeads(command.DeviceId)) return; // the native API carries it
 
         foreach (var (capabilityId, value) in command.Set)
         {
@@ -472,6 +520,12 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
 
         /// <summary>capability id → its latest channel (decode/encode + topics).</summary>
         public ConcurrentDictionary<string, EspChannel> ChannelsByCap { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Last value heard per capability — what is re-published when MQTT takes the board back.</summary>
+        public ConcurrentDictionary<string, object?> LastState { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Last availability heard; null until the board's birth/LWT topic said something.</summary>
+        public bool? LastOnline { get; set; }
     }
 
     /// <summary>State-topic binding: the owning device + the channel(s) that decode this topic's payload.</summary>

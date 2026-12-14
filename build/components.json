@@ -123,11 +123,17 @@
       "dockerfile": "src/Services/Domovoy.Connectivity/Dockerfile",
       "context": ".",
       "runtime": "dotnet",
-      "version": "1.3",
-      "_comment": "Шина v5: публикует инвентарь прошивок плат (FirmwareInventoryReportedV1, Эпик 4O Ф1) — добавление.",
+      "version": "1.4",
+      "_comment": [
+        "Шина v5: публикует инвентарь прошивок плат (FirmwareInventoryReportedV1, Эпик 4O Ф1) — добавление.",
+        "1.4 (ESP32 Ш3 П3): адаптер родного API ESPHome — читает платы и ключи из /api/esphome/api-boards (db-api 11)",
+        "и слушает EspHomeApiBoardsChangedV1. understands не поднят: событие добавочное, а requires db-api 11 и так",
+        "тянет db-gateway 1.5, который его говорит. Значения скорости вентиляторов ESPHome по MQTT теперь в процентах",
+        "(раньше уровень выдавался за процент) — уточнение смысла, форма сообщений та же."
+      ],
       "bus": { "speaks": 7, "understands": 7 },
       "provides": {},
-      "requires": { "topology": 2 },
+      "requires": { "topology": 2, "db-api": 11 },
       "paths": ["src/Services/Domovoy.Connectivity/**"]
     },
     {

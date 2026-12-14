@@ -8,6 +8,7 @@ using Services;
 using Adapters;
 
 using Domovoy.Common.Hosting;
+using Domovoy.Common.Http;
 
 internal static class Program
 {
@@ -34,7 +35,17 @@ internal static class Program
 
         builder.Services.AddSingleton<IProtocolAdapter, DomovoyNativeAdapter>();
         builder.Services.AddSingleton<IProtocolAdapter, Zigbee2MqttAdapter>();
+        // Which channel speaks for an ESPHome board that both MQTT and the native API reach (Epic 4Q).
+        builder.Services.AddSingleton<EspHomeApi.EspHomeChannelArbiter>();
         builder.Services.AddSingleton<IProtocolAdapter, EspHomeMqttAdapter>(); // Epic 2J: ESP32/ESP8266 via ESPHome + MQTT
+
+        // ESPHome boards over their native API (Epic 4Q, Ш3): the boards and keys live in db-gateway.
+        builder.Services.Configure<EspHomeApi.EspHomeApiAdapterOptions>(
+            builder.Configuration.GetSection(EspHomeApi.EspHomeApiAdapterOptions.Section));
+        builder.Services.AddDbGatewayClient<EspHomeApi.EspHomeApiBoardsClient>(sp =>
+            sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<EspHomeApi.EspHomeApiAdapterOptions>>().Value.DbGatewayBaseUrl);
+        builder.Services.AddTransient<EspHomeApi.IEspHomeApiBoards>(sp => sp.GetRequiredService<EspHomeApi.EspHomeApiBoardsClient>());
+        builder.Services.AddHostedService<EspHomeApi.EspHomeApiAdapter>();
 
         // Add Adapter Manager (Connectivity Service)
         builder.Services.AddHostedService<AdapterManager>();

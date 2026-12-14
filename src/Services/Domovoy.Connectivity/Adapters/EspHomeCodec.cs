@@ -3,7 +3,6 @@
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
 using System.Globalization;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -228,14 +227,14 @@ public static class EspHomeCodec
         {
             case "sensor":
             {
-                var capId = MapSensorCapability(deviceClass, objectId);
+                var capId = EspHomeEntityMap.SensorCapabilityId(deviceClass, objectId);
                 var cap = WellKnownCapabilities.Number(capId, unit, writable: false);
                 return One(new EspChannel(capId, cap, stateTopic, null, DecodeDouble, null));
             }
 
             case "binary_sensor":
             {
-                var capId = MapBinaryCapability(deviceClass, objectId);
+                var capId = EspHomeEntityMap.BinarySensorCapabilityId(deviceClass, objectId);
                 var on = Str(cfg, "payload_on", "pl_on") ?? "ON";
                 var off = Str(cfg, "payload_off", "pl_off") ?? "OFF";
                 var cap = WellKnownCapabilities.Boolean(capId, writable: false);
@@ -270,9 +269,7 @@ public static class EspHomeCodec
 
             case "number":
             {
-                var capId = string.Equals(deviceClass, "temperature", StringComparison.OrdinalIgnoreCase)
-                    ? CapabilityIds.TemperatureSetpoint
-                    : Sanitize(objectId);
+                var capId = EspHomeEntityMap.NumberCapabilityId(deviceClass, objectId);
                 var min = Num(cfg, "min", "min");
                 var max = Num(cfg, "max", "max");
                 var step = Num(cfg, "step", "step");
@@ -494,6 +491,8 @@ public static class EspHomeCodec
     }
 
     // Fan: on/off plus an optional 0..100 speed (percentage) channel. Presets/oscillation are out of v1 scope.
+    // ESPHome publishes the speed LEVEL (1…speed_range_max) on the percentage topics; with speed_range_max the level
+    // is scaled to percent, as the native API side does (EspHomeEntityMap), so the value means the same on both.
     private static List<EspChannel> BuildFanChannels(JsonElement cfg, string? stateTopic, string? commandTopic)
     {
         var channels = new List<EspChannel>();
@@ -509,37 +508,18 @@ public static class EspHomeCodec
         var pctCommand = Str(cfg, "percentage_command_topic", "pct_cmd_t");
         if (pctState is not null || pctCommand is not null)
         {
+            var levels = Num(cfg, "speed_range_max", "spd_rng_max");
             var speed = WellKnownCapabilities.Number(CapabilityIds.FanSpeed, "%", 0, 100, 1, writable: pctCommand is not null);
             channels.Add(new EspChannel(
-                CapabilityIds.FanSpeed, speed, pctState, pctCommand, DecodeDouble,
-                pctCommand is null ? null : EncodeNumber));
+                CapabilityIds.FanSpeed, speed, pctState, pctCommand,
+                p => DecodeDouble(p) is double level ? EspHomeEntityMap.FanLevelToPercent(level, levels) : null,
+                pctCommand is null ? null : v => CapabilityValue.AsNumber(v) is { } percent
+                    ? EspHomeEntityMap.FanPercentToLevel(percent, levels).ToString(CultureInfo.InvariantCulture)
+                    : null));
         }
 
         return channels;
     }
-
-    // ── capability id mapping ────────────────────────────────────────────────────────────────────
-
-    private static string MapSensorCapability(string? deviceClass, string objectId) =>
-        (deviceClass?.ToLowerInvariant()) switch
-        {
-            "temperature" => CapabilityIds.Temperature,
-            "humidity" => CapabilityIds.Humidity,
-            "carbon_dioxide" => CapabilityIds.Co2,
-            "illuminance" => CapabilityIds.Illuminance,
-            "power" => CapabilityIds.Power,
-            "energy" => CapabilityIds.Energy,
-            "battery" => CapabilityIds.Battery,
-            _ => Sanitize(objectId),
-        };
-
-    private static string MapBinaryCapability(string? deviceClass, string objectId) =>
-        (deviceClass?.ToLowerInvariant()) switch
-        {
-            "motion" or "occupancy" or "presence" => CapabilityIds.Occupancy,
-            "door" or "window" or "opening" or "garage_door" => CapabilityIds.Contact,
-            _ => Sanitize(objectId),
-        };
 
     // ── device + availability ────────────────────────────────────────────────────────────────────
 
@@ -867,13 +847,6 @@ public static class EspHomeCodec
 
     private static List<EspChannel> One(EspChannel channel) => new() { channel };
 
-    // Custom capability id from an object id: lowercase, non-alphanumerics collapsed to underscores.
-    private static string Sanitize(string raw)
-    {
-        var sb = new StringBuilder(raw.Length);
-        foreach (var c in raw.ToLowerInvariant())
-            sb.Append(char.IsLetterOrDigit(c) ? c : '_');
-        var s = sb.ToString().Trim('_');
-        return string.IsNullOrEmpty(s) ? "value" : s;
-    }
+    // Custom capability id from an object id (shared with the native API — EspHomeEntityMap).
+    private static string Sanitize(string raw) => EspHomeEntityMap.CustomId(raw);
 }

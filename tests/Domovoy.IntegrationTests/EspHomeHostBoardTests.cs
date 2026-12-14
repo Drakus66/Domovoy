@@ -6,6 +6,11 @@ using System.Security.Cryptography;
 
 using Domovoy.Connectivity.EspHomeApi;
 using Domovoy.Connectivity.EspHomeApi.Messages;
+using Domovoy.Connectivity.Services;
+using Domovoy.Contracts.Capabilities;
+using Domovoy.Contracts.Devices;
+using Domovoy.Contracts.EspHome;
+using Domovoy.Contracts.Messaging;
 
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
@@ -204,5 +209,54 @@ public sealed class EspHomeHostBoardTests(EspHomeHostBoards boards) : IClassFixt
 
         var error = await Assert.ThrowsAsync<EspHomeApiException>(() => Connect(boards.Keyless, new byte[32]));
         Assert.Equal(EspHomeApiCloseReason.KeyRejected, error.Reason);
+    }
+
+    // Ш3 П3: the adapter serves the real board — the owner entered its YAML key; the entities come from the real
+    // ListEntities (object ids empty, computed), a command reaches the board and its state comes back.
+    [EspHomeHostFact]
+    public async Task Adapter_ServesTheKeyedBoard()
+    {
+        var store = new FakeBoards();
+        var bus = new ApiTestBus();
+        var arbiter = new EspHomeChannelArbiter();
+        var adapter = new EspHomeApiAdapter(store, bus, arbiter,
+            new FirmwareInventoryPublisher(bus, NullLogger<FirmwareInventoryPublisher>.Instance),
+            Microsoft.Extensions.Options.Options.Create(new EspHomeApiAdapterOptions()), NullLogger<EspHomeApiAdapter>.Instance);
+        const string mac = "063569abf701";
+        store.Put(new ApiBoardRecord(mac, "t-keyed", null, null, null, boards.Keyed.Host, boards.Keyed.Port, ["manual"],
+            EspHomeApiEncryption.KeySet, Adopted: true, HasKey: false, KeySource: null, HasPendingKey: false, State: "found"));
+        store.SetKey(mac, Convert.ToBase64String(boards.YamlKey), EspHomeApiKeySources.Entered);
+        var deviceId = DeviceIdFactory.Derive("EspHome", mac);
+
+        try
+        {
+            await adapter.ReconcileAsync(null, true, CancellationToken.None);
+            await Until(() => store.StateOf(mac) == EspHomeApiBoardStates.Connected);
+
+            var device = Assert.Single(bus.Of<DeviceDiscoveredV1>()).Device;
+            Assert.Equal(deviceId, device.Id);
+            Assert.Equal("Test t-keyed", device.Name);
+            Assert.Equal(["door", CapabilityIds.OnOff, CapabilityIds.Temperature], device.Capabilities.Select(c => c.Id).Order());
+            await Until(() => bus.Of<DeviceStateReportV1>().Any(s => s.State.ContainsKey(CapabilityIds.Temperature)));
+
+            await adapter.SessionOf(mac)!.CommandAsync(
+                new DeviceCommandV1(deviceId, new Dictionary<string, object?> { [CapabilityIds.OnOff] = true }), CancellationToken.None);
+            await Until(() => bus.Of<DeviceStateReportV1>().Any(s => s.State.TryGetValue("door", out var v) && v is true));
+        }
+        finally
+        {
+            await adapter.StopAsync(CancellationToken.None);
+        }
+        Assert.False(bus.Of<DeviceOnlineChangedV1>().Last().IsOnline);
+    }
+
+    private static async Task Until(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "timed out");
+            await Task.Delay(50);
+        }
     }
 }

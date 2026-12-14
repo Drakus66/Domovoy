@@ -33,9 +33,49 @@ public sealed class FirmwareInventoryPublisher : BackgroundService
         _logger = logger;
     }
 
-    /// <summary>Report the current snapshot of a target; published only when it differs from the last one.</summary>
-    public async Task ReportAsync(FirmwareTargetV1 target, string source)
+    // target id → what the board says over its native API (Epic 4Q): laid over the adapter's snapshot, fresher.
+    private readonly ConcurrentDictionary<string, FirmwareTargetV1> _overlays = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, FirmwareTargetV1> _bases = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Report the current snapshot of a target; published only when it differs from the last one. A board the
+    /// native API also describes gets that description laid over this snapshot (<see cref="ReportOverlayAsync"/>).
+    /// </summary>
+    public Task ReportAsync(FirmwareTargetV1 target, string source)
     {
+        _bases[target.TargetId] = target;
+        return ReportMergedAsync(target.TargetId, source);
+    }
+
+    /// <summary>
+    /// What the native API says of a board (<c>DeviceInfoResponse</c>): its fields win over the MQTT snapshot of the
+    /// same target, which still fills what the API does not tell (chip family, an offered update).
+    /// </summary>
+    public Task ReportOverlayAsync(FirmwareTargetV1 overlay, string source)
+    {
+        _overlays[overlay.TargetId] = overlay;
+        return ReportMergedAsync(overlay.TargetId, source);
+    }
+
+    /// <summary>The overlay over the base, field by field; either alone when there is no other.</summary>
+    public static FirmwareTargetV1 Merge(FirmwareTargetV1? baseTarget, FirmwareTargetV1 overlay) => baseTarget is null
+        ? overlay
+        : overlay with
+        {
+            Name = string.IsNullOrEmpty(overlay.Name) ? baseTarget.Name : overlay.Name,
+            DeviceIds = overlay.DeviceIds.Count > 0 ? overlay.DeviceIds : baseTarget.DeviceIds,
+            ChipFamily = overlay.ChipFamily ?? baseTarget.ChipFamily,
+            Board = overlay.Board ?? baseTarget.Board,
+            InstalledVersion = overlay.InstalledVersion ?? baseTarget.InstalledVersion,
+            FrameworkVersion = overlay.FrameworkVersion ?? baseTarget.FrameworkVersion,
+            AvailableVersion = overlay.AvailableVersion ?? baseTarget.AvailableVersion,
+            Address = overlay.Address ?? baseTarget.Address,
+        };
+
+    private async Task ReportMergedAsync(string targetId, string source)
+    {
+        _bases.TryGetValue(targetId, out var baseTarget);
+        var target = _overlays.TryGetValue(targetId, out var overlay) ? Merge(baseTarget, overlay) : baseTarget!;
         var json = JsonSerializer.Serialize(target, DomovoyJson.Bus);
         if (_known.TryGetValue(target.TargetId, out var last) && last.Json == json) return;
         _known[target.TargetId] = (target, json);
