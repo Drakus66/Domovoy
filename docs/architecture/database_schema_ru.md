@@ -107,6 +107,18 @@ runtime-редактируемые задачи обучения (2P): что/н
 `FirmwareInventoryConsumer` из обменника `domovoy.firmware`; снимок адаптера заменяет прежний целиком.
 Только чтение: `GET /api/firmware/targets`, `/api/firmware/targets/by-device/{id}`.
 
+### `esphome_api_boards` / `esphome_api_probes` — платы родного API ESPHome (4Q)
+[MongoEspHomeApiBoardStore](../../src/Gateway/Domovoy.DbGateway/Stores/Mongo/MongoEspHomeApiBoardStore.cs):
+`_id` = MAC платы (строчные hex без разделителей), имя, найденный адрес и ручной адрес хозяина (у ручного приоритет),
+`FoundBy` (`mdns`/`mqtt`/`manual`/`dialback`), шифрование (`key_set`/`zero_psk`/`none`/`unknown`), `Adopted`,
+ключ `Key` (base64 32 байт, как в YAML ESPHome) и `KeySource` (`provisioned`/`entered`), `PendingKey` — ключ,
+который выдаётся плате прямо сейчас (пишется до отправки, чтобы не потерять при сбое), `State` связи и
+`LastError`, версии API и ESPHome. `esphome_api_probes` — адреса, которые хозяин попросил проверить («Добавить по
+адресу»), `_id` — хэш адреса и порта. Connectivity пишет обнаружение и статус, хозяин через api-gateway
+(`/api/firmware/api-boards`, `system.admin`) — подключение, адрес и ключ; о правке хозяина db-gateway сообщает
+событием `EspHomeApiBoardsChangedV1` без секретов. Обе коллекции попадают в бэкап — **ключи в нём открытым текстом**,
+список бэкапов отдаёт число плат (`EspHomeApiBoards`).
+
 ### `dashboards` / `dashboard_prefs` — кастомные дашборды
 [DashboardDocument](../../src/Gateway/Domovoy.DbGateway/Models/DashboardDocument.cs) — вкладки-конструктор
 (пикер+секции, 4+ типа элементов, включая **сцена-плитка** — 3B, НЕ закоммичено); `dashboard_prefs` —

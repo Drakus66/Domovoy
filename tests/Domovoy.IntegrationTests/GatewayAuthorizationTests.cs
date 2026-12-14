@@ -70,6 +70,13 @@ public sealed class GatewayAuthorizationTests
         ["DeviceControlController.SetCapabilities"] = WellKnownPermissions.DevicesControl,
         ["EspHomeBuilderController.OpenSession"] = WellKnownPermissions.SystemAdmin,
         ["EspHomeBuilderController.CloseSession"] = "anonymous",
+        ["EspHomeApiController.AddProbe"] = WellKnownPermissions.SystemAdmin,
+        ["EspHomeApiController.DeleteProbe"] = WellKnownPermissions.SystemAdmin,
+        ["EspHomeApiController.Connect"] = WellKnownPermissions.SystemAdmin,
+        ["EspHomeApiController.Disconnect"] = WellKnownPermissions.SystemAdmin,
+        ["EspHomeApiController.SetAddress"] = WellKnownPermissions.SystemAdmin,
+        ["EspHomeApiController.SetKey"] = WellKnownPermissions.SystemAdmin,
+        ["EspHomeApiController.Forget"] = WellKnownPermissions.SystemAdmin,
         ["HistoryController.TelemetryAggregateBatch"] = "signed-in", // a read sent as POST
         ["HistoryController.EventsLatestByDevice"] = "signed-in", // a read sent as POST
         ["HomeStoryController.Preview"] = "signed-in",

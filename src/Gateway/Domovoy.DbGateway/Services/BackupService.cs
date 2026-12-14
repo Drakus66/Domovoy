@@ -94,11 +94,12 @@ public sealed class BackupService
 
     /// <summary>
     /// <paramref name="EsphomeFiles"/> — ESPHome builder files in the bundle (null for an unreadable one).
-    /// Non-zero means the bundle carries the boards' secrets in the clear.
+    /// Non-zero means the bundle carries the boards' secrets in the clear. <paramref name="EspHomeApiBoards"/> — boards
+    /// of ESPHome's native API in the bundle (Epic 4Q): their keys are in it in the clear too.
     /// </summary>
     public sealed record BackupListItem(
         string FileName, long SizeBytes, DateTime CreatedAt, string? Reason, int? Collections, long? Documents,
-        bool Valid, int? EsphomeFiles = null);
+        bool Valid, int? EsphomeFiles = null, long? EspHomeApiBoards = null);
 
     /// <summary>Dump every user collection (+ plugin settings + extra dirs) into a new bundle.</summary>
     public async Task<BackupRunResult> CreateBackupAsync(string reason, CancellationToken ct = default)
@@ -295,7 +296,9 @@ public sealed class BackupService
                     manifest?.Collections.Count,
                     manifest?.Collections.Sum(c => c.Documents),
                     Valid: manifest is not null,
-                    EsphomeFiles: manifest?.Esphome.Count));
+                    EsphomeFiles: manifest?.Esphome.Count,
+                    EspHomeApiBoards: manifest is null ? null : manifest.Collections
+                        .FirstOrDefault(c => c.Name == Stores.Mongo.MongoEspHomeApiBoardStore.Collection)?.Documents ?? 0));
             }
             catch (Exception ex)
             {

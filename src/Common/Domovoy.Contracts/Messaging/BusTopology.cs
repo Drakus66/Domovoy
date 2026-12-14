@@ -62,6 +62,12 @@ public static class MessageTypes
 
     /// <summary>A device joined, announced itself, was interviewed or left (payload <c>ZigbeeNetworkEventV1</c>).</summary>
     public const string ZigbeeNetworkEvent = "domovoy.zigbee.network.event.v1";
+
+    /// <summary>
+    /// The owner changed the record of ESPHome API boards (payload <c>EspHomeApiBoardsChangedV1</c>, bus v8, Epic 4Q):
+    /// db-gateway tells Connectivity to read it again. No secrets on the bus.
+    /// </summary>
+    public const string EspHomeApiBoardsChanged = "domovoy.esphome.api.boards.changed.v1";
 }
 
 /// <summary>
@@ -138,6 +144,9 @@ public static class BusTopology
 
     /// <summary>Zigbee network event (<see cref="MessageTypes.ZigbeeNetworkEvent"/>).</summary>
     public const string ZigbeeNetworkEventKey = "zigbee.network.event";
+
+    /// <summary>ESPHome API boards changed (<see cref="MessageTypes.EspHomeApiBoardsChanged"/>).</summary>
+    public const string EspHomeApiBoardsChangedKey = "esphome.api.boards.changed";
 
     /// <summary>Prefix of the log-batch keys; the collector binds <c>ops.log.#</c>.</summary>
     public const string OpsLogKeyPrefix = "ops.log";

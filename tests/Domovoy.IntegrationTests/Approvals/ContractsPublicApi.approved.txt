@@ -392,6 +392,47 @@ Domovoy.Contracts.Devices.DeviceIdentity
   prop System.String HardwareId { get set }
   prop System.String StateTopic { get set }
 
+Domovoy.Contracts.EspHome.EspHomeApiBoardStates
+  const System.String ApiVersionMismatch = "api_version_mismatch"
+  const System.String Connected = "connected"
+  const System.String Connecting = "connecting"
+  const System.String Found = "found"
+  const System.String KeyRejected = "key_rejected"
+  const System.String NeedsKey = "needs_key"
+  const System.String NotSupported = "not_supported"
+  const System.String ProvisioningClosed = "provisioning_closed"
+  const System.String Unreachable = "unreachable"
+  const System.String WrongBoard = "wrong_board"
+  field System.Collections.Generic.IReadOnlyList<System.String> All
+
+Domovoy.Contracts.EspHome.EspHomeApiBoardsChangedV1
+  ctor (System.String Mac)
+  method Domovoy.Contracts.EspHome.EspHomeApiBoardsChangedV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.EspHome.EspHomeApiBoardsChangedV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.String& Mac)
+  prop System.String Mac { get set }
+
+Domovoy.Contracts.EspHome.EspHomeApiEncryption
+  const System.String KeySet = "key_set"
+  const System.String None = "none"
+  const System.String Unknown = "unknown"
+  const System.String ZeroPsk = "zero_psk"
+  field System.Collections.Generic.IReadOnlyList<System.String> All
+
+Domovoy.Contracts.EspHome.EspHomeApiFoundBy
+  const System.String DialBack = "dialback"
+  const System.String Manual = "manual"
+  const System.String Mdns = "mdns"
+  const System.String Mqtt = "mqtt"
+  field System.Collections.Generic.IReadOnlyList<System.String> All
+
+Domovoy.Contracts.EspHome.EspHomeApiKeySources
+  const System.String Entered = "entered"
+  const System.String Provisioned = "provisioned"
+
 Domovoy.Contracts.Firmware.FirmwareInventoryReportedV1
   ctor (Domovoy.Contracts.Firmware.FirmwareTargetV1 Target)
   method Domovoy.Contracts.Firmware.FirmwareInventoryReportedV1 <Clone>$()
@@ -713,6 +754,7 @@ Domovoy.Contracts.Messaging.BusTopology
   const System.String DeviceOnlineChangedKey = "device.online.changed"
   const System.String DeviceStateUpdatedKey = "device.state.updated"
   const System.String DiscoveryExchange = "domovoy.discovery"
+  const System.String EspHomeApiBoardsChangedKey = "esphome.api.boards.changed"
   const System.String EventsExchange = "domovoy.events"
   const System.String FirmwareExchange = "domovoy.firmware"
   const System.String FirmwareInventoryReportedKey = "firmware.inventory.reported"
@@ -826,6 +868,7 @@ Domovoy.Contracts.Messaging.MessageTypes
   const System.String DeviceDiscovered = "domovoy.device.discovered.v1"
   const System.String DeviceOnlineChanged = "domovoy.device.online.v1"
   const System.String DeviceState = "domovoy.device.state.v1"
+  const System.String EspHomeApiBoardsChanged = "domovoy.esphome.api.boards.changed.v1"
   const System.String FirmwareInventoryReported = "domovoy.firmware.inventory.v1"
   const System.String HomeModeChanged = "domovoy.home.mode.v1"
   const System.String NotificationRaised = "domovoy.notification.raised.v1"

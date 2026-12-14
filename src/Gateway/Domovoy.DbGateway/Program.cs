@@ -59,6 +59,9 @@ internal static class Program
             // Firmware inventory (Epic 4O phase 1) — the same seam; filled from the bus by its consumer.
             builder.Services.AddSingleton<Stores.IFirmwareStore, Stores.Mongo.MongoFirmwareStore>();
 
+            // ESPHome native-API boards and their keys (Epic 4Q, Ш3) — the same seam.
+            builder.Services.AddSingleton<Stores.IEspHomeApiBoardStore, Stores.Mongo.MongoEspHomeApiBoardStore>();
+
             // Telemetry data-platform options (retention; roadmap Epic 1B).
             builder.Services.Configure<Config.TelemetryOptions>(
                 builder.Configuration.GetSection(Config.TelemetryOptions.SectionName));
@@ -164,6 +167,7 @@ internal static class Program
             app.MapUpdateSettingsEndpoints();
             app.MapAssistantTokenEndpoints();
             app.MapFirmwareEndpoints();
+            app.MapEspHomeApiBoardEndpoints();
             app.MapMetrics();
 
             // Health check endpoint

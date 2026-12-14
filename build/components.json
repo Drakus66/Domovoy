@@ -76,7 +76,7 @@
       "dockerfile": "src/Gateway/Domovoy.DbGateway/Dockerfile",
       "context": ".",
       "runtime": "dotnet",
-      "version": "1.4",
+      "version": "1.5",
       "_comment": [
         "Шина v5: принимает инвентарь прошивок (FirmwareInventoryReportedV1, Эпик 4O Ф1) — добавление.",
         "db-api 8: GET /api/firmware/targets и /api/firmware/targets/by-device/{id}.",
@@ -94,10 +94,14 @@
         "предыдущего замера (сброс счётчика учитывается), maxPoints — на серию; объекты и массивы в состоянии",
         "устройств сохраняются (раньше \"\"), числа — double; одобрение предложения атомарно (409 на повтор);",
         "PUT /api/variables/{id} меняет только определение, значение — лишь при смене типа. Всё добавочное или",
-        "уточняет смысл без смены формы: потребители (api-gateway, automation, updater, assistant) не требуют 10."
+        "уточняет смысл без смены формы: потребители (api-gateway, automation, updater, assistant) не требуют 10.",
+        "1.5 / db-api 11 / шина speaks 8 (ESP32 Ш3 П2): платы родного API ESPHome — /api/esphome/api-boards (список,",
+        "connect/disconnect, адрес, ключ, забыть, пробы адреса; для Connectivity — seen, status, pending-key);",
+        "событие EspHomeApiBoardsChangedV1 на domovoy.events без секретов; в списке бэкапов — EspHomeApiBoards.",
+        "Всё добавочное: understands не меняется."
       ],
-      "bus": { "speaks": 7, "understands": 7 },
-      "provides": { "db-api": { "version": 10, "minCompat": 1 }, "ops-log-intake": { "version": 1, "minCompat": 1 } },
+      "bus": { "speaks": 8, "understands": 7 },
+      "provides": { "db-api": { "version": 11, "minCompat": 1 }, "ops-log-intake": { "version": 1, "minCompat": 1 } },
       "requires": {},
       "paths": ["src/Gateway/Domovoy.DbGateway/**"]
     },
@@ -150,7 +154,7 @@
       "dockerfile": "src/Gateway/Domovoy.ApiGateway/Dockerfile",
       "context": ".",
       "runtime": "dotnet",
-      "version": "1.7",
+      "version": "1.8",
       "bus": { "speaks": 7, "understands": 7 },
       "_comment": [
         "rest-api 5: GET /api/firmware/targets[/by-device/{id}] — инвентарь прошивок (Эпик 4O Ф1), из db-api 8.",
@@ -171,10 +175,12 @@
         "503 {reason:unavailable}, если данных доступа нет; ownTracksToken без system.admin — null; прокси отвечают",
         "502/504 ProblemDetails и пробрасывают заголовки; /api/auth/refresh — 503 при сбое db-gateway; у хаба",
         "/hub/devices сняты клиентские методы Send* (UI их не вызывал). minCompat 1: старый WebUI работает, на",
-        "отказе показывает общую ошибку вместо причины."
+        "отказе показывает общую ошибку вместо причины.",
+        "1.8 / rest-api 12 (ESP32 Ш3 П2): /api/firmware/api-boards — платы родного API ESPHome, всё под system.admin,",
+        "из db-api 11 (отсюда requires); маршруты Connectivity (seen, status, pending-key) не проксируются."
       ],
-      "provides": { "rest-api": { "version": 11, "minCompat": 1 } },
-      "requires": { "db-api": 9, "automation-api": 1, "updater-api": 1, "plugin-api": 2, "topology": 3 },
+      "provides": { "rest-api": { "version": 12, "minCompat": 1 } },
+      "requires": { "db-api": 11, "automation-api": 1, "updater-api": 1, "plugin-api": 2, "topology": 3 },
       "paths": ["src/Gateway/Domovoy.ApiGateway/**"]
     },
     {
