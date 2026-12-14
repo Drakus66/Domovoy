@@ -41,6 +41,7 @@ public static class BusRoutes
         [MessageTypes.ZigbeeNetworkEvent] = new(BusTopology.ZigbeeExchange, BusTopology.ZigbeeNetworkEventKey),
         [MessageTypes.EspHomeApiBoardsChanged] = new(BusTopology.EventsExchange, BusTopology.EspHomeApiBoardsChangedKey),
         [MessageTypes.LanServiceSeen] = new(BusTopology.LanExchange, BusTopology.LanServiceSeenKey),
+        [MessageTypes.BleAdvertisementsReported] = new(BusTopology.BleExchange, BusTopology.BleAdvertisementsKey),
     };
 
     /// <summary>All routes by message type.</summary>
@@ -68,7 +69,7 @@ public static class BusRoutes
     /// Message types a plugin may never publish, whatever its manifest says: they speak for the core (restarts, the
     /// journal, the supervisor's own replies, the dispatcher's output, the Zigbee bridge — whose commands remove
     /// devices from the network and whose reports the journal trusts to mark Zigbee devices offline — and the owner's
-    /// changes to ESPHome API boards, what the house sees on its network — Connectivity records boards from it).
+    /// changes to ESPHome API boards, what the house sees on its network — Connectivity records boards from it; BLE advertisements its proxies hear).
     /// </summary>
     public static readonly IReadOnlySet<string> CoreOnly = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -82,5 +83,6 @@ public static class BusRoutes
         MessageTypes.ZigbeeNetworkEvent,
         MessageTypes.EspHomeApiBoardsChanged,
         MessageTypes.LanServiceSeen,
+        MessageTypes.BleAdvertisementsReported,
     };
 }

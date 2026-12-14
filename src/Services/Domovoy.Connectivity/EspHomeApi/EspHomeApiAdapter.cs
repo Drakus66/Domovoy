@@ -39,6 +39,16 @@ public sealed class EspHomeApiAdapterOptions
 
     /// <summary>Calls being opened at once; more are closed at the door.</summary>
     public int DialBackMaxPending { get; set; } = 8;
+
+    /// <summary>
+    /// Take BLE advertisements from boards with <c>bluetooth_proxy:</c> and put them on the bus (§9). Off by default:
+    /// a proxy has a single subscriber and the newest wins — subscribing takes the stream (and the held BLE links) from
+    /// Home Assistant or anyone else on the board, and nothing in the house reads the reports yet.
+    /// </summary>
+    public bool BleAdvertisements { get; set; }
+
+    /// <summary>How long one BLE report covers.</summary>
+    public TimeSpan BleWindow { get; set; } = TimeSpan.FromSeconds(2);
 }
 
 /// <summary>
@@ -205,7 +215,8 @@ internal sealed class EspHomeApiAdapter : BackgroundService
 
             var session = new EspHomeApiBoardSession(board.Mac, endpoint.Host, endpoint.Port,
                 new EspHomeApiSessionContext(_boards, _bus, _arbiter, _firmware, _connection, _logger,
-                    DialBackTarget: _dialBack is not null));
+                    DialBackTarget: _dialBack is not null, BleAdvertisements: _options.BleAdvertisements,
+                    BleWindow: _options.BleWindow));
             _sessions[board.Mac] = (session, fingerprint);
             session.Start();
             _logger.LogInformation("ESPHome API board {Mac}: session for {Host}:{Port}", board.Mac, endpoint.Host, endpoint.Port);

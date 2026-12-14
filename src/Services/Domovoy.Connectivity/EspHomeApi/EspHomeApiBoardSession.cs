@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using Domovoy.Connectivity.Adapters;
 using Domovoy.Connectivity.EspHomeApi.Messages;
 using Domovoy.Connectivity.Services;
+using Domovoy.Contracts.Ble;
 using Domovoy.Contracts.Devices;
 using Domovoy.Contracts.EspHome;
 using Domovoy.Contracts.Firmware;
@@ -26,7 +27,9 @@ internal sealed record EspHomeApiSessionContext(
     EspHomeApiOptions Connection,
     ILogger Logger,
     Func<Random>? RandomFactory = null,
-    bool DialBackTarget = false);
+    bool DialBackTarget = false,
+    bool BleAdvertisements = false,
+    TimeSpan BleWindow = default);
 
 /// <summary>
 /// One adopted board on the native API (Epic 4Q, Ш3 §5–§6): dials it, picks the key, gives it one when it waits for
@@ -47,6 +50,14 @@ internal sealed class EspHomeApiBoardSession : IAsyncDisposable
 
     private enum KeyKind { House, Pending, Zero }
 
+    /// <summary><c>bluetooth_proxy_feature_flags</c>: the proxy passes on raw advertisements.</summary>
+    internal const uint RawAdvertisementsFeature = 1u << 5;
+
+    /// <summary><c>SubscribeBluetoothLEAdvertisementsRequest.flags</c>: send them raw.</summary>
+    internal const uint RawAdvertisementsSubscription = 1u << 0;
+
+    public static readonly TimeSpan DefaultBleWindow = TimeSpan.FromSeconds(2);
+
     private readonly EspHomeApiSessionContext _ctx;
     private readonly CancellationTokenSource _stop = new();
     private readonly EspHomeReconnectBackoff _backoff;
@@ -57,6 +68,7 @@ internal sealed class EspHomeApiBoardSession : IAsyncDisposable
     private IReadOnlyDictionary<string, ApiChannel> _byCapability = new Dictionary<string, ApiChannel>();
     private ILookup<uint, ApiChannel> _byKey = Array.Empty<ApiChannel>().ToLookup(c => c.Key);
     private (string State, string? Error)? _reported;
+    private volatile EspHomeBleWindow? _ble;
 
     // Dial-back hand-over: what was offered, whether a connection is up, and the dial to stop for it.
     private readonly object _gate = new();
@@ -351,6 +363,8 @@ internal sealed class EspHomeApiBoardSession : IAsyncDisposable
 
         _ctx.Arbiter.ApiConnected(DeviceId);
         _connection = connection;
+        using var bleStop = new CancellationTokenSource();
+        var bleFlush = Task.CompletedTask;
         try
         {
             await PublishDiscoveryAsync(info, channels);
@@ -360,6 +374,16 @@ internal sealed class EspHomeApiBoardSession : IAsyncDisposable
             _ctx.Logger.LogInformation("ESPHome API board {Mac} ({Peer}): connected, API {Api}, {Count} capabilities",
                 Mac, connection.Peer, apiVersion, channels.Count);
 
+            if (_ctx.BleAdvertisements && (info.BluetoothProxyFeatureFlags & RawAdvertisementsFeature) != 0)
+            {
+                // A proxy has one subscriber, the newest: taking it from another client (Home Assistant) is why this
+                // is off unless the owner turns it on (EspHomeApi:BleAdvertisements).
+                _ble = new EspHomeBleWindow();
+                bleFlush = FlushBleAsync(_ble, bleStop.Token);
+                await connection.SendAsync(new SubscribeBluetoothLEAdvertisementsRequest { Flags = RawAdvertisementsSubscription }, ct);
+                _ctx.Logger.LogInformation("ESPHome API board {Mac}: Bluetooth proxy — advertisements subscribed", Mac);
+            }
+
             await foreach (var message in connection.Messages.ReadAllAsync(ct))
                 await HandleMessageAsync(message);
 
@@ -368,6 +392,13 @@ internal sealed class EspHomeApiBoardSession : IAsyncDisposable
         }
         finally
         {
+            await bleStop.CancelAsync();
+            await bleFlush;
+            if (_ble is { } last)
+            {
+                _ble = null;
+                await PublishBleAsync(last); // what was heard before the line went
+            }
             _connection = null;
             if (!await _ctx.Arbiter.ApiDisconnectedAsync(DeviceId)) await PublishOnlineAsync(false);
         }
@@ -378,6 +409,11 @@ internal sealed class EspHomeApiBoardSession : IAsyncDisposable
 
     private async Task HandleMessageAsync(IMessage message)
     {
+        if (message is BluetoothLERawAdvertisementsResponse raw)
+        {
+            _ble?.Add(raw.Advertisements);
+            return;
+        }
         if (EspHomeApiEntities.KeyOf(message) is not { } key) return;
         var state = new Dictionary<string, object?>(StringComparer.Ordinal);
         foreach (var channel in _byKey[key])
@@ -388,6 +424,43 @@ internal sealed class EspHomeApiBoardSession : IAsyncDisposable
         var envelope = Envelope<DeviceStateReportV1>.Create(
             MessageTypes.DeviceState, source: Source, data: new DeviceStateReportV1(DeviceId, state), subject: DeviceId.ToString());
         await _ctx.Bus.PublishAsync(BusTopology.StateExchange, BusTopology.DeviceStateUpdatedKey, envelope);
+    }
+
+    // Every window, what the proxy heard goes on the bus as one report.
+    private async Task FlushBleAsync(EspHomeBleWindow window, CancellationToken ct)
+    {
+        var every = _ctx.BleWindow > TimeSpan.Zero ? _ctx.BleWindow : DefaultBleWindow;
+        using var timer = new PeriodicTimer(every);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct)) await PublishBleAsync(window);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task PublishBleAsync(EspHomeBleWindow window)
+    {
+        var (items, heard, dropped) = window.Take();
+        if (heard > 0) EspHomeBleMetrics.Heard.WithLabels(Mac).Inc(heard);
+        if (dropped > 0) EspHomeBleMetrics.Dropped.WithLabels(Mac).Inc(dropped);
+        if (items.Count == 0 && dropped == 0) return;
+
+        var every = _ctx.BleWindow > TimeSpan.Zero ? _ctx.BleWindow : DefaultBleWindow;
+        var report = new BleAdvertisementsReportedV1(Mac, DeviceId, DateTime.UtcNow, (int)every.TotalMilliseconds, items, dropped);
+        var route = BusRoutes.For(MessageTypes.BleAdvertisementsReported)!;
+        try
+        {
+            await _ctx.Bus.PublishAsync(route.Exchange, route.RoutingKey,
+                Envelope<BleAdvertisementsReportedV1>.Create(MessageTypes.BleAdvertisementsReported, Source, report,
+                    subject: DeviceId.ToString()));
+        }
+        catch (Exception ex)
+        {
+            // A lost window is a lost two seconds of radio; the next one comes regardless.
+            _ctx.Logger.LogWarning(ex, "ESPHome API board {Mac}: BLE window not published", Mac);
+        }
     }
 
     /// <summary>A command for this board: each capability encoded and sent; false when nothing is connected.</summary>

@@ -163,6 +163,35 @@ Domovoy.Contracts.Automations.VariableType
   method System.String ToString(System.String format, System.IFormatProvider provider)
   method System.TypeCode GetTypeCode()
 
+Domovoy.Contracts.Ble.BleAdvertisementV1
+  ctor (System.String Address, System.Int32 AddressType, System.Int32 Rssi, System.Int32 Count, System.String Data)
+  method Domovoy.Contracts.Ble.BleAdvertisementV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Ble.BleAdvertisementV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.String& Address, System.Int32& AddressType, System.Int32& Rssi, System.Int32& Count, System.String& Data)
+  prop System.Int32 AddressType { get set }
+  prop System.Int32 Count { get set }
+  prop System.Int32 Rssi { get set }
+  prop System.String Address { get set }
+  prop System.String Data { get set }
+
+Domovoy.Contracts.Ble.BleAdvertisementsReportedV1
+  ctor (System.String ProxyMac, System.Guid ProxyDeviceId, System.DateTime WindowUtc, System.Int32 WindowMs, System.Collections.Generic.IReadOnlyList<Domovoy.Contracts.Ble.BleAdvertisementV1> Items, System.Int32 Dropped)
+  method Domovoy.Contracts.Ble.BleAdvertisementsReportedV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Ble.BleAdvertisementsReportedV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.String& ProxyMac, System.Guid& ProxyDeviceId, System.DateTime& WindowUtc, System.Int32& WindowMs, System.Collections.Generic.IReadOnlyList`1[[Domovoy.Contracts.Ble.BleAdvertisementV1, Domovoy.Contracts, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null]]& Items, System.Int32& Dropped)
+  prop System.Collections.Generic.IReadOnlyList<Domovoy.Contracts.Ble.BleAdvertisementV1> Items { get set }
+  prop System.DateTime WindowUtc { get set }
+  prop System.Guid ProxyDeviceId { get set }
+  prop System.Int32 Dropped { get set }
+  prop System.Int32 WindowMs { get set }
+  prop System.String ProxyMac { get set }
+
 Domovoy.Contracts.Blocks.BlockLayout
   ctor ()
   prop System.Double X { get set }
@@ -767,6 +796,8 @@ Domovoy.Contracts.Messaging.BusRoutes+Route
 
 Domovoy.Contracts.Messaging.BusTopology
   const System.String AutomationTriggeredKey = "automation.triggered"
+  const System.String BleAdvertisementsKey = "ble.advertisements"
+  const System.String BleExchange = "domovoy.ble"
   const System.String BlockTriggeredKey = "block.triggered"
   const System.String CommandsExchange = "domovoy.commands"
   const System.String DeviceCommandKey = "device.command"
@@ -885,6 +916,7 @@ Domovoy.Contracts.Messaging.HomeModeChangedV1
 
 Domovoy.Contracts.Messaging.MessageTypes
   const System.String AutomationTriggered = "domovoy.automation.triggered.v1"
+  const System.String BleAdvertisementsReported = "domovoy.ble.advertisements.reported.v1"
   const System.String BlockTriggered = "domovoy.block.triggered.v1"
   const System.String DeviceCommand = "domovoy.device.command.v1"
   const System.String DeviceDiscovered = "domovoy.device.discovered.v1"

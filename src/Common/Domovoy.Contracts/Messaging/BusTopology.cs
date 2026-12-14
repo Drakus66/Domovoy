@@ -74,6 +74,12 @@ public static class MessageTypes
     /// bus v9, Epic 4Q): the lan-discovery helper reports what it sees from the host network.
     /// </summary>
     public const string LanServiceSeen = "domovoy.lan.service.seen.v1";
+
+    /// <summary>
+    /// One window of BLE advertisements heard by one proxy board (payload <c>BleAdvertisementsReportedV1</c>, bus v10,
+    /// Epic 4Q): Connectivity folds what ESPHome Bluetooth proxies pass on into 2-second windows.
+    /// </summary>
+    public const string BleAdvertisementsReported = "domovoy.ble.advertisements.reported.v1";
 }
 
 /// <summary>
@@ -108,6 +114,9 @@ public static class BusTopology
 
     /// <summary>What lan-discovery sees on the home network over mDNS (<see cref="MessageTypes.LanServiceSeen"/>).</summary>
     public const string LanExchange = "domovoy.lan";
+
+    /// <summary>BLE advertisements heard by the proxies (<see cref="MessageTypes.BleAdvertisementsReported"/>).</summary>
+    public const string BleExchange = "domovoy.ble";
 
     // Routing keys
     public const string DeviceDiscoveredKey = "device.discovered";
@@ -159,6 +168,9 @@ public static class BusTopology
 
     /// <summary>A service on the home network (<see cref="MessageTypes.LanServiceSeen"/>).</summary>
     public const string LanServiceSeenKey = "lan.service.seen";
+
+    /// <summary>A window of BLE advertisements (<see cref="MessageTypes.BleAdvertisementsReported"/>).</summary>
+    public const string BleAdvertisementsKey = "ble.advertisements";
 
     /// <summary>Prefix of the log-batch keys; the collector binds <c>ops.log.#</c>.</summary>
     public const string OpsLogKeyPrefix = "ops.log";

@@ -68,6 +68,9 @@ internal sealed class FakeEspHomeDevice : IAsyncDisposable
 
     /// <summary>Sessions (TCP connections) that have ended, either side closing.</summary>
     public int SessionsEnded;
+
+    /// <summary>Announce a Bluetooth proxy that passes on raw advertisements (<c>bluetooth_proxy_feature_flags</c>).</summary>
+    public bool BluetoothProxy { get; init; }
     public ConcurrentQueue<IMessage> Received { get; } = new();
 
     public static uint KeyOf(string entityName) => EspHomeObjectId.Fnv1(EspHomeObjectId.Compute(entityName, "", "", ""));
@@ -264,6 +267,7 @@ internal sealed class FakeEspHomeDevice : IAsyncDisposable
                     {
                         Name = device.Name, FriendlyName = "Fake Board", MacAddress = "06:35:69:00:00:AA",
                         EsphomeVersion = "2026.11.3", Model = "fake",
+                        BluetoothProxyFeatureFlags = device.BluetoothProxy ? 0b0110_0001u : 0, // passive, raw, state
                     });
                     return true;
                 case ListEntitiesRequest:
