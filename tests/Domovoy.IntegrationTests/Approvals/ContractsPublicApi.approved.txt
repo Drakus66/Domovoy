@@ -661,6 +661,26 @@ Domovoy.Contracts.Home.ZoneView
   prop System.String Name { get set }
   prop System.String ParentZoneId { get set }
 
+Domovoy.Contracts.Lan.LanServiceSeenV1
+  ctor (System.String ServiceType, System.String Instance, System.String HostName, System.Collections.Generic.IReadOnlyList<System.String> Addresses, System.Int32 Port, System.Collections.Generic.IReadOnlyDictionary<System.String, System.String> Txt, System.DateTime SeenUtc, System.Boolean Gone)
+  method Domovoy.Contracts.Lan.LanServiceSeenV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Lan.LanServiceSeenV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.String& ServiceType, System.String& Instance, System.String& HostName, System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib, Version=9.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]& Addresses, System.Int32& Port, System.Collections.Generic.IReadOnlyDictionary`2[[System.String, System.Private.CoreLib, Version=9.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e],[System.String, System.Private.CoreLib, Version=9.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]& Txt, System.DateTime& SeenUtc, System.Boolean& Gone)
+  prop System.Boolean Gone { get set }
+  prop System.Collections.Generic.IReadOnlyDictionary<System.String, System.String> Txt { get set }
+  prop System.Collections.Generic.IReadOnlyList<System.String> Addresses { get set }
+  prop System.DateTime SeenUtc { get set }
+  prop System.Int32 Port { get set }
+  prop System.String HostName { get set }
+  prop System.String Instance { get set }
+  prop System.String ServiceType { get set }
+
+Domovoy.Contracts.Lan.LanServiceTypes
+  const System.String EspHome = "_esphomelib._tcp"
+
 Domovoy.Contracts.Logging.OpsLogBatchV1
   ctor (System.Collections.Generic.IReadOnlyList<Domovoy.Contracts.Logging.OpsLogRecordV1> Records)
   method Domovoy.Contracts.Logging.OpsLogBatchV1 <Clone>$()
@@ -759,6 +779,8 @@ Domovoy.Contracts.Messaging.BusTopology
   const System.String FirmwareExchange = "domovoy.firmware"
   const System.String FirmwareInventoryReportedKey = "firmware.inventory.reported"
   const System.String HomeModeChangedKey = "home.mode.changed"
+  const System.String LanExchange = "domovoy.lan"
+  const System.String LanServiceSeenKey = "lan.service.seen"
   const System.String LogsExchange = "domovoy.logs"
   const System.String NotificationRaisedKey = "notification.raised"
   const System.String NotificationRequestedKey = "notification.requested"
@@ -871,6 +893,7 @@ Domovoy.Contracts.Messaging.MessageTypes
   const System.String EspHomeApiBoardsChanged = "domovoy.esphome.api.boards.changed.v1"
   const System.String FirmwareInventoryReported = "domovoy.firmware.inventory.v1"
   const System.String HomeModeChanged = "domovoy.home.mode.v1"
+  const System.String LanServiceSeen = "domovoy.lan.service.seen.v1"
   const System.String NotificationRaised = "domovoy.notification.raised.v1"
   const System.String NotificationRequested = "domovoy.notification.requested.v1"
   const System.String OpsLogBatch = "domovoy.ops.log.batch.v1"

@@ -70,6 +70,15 @@ docker compose ps
 docker compose logs -f connectivity-service db-gateway api-gateway
 ```
 
+**Поиск плат ESPHome в сети (`lan-discovery`, топология 15).** Сервис слушает mDNS домашней сети и сообщает
+connectivity-service, где платы родного API. mDNS не проходит docker-мост, поэтому на сервере (Linux) он в сети
+хоста (`network_mode: host`), портов не открывает, к шине ходит по адресу, где хост публикует AMQP
+(`DOMOVOY_INTERNAL_BIND`, по умолчанию 127.0.0.1). В Docker Desktop (override) он делит сеть с `rabbitmq`,
+запускается и ничего не находит — платы там добавляются по адресу. Журнал: `docker compose logs -f lan-discovery`
+(строки «_esphomelib._tcp <имя> at <адрес>:<порт>» и «… left»). Чувствительность — `LANDISCOVERY__QUERYINTERVAL`
+(по умолчанию 15 с) и `LANDISCOVERY__MISSEDQUERIESTOLEAVE` (4): плата, не ответившая на столько опросов подряд,
+считается ушедшей.
+
 ## 2b. Запуск с Zigbee USB-стиком (Windows + WSL2)
 
 Контейнер `zigbee2mqtt` (образ `domovoy-zigbee2mqtt`, топология 13) идёт всегда, без профиля: внутри —

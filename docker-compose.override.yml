@@ -27,3 +27,10 @@ services:
   # is a secure context, so flashing over the browser's WebSerial does work.
   esphome:
     network_mode: bridge
+
+  # lan-discovery in local development: Docker Desktop has no host network to browse, so it shares the broker's
+  # namespace — it starts, reaches the bus on loopback, and finds nothing. Boards are added by address here.
+  lan-discovery:
+    network_mode: "service:rabbitmq"
+    environment:
+      - RABBITMQ__HOSTNAME=127.0.0.1

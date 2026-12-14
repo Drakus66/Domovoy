@@ -52,6 +52,9 @@ public static class ReleaseSource
         // На доме с топологией до 13 контейнер либо из чужого образа, либо его нет (профиль zigbee).
         "zigbee2mqtt",
         "connectivity-service",
+        // mDNS на host-сети (топология 15), производитель данных для connectivity. На доме с топологией до 15
+        // контейнера нет — инвентарь покажет его неустановленным, решатель сначала поднимет топологию.
+        "lan-discovery",
         "db-gateway",
         "automation-service",
         "plugin-supervisor",

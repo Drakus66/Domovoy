@@ -25,6 +25,7 @@
         <ProjectReference Include="..\..\src\Gateway\Domovoy.ApiGateway\Domovoy.ApiGateway.csproj" />
         <ProjectReference Include="..\..\src\Services\Domovoy.AutomationService\Domovoy.AutomationService.csproj" />
         <ProjectReference Include="..\..\src\Services\Domovoy.Connectivity\Domovoy.Connectivity.csproj" />
+        <ProjectReference Include="..\..\src\Services\Domovoy.LanDiscovery\Domovoy.LanDiscovery.csproj" />
         <ProjectReference Include="..\..\src\Services\Domovoy.Updater\Domovoy.Updater.csproj" />
         <ProjectReference Include="..\..\src\Services\Domovoy.PluginSupervisor\Domovoy.PluginSupervisor.csproj" />
         <ProjectReference Include="..\..\src\Services\Domovoy.AssistantService\Domovoy.AssistantService.csproj" />

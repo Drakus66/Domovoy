@@ -53,6 +53,35 @@ services:
     mem_limit: ${DOMOVOY_MEM_CONNECTIVITY:-384m}
     restart: unless-stopped
 
+  # Topology v15 (Epic 4Q, Ш3 П5): what the home network announces over mDNS — ESPHome boards first. Multicast does
+  # not cross the docker bridge, so this one small service sits on the host network and reports to the bus; it
+  # listens on no port. The bus is reached where the host publishes AMQP (loopback unless DOMOVOY_INTERNAL_BIND
+  # opens it elsewhere): the name `rabbitmq` does not resolve on the host network.
+  lan-discovery:
+    container_name: lan-discovery
+    image: ${DOCKER_REGISTRY-}lan-discovery
+    build:
+      context: .
+      dockerfile: src/Services/Domovoy.LanDiscovery/Dockerfile
+    network_mode: host
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      - RABBITMQ__HOSTNAME=${DOMOVOY_INTERNAL_BIND:-127.0.0.1}
+      - RABBITMQ__PORT=5672
+      - RABBITMQ__USERNAME=${RABBITMQ_DEFAULT_USER}
+      - RABBITMQ__PASSWORD=${RABBITMQ_DEFAULT_PASS}
+    # No port to ask: alive is "the heartbeat file is under two minutes old" (the worker touches it every 30 s).
+    healthcheck:
+      test: ["CMD", "bash", "-c", "test $$(( $$(date +%s) - $$(stat -c %Y /tmp/lan-discovery.alive) )) -lt 120"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    mem_limit: ${DOMOVOY_MEM_LAN_DISCOVERY:-128m}
+    restart: unless-stopped
+
   db-gateway:
     container_name: db-gateway
     image: ${DOCKER_REGISTRY-}db-gateway

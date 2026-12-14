@@ -47,6 +47,8 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
     private readonly IMessageBus _messageBus;
     private readonly FirmwareInventoryPublisher _firmware;
     private readonly EspHomeChannelArbiter _arbiter;
+    // Boards built with the native API say where it listens in their discover reply (Ш3 §7).
+    private readonly EspHomeApiSightingIntake? _sightings;
     private IMqttClient? _mqttClient;
 
     // deviceKey (board identifier) → aggregated device. One board fronts many entities as one device.
@@ -81,13 +83,14 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
 
     public EspHomeMqttAdapter(
         ILogger<EspHomeMqttAdapter> logger, IMessageBus messageBus, FirmwareInventoryPublisher firmware,
-        EspHomeChannelArbiter? arbiter = null)
+        EspHomeChannelArbiter? arbiter = null, EspHomeApiSightingIntake? sightings = null)
     {
         _logger = logger;
         _messageBus = messageBus;
         _firmware = firmware;
         _arbiter = arbiter ?? new EspHomeChannelArbiter();
         _arbiter.RegisterMqttTakeOver(TakeOverAsync);
+        _sightings = sightings;
     }
 
     public async Task StartAsync(IMqttClient mqttClient, CancellationToken token)
@@ -283,6 +286,7 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
     private async Task HandleDiscoverReplyAsync(string payload)
     {
         if (EspHomeFirmware.TryParseReply(payload, Name) is not { } target) return;
+        _sightings?.Offer(EspHomeApiSightingParser.FromDiscoverReply(payload));
         var mac = FirmwareTargetIds.NormalizeMac(target.TargetId["esphome:".Length..]);
         _esphomeReplies[mac] = target;
 

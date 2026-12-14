@@ -68,6 +68,12 @@ public static class MessageTypes
     /// db-gateway tells Connectivity to read it again. No secrets on the bus.
     /// </summary>
     public const string EspHomeApiBoardsChanged = "domovoy.esphome.api.boards.changed.v1";
+
+    /// <summary>
+    /// A DNS-SD service on the home network appeared, changed, is still there or left (payload <c>LanServiceSeenV1</c>,
+    /// bus v9, Epic 4Q): the lan-discovery helper reports what it sees from the host network.
+    /// </summary>
+    public const string LanServiceSeen = "domovoy.lan.service.seen.v1";
 }
 
 /// <summary>
@@ -99,6 +105,9 @@ public static class BusTopology
 
     /// <summary>Zigbee2MQTT bridge management and its reports (bus v7; it used to be <c>zigbee.bridge</c>).</summary>
     public const string ZigbeeExchange = "domovoy.zigbee";
+
+    /// <summary>What lan-discovery sees on the home network over mDNS (<see cref="MessageTypes.LanServiceSeen"/>).</summary>
+    public const string LanExchange = "domovoy.lan";
 
     // Routing keys
     public const string DeviceDiscoveredKey = "device.discovered";
@@ -147,6 +156,9 @@ public static class BusTopology
 
     /// <summary>ESPHome API boards changed (<see cref="MessageTypes.EspHomeApiBoardsChanged"/>).</summary>
     public const string EspHomeApiBoardsChangedKey = "esphome.api.boards.changed";
+
+    /// <summary>A service on the home network (<see cref="MessageTypes.LanServiceSeen"/>).</summary>
+    public const string LanServiceSeenKey = "lan.service.seen";
 
     /// <summary>Prefix of the log-batch keys; the collector binds <c>ops.log.#</c>.</summary>
     public const string OpsLogKeyPrefix = "ops.log";

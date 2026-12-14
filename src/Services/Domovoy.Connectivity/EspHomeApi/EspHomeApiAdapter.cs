@@ -9,6 +9,7 @@ using Domovoy.Connectivity.Services;
 using Domovoy.Contracts.Devices;
 using Domovoy.Contracts.EspHome;
 using Domovoy.Contracts.Firmware;
+using Domovoy.Contracts.Lan;
 using Domovoy.Contracts.Messaging;
 using Domovoy.MessageBus;
 
@@ -51,6 +52,7 @@ internal sealed class EspHomeApiAdapter : BackgroundService
     private readonly EspHomeApiAdapterOptions _options;
     private readonly ILogger<EspHomeApiAdapter> _logger;
     private readonly EspHomeApiOptions _connection;
+    private readonly EspHomeApiSightingIntake _sightings;
 
     private readonly ConcurrentDictionary<string, (EspHomeApiBoardSession Session, string Fingerprint)> _sessions =
         new(StringComparer.Ordinal);
@@ -61,7 +63,8 @@ internal sealed class EspHomeApiAdapter : BackgroundService
 
     public EspHomeApiAdapter(
         IEspHomeApiBoards boards, IMessageBus bus, EspHomeChannelArbiter arbiter, FirmwareInventoryPublisher firmware,
-        IOptions<EspHomeApiAdapterOptions> options, ILogger<EspHomeApiAdapter> logger, EspHomeApiOptions? connection = null)
+        IOptions<EspHomeApiAdapterOptions> options, ILogger<EspHomeApiAdapter> logger, EspHomeApiOptions? connection = null,
+        EspHomeApiSightingIntake? sightings = null)
     {
         _boards = boards;
         _bus = bus;
@@ -70,6 +73,7 @@ internal sealed class EspHomeApiAdapter : BackgroundService
         _options = options.Value;
         _logger = logger;
         _connection = connection ?? new EspHomeApiOptions();
+        _sightings = sightings ?? new EspHomeApiSightingIntake();
     }
 
     /// <summary>Boards with a session right now (tests and diagnostics).</summary>
@@ -98,6 +102,25 @@ internal sealed class EspHomeApiAdapter : BackgroundService
         await _bus.SubscribeAsync<Envelope<DeviceCommandV1>>(
             $"connectivity-{AdapterName}Api-commands-v1", BusTopology.CommandsExchange, BusTopology.DeviceCommandKey,
             envelope => HandleCommandAsync(envelope, stoppingToken), stoppingToken);
+
+        // Where the boards are (§7): mDNS as lan-discovery reports it; the MQTT adapter offers discover replies itself.
+        var lan = BusRoutes.For(MessageTypes.LanServiceSeen)!;
+        await _bus.SubscribeAsync<Envelope<LanServiceSeenV1>>(
+            "connectivity-lan-services-v1", lan.Exchange, lan.RoutingKey,
+            envelope =>
+            {
+                if (envelope.Data is not { } service) return Task.CompletedTask;
+                if (service.Gone)
+                {
+                    if (EspHomeApiSightingParser.MacOf(service) is { } mac) _sightings.Left(mac);
+                }
+                else
+                {
+                    _sightings.Offer(EspHomeApiSightingParser.FromLan(service));
+                }
+                return Task.CompletedTask;
+            }, stoppingToken);
+        _ = Task.Run(() => RecordSightingsAsync(stoppingToken), stoppingToken);
 
         _logger.LogInformation("ESPHome native API adapter started (boards from {Url})", _options.DbGatewayBaseUrl);
 
@@ -269,6 +292,42 @@ internal sealed class EspHomeApiAdapter : BackgroundService
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "ESPHome API probe {Address}:{Port}: result not recorded", probe.Address, probe.Port);
+        }
+    }
+
+    // ── where the boards are ──────────────────────────────────────────────────────────────────────
+
+    /// <summary>Write the sightings into the record one by one; wake the board's session when it is new, moved or back.</summary>
+    internal async Task RecordSightingsAsync(CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var sighting in _sightings.Reader.ReadAllAsync(ct))
+            {
+                var (write, wake) = _sightings.Decide(sighting);
+                if (write is not null)
+                {
+                    try
+                    {
+                        await _boards.SeenAsync(sighting.Mac, write, ct);
+                    }
+                    catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+                    {
+                        _sightings.WriteFailed(sighting);
+                        _logger.LogWarning(ex, "ESPHome board {Mac} seen via {Source}: not recorded", sighting.Mac, write.FoundBy);
+                        continue;
+                    }
+                }
+                if (wake)
+                {
+                    _logger.LogInformation("ESPHome board {Mac} seen via {Source} at {Address}:{Port}",
+                        sighting.Mac, sighting.Seen.FoundBy, sighting.Seen.Address, sighting.Seen.Port);
+                    _wake.Writer.TryWrite(sighting.Mac);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
         }
     }
 

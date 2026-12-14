@@ -37,6 +37,8 @@ internal static class Program
         builder.Services.AddSingleton<IProtocolAdapter, Zigbee2MqttAdapter>();
         // Which channel speaks for an ESPHome board that both MQTT and the native API reach (Epic 4Q).
         builder.Services.AddSingleton<EspHomeApi.EspHomeChannelArbiter>();
+        // Where the native-API boards are (Ш3 §7): MQTT discover replies and lan-discovery's mDNS meet here.
+        builder.Services.AddSingleton<EspHomeApi.EspHomeApiSightingIntake>(_ => new EspHomeApi.EspHomeApiSightingIntake());
         builder.Services.AddSingleton<IProtocolAdapter, EspHomeMqttAdapter>(); // Epic 2J: ESP32/ESP8266 via ESPHome + MQTT
 
         // ESPHome boards over their native API (Epic 4Q, Ш3): the boards and keys live in db-gateway.
