@@ -276,6 +276,111 @@
     "title": "Zigbee",
     "caption": "Zigbee network coordinator: a USB stick is detected on its own, a network one is set here"
   },
+  "apiBoards": {
+    "title": "ESPHome boards — native API",
+    "caption": "Boards Domovoy connects to directly, without MQTT. A ready-made device gets its encryption key from Domovoy; a board with a key in its YAML has it entered here.",
+    "ownerOnly": "Only the house owner (the Administrator role) manages native API boards.",
+    "empty": "No native API boards found yet. If a board is on another network or Domovoy runs in Docker Desktop, add it by address.",
+    "retry": "Retry",
+    "cancel": "Cancel",
+    "close": "Close",
+    "table": {
+      "board": "Board",
+      "address": "Address",
+      "encryption": "Encryption",
+      "state": "State",
+      "actions": "Actions"
+    },
+    "foundBy": {
+      "owner": "set by hand",
+      "mdns": "found on the network",
+      "mqtt": "via MQTT",
+      "manual": "added by address",
+      "dialback": "called in"
+    },
+    "encryption": {
+      "key_set": "key in firmware",
+      "zero_psk": "awaits a key",
+      "none": "no encryption",
+      "unknown": "unknown"
+    },
+    "state": {
+      "found": "found",
+      "connecting": "connecting",
+      "connected": "connected",
+      "needs_key": "needs a key",
+      "key_rejected": "key rejected",
+      "provisioning_closed": "won't take a key",
+      "unreachable": "not answering",
+      "not_supported": "no encryption",
+      "api_version_mismatch": "old firmware",
+      "wrong_board": "another board"
+    },
+    "hint": {
+      "found": "Press “Connect”: Domovoy gives the board its own encryption key, no reflashing needed.",
+      "disconnected": "Disconnected: Domovoy does not connect to it. The key is kept — “Connect” brings it back.",
+      "connecting": "Connecting to the board…",
+      "needs_key": "The board has its own key in YAML (api: encryption: key). Enter it.",
+      "key_rejected": "The board did not accept the key. Check the key in the board's YAML and enter it again.",
+      "provisioning_closed": "The board no longer accepts a new key. Power it off and on, then press “Connect” within a few minutes.",
+      "unreachable": "The board does not answer at this address. Check that it is on, or set the address by hand.",
+      "not_supported": "The board runs without encryption, which Domovoy does not connect to. Add “api: encryption: {}” to its YAML and flash it, or update its firmware.",
+      "api_version_mismatch": "The board's firmware is too old for the native API. Update ESPHome on the board.",
+      "wrong_board": "Another board answers at this address. Set the right address."
+    },
+    "actions": {
+      "connect": "Connect",
+      "disconnect": "Disconnect",
+      "enterKey": "Enter key",
+      "address": "Address…",
+      "showKey": "Show key",
+      "forget": "Forget",
+      "more": "Actions for board “{{name}}”",
+      "addByAddress": "Add by address"
+    },
+    "probe": {
+      "title": "Checking an address",
+      "checking": "checking",
+      "failed": "failed",
+      "remove": "Remove"
+    },
+    "key": {
+      "title": "Key of board “{{name}}”",
+      "hint": "The key is the string from the board's YAML: api: encryption: key. 44 characters ending in “=”. Domovoy checks it when connecting.",
+      "label": "Encryption key",
+      "save": "Connect with this key",
+      "invalid": "This is not an ESPHome key: a base64 string of 32 bytes is needed, as in the board's YAML."
+    },
+    "address": {
+      "titleProbe": "Add a board by address",
+      "titleBoard": "Board address",
+      "hintProbe": "Domovoy connects to the address, learns the board from its answer and lists it. The native API port is 6053 unless the YAML sets another.",
+      "hintBoard": "The address Domovoy connects to instead of the found one. Leave it empty to go back to the found address.",
+      "host": "IP address or name",
+      "port": "Port",
+      "check": "Check",
+      "save": "Save",
+      "invalid": "The address does not look like an IP address or a host name."
+    },
+    "reveal": {
+      "title": "Board encryption key",
+      "confirm": "Show the key of board “{{name}}”? Anyone on the house network can connect to the board with it — show it only to move the board.",
+      "show": "Show",
+      "copy": "Copy key",
+      "pending": "The key is still being handed to the board: Domovoy confirms it on the next connection.",
+      "yaml": "To keep the board on this key after reflashing or moving it, put it into its YAML:"
+    },
+    "forget": {
+      "title": "Forget board",
+      "confirm": "Forget board “{{name}}”? Its record and key are deleted; if the board is on the network, it shows up again as found.",
+      "confirmProvisioned": "Forget board “{{name}}”? Domovoy gave it its key, and the key goes with the record — without it the board cannot be connected until it is reflashed. Save the key with “Show key” if you may need it."
+    },
+    "errors": {
+      "load": "Could not load ESPHome boards.",
+      "forbidden": "Not allowed: the house owner manages boards.",
+      "action": "The action failed. Try again."
+    }
+  },
   "firmware": {
     "empty": "No board has reported its firmware yet. ESPHome boards with MQTT, Domovoy boards and Zigbee devices show up here by themselves.",
     "loadError": "Could not load the firmware list.",

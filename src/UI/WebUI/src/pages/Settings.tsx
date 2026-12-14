@@ -39,6 +39,7 @@ import EsphomeBuilderCard from '../components/settings/EsphomeBuilderCard';
 import ZigbeeAdapterCard from '../components/zigbee/ZigbeeAdapterCard';
 import UsbRoundedIcon from '@mui/icons-material/UsbRounded';
 import FirmwareInventoryTable from '../components/settings/FirmwareInventoryTable';
+import EspHomeApiBoardsCard from '../components/settings/EspHomeApiBoardsCard';
 import ColorModeToggle from '../components/theme/ColorModeToggle';
 import ThemePicker from '../components/theme/ThemePicker';
 import LanguagePicker from '../components/i18n/LanguagePicker';
@@ -169,6 +170,9 @@ export default function Settings() {
           caption={t('esphome.caption')}
         >
           <FirmwareInventoryTable />
+          <Typography variant="subtitle2" mt={3}>{t('apiBoards.title')}</Typography>
+          <Typography variant="body2" color="text.secondary" mb={1}>{t('apiBoards.caption')}</Typography>
+          <EspHomeApiBoardsCard />
           <Typography variant="subtitle2" mt={3} mb={1}>{t('esphome.builderTitle')}</Typography>
           <EsphomeBuilderCard />
         </Section>
