@@ -22,6 +22,10 @@ FROM nginx:alpine
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 
+# The ESPHome builder (uid/gid 1654, like the .NET images) serves on a Unix socket with group write
+# (umask 0002); nginx workers join that group to connect to it — nobody else on the host can.
+RUN addgroup -g 1654 esphome-socket && addgroup nginx esphome-socket
+
 EXPOSE 80
 
 CMD ["nginx", "-g", "daemon off;"]

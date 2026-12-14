@@ -123,7 +123,40 @@ public sealed class JwtTokenService
     }
 
     /// <summary>Validate a refresh token (signature, issuer, refresh-audience, lifetime); returns the subject id or null.</summary>
-    public string? ValidateRefreshToken(string token)
+    /// <summary>
+    /// Аудитория пропуска в сборщик ESPHome: он ходит только в HttpOnly-куке на путь <c>/esphome/</c>, и
+    /// ни access-, ни refresh-токен на его месте не пройдёт — как и он на их месте.
+    /// </summary>
+    public const string BuilderAudience = "domovoy-esphome-builder";
+
+    /// <summary>
+    /// Пропуск в сборщик ESPHome на <paramref name="lifetime"/>: только <c>sub</c>. Права не зашиваются —
+    /// их при каждой проверке берёт шлюз у DbGateway, чтобы снятая роль закрывала сборщик сразу.
+    /// </summary>
+    public (string Token, DateTime ExpiresAt) CreateBuilderToken(string userId, TimeSpan lifetime)
+    {
+        var now = DateTime.UtcNow;
+        var expires = now.Add(lifetime);
+        var token = new JwtSecurityToken(
+            issuer: _issuer,
+            audience: BuilderAudience,
+            claims: new[]
+            {
+                new Claim(JwtRegisteredClaimNames.Sub, userId),
+                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
+            },
+            notBefore: now,
+            expires: expires,
+            signingCredentials: new SigningCredentials(_key, SecurityAlgorithms.HmacSha256));
+        return (_handler.WriteToken(token), expires);
+    }
+
+    /// <summary>Пользователь из пропуска в сборщик, или <c>null</c>, если пропуск чужой, просрочен или подделан.</summary>
+    public string? ValidateBuilderToken(string? token) => ValidateSubject(token, BuilderAudience);
+
+    public string? ValidateRefreshToken(string token) => ValidateSubject(token, AuthConstants.RefreshAudience);
+
+    private string? ValidateSubject(string? token, string audience)
     {
         if (string.IsNullOrWhiteSpace(token)) return null;
         try
@@ -133,7 +166,7 @@ public sealed class JwtTokenService
                 ValidateIssuer = true,
                 ValidIssuer = _issuer,
                 ValidateAudience = true,
-                ValidAudience = AuthConstants.RefreshAudience,
+                ValidAudience = audience,
                 ValidateLifetime = true,
                 ValidateIssuerSigningKey = true,
                 IssuerSigningKey = _key,

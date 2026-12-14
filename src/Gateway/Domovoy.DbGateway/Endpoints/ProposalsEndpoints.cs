@@ -2,11 +2,16 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+using System.Text.RegularExpressions;
+
 using Domovoy.Contracts.Automations;
 using Domovoy.Contracts.Blocks;
 using Domovoy.Contracts.Proposals;
 using Domovoy.Contracts.Scenes;
 
+using Microsoft.Extensions.Logging.Abstractions;
+
+using MongoDB.Bson;
 using MongoDB.Driver;
 
 namespace Domovoy.DbGateway.Endpoints;
@@ -66,30 +71,18 @@ public static class ProposalsEndpoints
             return Results.Created($"/api/proposals/{proposal.Id}", proposal);
         });
 
-        // Approve: apply the kind-specific side-effect on the target, then mark the proposal Approved with a
-        // fresh DecisionId (the provenance handle for the activated action). Atomic-enough for a homelab: both
-        // writes hit the same database; if the side-effect fails we leave the proposal Proposed and report why.
+        // Approve: mark the proposal Approved with a fresh DecisionId (the provenance handle for the activated
+        // action), then apply the kind-specific side-effect on the target. See ApproveAsync.
         group.MapPost("/{id}/approve", async (string id, IMongoDatabase db) =>
         {
-            var p = await Proposals(db).Find(x => x.Id == id).FirstOrDefaultAsync();
-            if (p is null) return Results.NotFound();
-            if (p.Status != ProposalStatus.Proposed)
-                return Results.Conflict(new { error = $"proposal is already {p.Status}" });
-
-            var decisionId = Guid.NewGuid().ToString();
-            var applied = await ProposalApplication.ApplyAsync(db, p);
-            if (!applied.Ok) return Results.BadRequest(new { error = applied.Error });
-
-            var update = Builders<Proposal>.Update
-                .Set(x => x.Status, ProposalStatus.Approved)
-                .Set(x => x.DecisionId, decisionId)
-                .Set(x => x.DecidedAt, DateTime.UtcNow);
-            await Proposals(db).UpdateOneAsync(x => x.Id == id, update);
-
-            p.Status = ProposalStatus.Approved;
-            p.DecisionId = decisionId;
-            p.DecidedAt = DateTime.UtcNow;
-            return Results.Ok(p);
+            var outcome = await ApproveAsync(db, id);
+            return outcome.Status switch
+            {
+                ApproveStatus.NotFound => Results.NotFound(),
+                ApproveStatus.NotProposed => Results.Conflict(new { error = $"proposal is already {outcome.Proposal!.Status}" }),
+                ApproveStatus.Failed => Results.BadRequest(new { error = outcome.Error }),
+                _ => Results.Ok(outcome.Proposal),
+            };
         });
 
         group.MapPost("/{id}/reject", async (string id, IMongoDatabase db) =>
@@ -117,6 +110,62 @@ public static class ProposalsEndpoints
             return Results.NoContent();
         });
     }
+
+    public enum ApproveStatus { Approved, NotFound, NotProposed, Failed }
+
+    public sealed record ApproveOutcome(ApproveStatus Status, Proposal? Proposal, string? Error = null);
+
+    /// <summary>
+    /// Approve a proposal exactly once. The proposal is first claimed atomically — <c>Proposed → Approved</c> in a
+    /// single conditional update — so a double click or two admins at once cannot both apply it (two scenes, two
+    /// rules); the loser gets <see cref="ApproveStatus.NotProposed"/>. Only then is the side-effect applied; if it
+    /// fails (or throws) the claim is rolled back to Proposed and the reason reported, as before. Public so tests
+    /// exercise the endpoint logic against a real Mongo.
+    /// </summary>
+    public static async Task<ApproveOutcome> ApproveAsync(IMongoDatabase db, string id)
+    {
+        var decisionId = Guid.NewGuid().ToString();
+        var claim = Builders<Proposal>.Update
+            .Set(x => x.Status, ProposalStatus.Approved)
+            .Set(x => x.DecisionId, decisionId)
+            .Set(x => x.DecidedAt, DateTime.UtcNow);
+        var p = await Proposals(db).FindOneAndUpdateAsync(
+            x => x.Id == id && x.Status == ProposalStatus.Proposed, claim,
+            new FindOneAndUpdateOptions<Proposal> { ReturnDocument = ReturnDocument.After });
+
+        if (p is null)
+        {
+            var current = await Proposals(db).Find(x => x.Id == id).FirstOrDefaultAsync();
+            return current is null
+                ? new ApproveOutcome(ApproveStatus.NotFound, null)
+                : new ApproveOutcome(ApproveStatus.NotProposed, current);
+        }
+
+        (bool Ok, string? Error) applied;
+        try
+        {
+            applied = await ProposalApplication.ApplyAsync(db, p);
+        }
+        catch
+        {
+            await ReleaseClaimAsync(db, id, decisionId);
+            throw;
+        }
+
+        if (applied.Ok) return new ApproveOutcome(ApproveStatus.Approved, p);
+
+        await ReleaseClaimAsync(db, id, decisionId);
+        return new ApproveOutcome(ApproveStatus.Failed, null, applied.Error);
+    }
+
+    /// <summary>Back to Proposed — only the claim this request made (matched by its DecisionId).</summary>
+    private static Task ReleaseClaimAsync(IMongoDatabase db, string id, string decisionId) =>
+        Proposals(db).UpdateOneAsync(
+            x => x.Id == id && x.DecisionId == decisionId,
+            Builders<Proposal>.Update
+                .Set(x => x.Status, ProposalStatus.Proposed)
+                .Set(x => x.DecisionId, string.Empty)
+                .Set(x => x.DecidedAt, null));
 
     private static IMongoCollection<Proposal> Proposals(IMongoDatabase db) =>
         db.GetCollection<Proposal>(Collection);
@@ -194,6 +243,8 @@ public static class ProposalApplication
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow,
         });
+        // The insert may have created ml_tasks: give it its unique index, as the task endpoints do.
+        await Services.IndexInitializer.EnsureCollectionAsync(db, MlTaskEndpoints.Collection, NullLogger.Instance);
         return (true, null);
     }
 
@@ -229,44 +280,55 @@ public static class ProposalApplication
                 return result.MatchedCount == 0 ? (false, "target rule not found") : (true, null);
             }
 
+            // Point updates ($push / $set of the matching triggers), not a replace of the copy read here: an edit
+            // of the rule made meanwhile (in the UI, by the engine) must survive the approval.
             case "add_condition":
             {
                 if (p.AmendmentCondition is null) return (false, "amendment has no condition");
-                var rule = await rules.Find(x => x.Id == p.RuleId).FirstOrDefaultAsync();
-                if (rule is null) return (false, "target rule not found");
-                rule.Conditions.Add(p.AmendmentCondition);
-                rule.UpdatedAt = DateTime.UtcNow;
-                await rules.ReplaceOneAsync(x => x.Id == p.RuleId, rule);
-                return (true, null);
+                var update = Builders<AutomationRule>.Update
+                    .Push(x => x.Conditions, p.AmendmentCondition)
+                    .Set(x => x.UpdatedAt, DateTime.UtcNow);
+                var result = await rules.UpdateOneAsync(x => x.Id == p.RuleId, update);
+                return result.MatchedCount == 0 ? (false, "target rule not found") : (true, null);
             }
 
             case "set_threshold":
             {
                 if (string.IsNullOrEmpty(p.AmendmentCapabilityId) || p.AmendmentValue is null)
                     return (false, "amendment has no capability/value");
-                var rule = await rules.Find(x => x.Id == p.RuleId).FirstOrDefaultAsync();
-                if (rule is null) return (false, "target rule not found");
 
-                var changed = 0;
-                foreach (var trg in rule.Triggers)
-                    if (trg.Type == TriggerType.DeviceState
-                        && string.Equals(trg.CapabilityId, p.AmendmentCapabilityId, StringComparison.OrdinalIgnoreCase)
-                        && IsNumeric(trg.Value))
-                    { trg.Value = p.AmendmentValue.Value; changed++; }
+                // A device-state trigger on the capability (any case) whose value is a number.
+                var trigger = new BsonDocument
+                {
+                    { "Type", (int)TriggerType.DeviceState },
+                    { "CapabilityId", new BsonRegularExpression($"^{Regex.Escape(p.AmendmentCapabilityId)}$", "i") },
+                    { "Value", new BsonDocument("$type", "number") },
+                };
+                var filter = new BsonDocument
+                {
+                    { "_id", p.RuleId },
+                    { "Triggers", new BsonDocument("$elemMatch", trigger) },
+                };
+                var update = new BsonDocument("$set", new BsonDocument
+                {
+                    { "Triggers.$[t].Value", p.AmendmentValue.Value },
+                    { "UpdatedAt", DateTime.UtcNow },
+                });
+                var arrayFilter = new BsonDocument(trigger.Select(e => new BsonElement("t." + e.Name, e.Value)));
+                var result = await rules.UpdateOneAsync(
+                    filter, update,
+                    new UpdateOptions { ArrayFilters = new[] { new BsonDocumentArrayFilterDefinition<BsonDocument>(arrayFilter) } });
+                if (result.MatchedCount > 0) return (true, null);
 
-                if (changed == 0) return (false, "no matching numeric trigger threshold to set");
-                rule.UpdatedAt = DateTime.UtcNow;
-                await rules.ReplaceOneAsync(x => x.Id == p.RuleId, rule);
-                return (true, null);
+                return await rules.Find(x => x.Id == p.RuleId).AnyAsync()
+                    ? (false, "no matching numeric trigger threshold to set")
+                    : (false, "target rule not found");
             }
 
             default:
                 return (false, $"unsupported amendment action '{p.AmendmentAction}'");
         }
     }
-
-    private static bool IsNumeric(object? value) =>
-        value is double or float or long or int or decimal;
 
     // Block-targeting proposals (promotion / model pin): patch one numeric param on the block. Params is
     // numeric-only by contract (Epic 1H), which is exactly what a stage index or a model version needs.
@@ -276,13 +338,12 @@ public static class ProposalApplication
         if (string.IsNullOrEmpty(p.BlockId)) return (false, "proposal has no blockId");
         if (value is null) return (false, $"proposal has no {key} value");
 
+        // $set of that one param, not a replace of a copy: the rest of the block may be edited meanwhile.
         var blocks = db.GetCollection<ControlBlock>(BlockEndpoints.Collection);
-        var block = await blocks.Find(x => x.Id == p.BlockId).FirstOrDefaultAsync();
-        if (block is null) return (false, "target block not found");
-
-        block.Params[key] = value.Value;
-        block.UpdatedAt = DateTime.UtcNow;
-        await blocks.ReplaceOneAsync(x => x.Id == p.BlockId, block);
-        return (true, null);
+        var update = Builders<ControlBlock>.Update
+            .Set($"Params.{key}", (double)value.Value)
+            .Set(x => x.UpdatedAt, DateTime.UtcNow);
+        var result = await blocks.UpdateOneAsync(x => x.Id == p.BlockId, update);
+        return result.MatchedCount == 0 ? (false, "target block not found") : (true, null);
     }
 }

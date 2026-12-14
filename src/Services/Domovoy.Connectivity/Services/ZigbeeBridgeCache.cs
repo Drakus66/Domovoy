@@ -17,34 +17,19 @@ public class ZigbeeBridgeInfo
     public DateTime LastUpdated { get; set; } = DateTime.UtcNow;
 }
 
-public class ZigbeeDeviceInfo
-{
-    public string IeeeAddress { get; set; } = string.Empty;
-    public string FriendlyName { get; set; } = string.Empty;
-    public string Type { get; set; } = string.Empty;
-    public bool Supported { get; set; }
-    public string Model { get; set; } = string.Empty;
-    public string Vendor { get; set; } = string.Empty;
-    public string Description { get; set; } = string.Empty;
-    public bool InterviewCompleted { get; set; }
-    public Dictionary<string, object> State { get; set; } = new();
-    public DateTime LastSeen { get; set; } = DateTime.UtcNow;
-}
-
+/// <summary>
+/// The last bridge state and info Zigbee2MQTT reported, kept so the adapter can re-publish them on the bus for
+/// consumers that joined late (see <c>Zigbee2MqttAdapter.RepublishBridgeStateAsync</c>). The device list and
+/// per-device state are not kept here: ApiGateway builds its own from the bus (<c>ZigbeeBridgeStateCache</c>).
+/// </summary>
 public class ZigbeeBridgeCache
 {
     private readonly object _lock = new();
     private ZigbeeBridgeInfo _info = new();
-    private readonly Dictionary<string, ZigbeeDeviceInfo> _devices = new();
 
     public ZigbeeBridgeInfo GetBridgeInfo()
     {
         lock (_lock) return _info;
-    }
-
-    public IReadOnlyList<ZigbeeDeviceInfo> GetDevices()
-    {
-        lock (_lock) return _devices.Values.ToList().AsReadOnly();
     }
 
     public void UpdateBridgeState(bool isOnline)
@@ -63,31 +48,6 @@ public class ZigbeeBridgeCache
             info.IsOnline = _info.IsOnline;
             info.LastUpdated = DateTime.UtcNow;
             _info = info;
-        }
-    }
-
-    public void UpdateDevices(IEnumerable<ZigbeeDeviceInfo> devices)
-    {
-        lock (_lock)
-        {
-            _devices.Clear();
-            foreach (var d in devices)
-                _devices[d.IeeeAddress] = d;
-        }
-    }
-
-    public void UpdateDeviceState(string ieeeOrFriendlyName, Dictionary<string, object> state)
-    {
-        lock (_lock)
-        {
-            var device = _devices.Values.FirstOrDefault(d =>
-                d.IeeeAddress == ieeeOrFriendlyName || d.FriendlyName == ieeeOrFriendlyName);
-            if (device != null)
-            {
-                foreach (var kv in state)
-                    device.State[kv.Key] = kv.Value;
-                device.LastSeen = DateTime.UtcNow;
-            }
         }
     }
 }

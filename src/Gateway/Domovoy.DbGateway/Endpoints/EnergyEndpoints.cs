@@ -101,8 +101,9 @@ public static class EnergyEndpoints
 
     /// <summary>
     /// Compute per-device energy consumption over the window from the cumulative <c>energy</c> series
-    /// (roadmap Epic 3C, Etap 1). Consumption is the sum of per-bucket <c>delta</c>s (reset-aware, reusing
-    /// <see cref="HistoryEndpoints.AggregateBatchAsync"/>), so multiple counter resets in the window are handled.
+    /// (roadmap Epic 3C, Etap 1). Consumption is the reset-aware growth of the counter summed by the store
+    /// (<see cref="ITelemetryStore.GrowthBySeriesAsync"/>), so multiple counter resets in the window are handled
+    /// and no bucket cap can cut a long window short. <paramref name="bucket"/> is validated and echoed only.
     /// Devices pinned <c>mains</c> feed the grand total only; a device whose accounting toggle is off never
     /// reaches this result at all. Extracted from the endpoint so it is integration-testable against the store.
     /// </summary>
@@ -112,19 +113,11 @@ public static class EnergyEndpoints
         var hi = to?.ToUniversalTime() ?? DateTime.UtcNow;
         var lo = from?.ToUniversalTime() ?? hi - DefaultWindow;
         var bucketName = string.IsNullOrEmpty(bucket) ? "hour" : bucket;
+        if (bucketName.ToLowerInvariant() is not ("minute" or "hour" or "day"))
+            throw new ArgumentException("bucket must be minute, hour or day");
 
         var devices = await TrackedDevicesAsync(db);
-
-        var kwhByDevice = new Dictionary<string, double>(StringComparer.Ordinal);
-        if (devices.Count > 0)
-        {
-            var specs = devices.Select(d => new SeriesSpec(d.Id, CapabilityIds.Energy)).ToList();
-            // maxPoints is clamped to the store cap; the sum is over every bucket, so the whole window counts.
-            var series = await store.AggregateBatchAsync(
-                specs, lo, hi, bucketName, "delta", int.MaxValue, default);
-            foreach (var s in series)
-                kwhByDevice[s.DeviceId] = Math.Max(0, s.Buckets.Sum(b => b.Value));
-        }
+        var kwhByDevice = await KwhByDeviceAsync(store, devices.Select(d => d.Id), lo, hi);
 
         var rows = devices
             .Select(d =>
@@ -167,15 +160,7 @@ public static class EnergyEndpoints
             .Select(n => n.MeterDeviceId!).ToHashSet(StringComparer.Ordinal);
         var seriesIds = devices.Select(d => d.Id).Concat(meterIds).Distinct(StringComparer.Ordinal).ToList();
 
-        var kwhById = new Dictionary<string, double>(StringComparer.Ordinal);
-        if (seriesIds.Count > 0)
-        {
-            var specs = seriesIds.Select(id => new SeriesSpec(id, CapabilityIds.Energy)).ToList();
-            var series = await store.AggregateBatchAsync(
-                specs, lo, hi, "hour", "delta", int.MaxValue, default);
-            foreach (var s in series)
-                kwhById[s.DeviceId] = Math.Max(0, s.Buckets.Sum(b => b.Value));
-        }
+        var kwhById = await KwhByDeviceAsync(store, seriesIds, lo, hi);
 
         // Live draw comes from the read-model rather than telemetry: it is the current value by definition.
         var powerById = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -203,7 +188,7 @@ public static class EnergyEndpoints
 
         foreach (var node in nodes.OrderBy(n => n.Order).ThenBy(n => n.Name, StringComparer.Ordinal))
         {
-            var subtree = Subtree(node, childrenOf).ToList();
+            var subtree = Subtree(node, childrenOf);
             var loads = subtree.SelectMany(n => ownLoads.TryGetValue(n.Id, out var l) ? l : new List<CapabilityDeviceDocument>()).ToList();
 
             var kwh = loads.Sum(d => kwhById.TryGetValue(d.Id, out var v) ? v : 0);
@@ -265,28 +250,50 @@ public static class EnergyEndpoints
             Math.Round(unmapped.Sum(d => powerById.TryGetValue(d.Id, out var v) ? v : 0), 1));
     }
 
-    /// <summary>A node and every node below it (the tree is small; a plain walk is enough).</summary>
-    private static IEnumerable<PowerNode> Subtree(PowerNode root, IReadOnlyDictionary<string, List<PowerNode>> childrenOf)
+    /// <summary>kWh over the window per device id: the reset-aware growth of its <c>energy</c> counter.</summary>
+    private static async Task<Dictionary<string, double>> KwhByDeviceAsync(
+        ITelemetryStore store, IEnumerable<string> deviceIds, DateTime lo, DateTime hi)
     {
-        yield return root;
-        if (!childrenOf.TryGetValue(root.Id, out var children)) yield break;
-        foreach (var child in children)
-            foreach (var descendant in Subtree(child, childrenOf))
-                yield return descendant;
+        var specs = deviceIds.Select(id => new SeriesSpec(id, CapabilityIds.Energy)).ToList();
+        var kwh = new Dictionary<string, double>(StringComparer.Ordinal);
+        if (specs.Count == 0) return kwh;
+        foreach (var total in await store.GrowthBySeriesAsync(specs, lo, hi, default))
+            kwh[total.DeviceId] = Math.Max(0, total.Total);
+        return kwh;
+    }
+
+    /// <summary>
+    /// A node and every node below it. Each node is visited once: the API refuses a loop in the tree, but one
+    /// stored before (or written around the API) must not send the walk round forever.
+    /// </summary>
+    private static List<PowerNode> Subtree(PowerNode root, IReadOnlyDictionary<string, List<PowerNode>> childrenOf)
+    {
+        var result = new List<PowerNode>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Stack<PowerNode>();
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            var node = pending.Pop();
+            if (!seen.Add(node.Id)) continue;
+            result.Add(node);
+            if (childrenOf.TryGetValue(node.Id, out var children))
+                foreach (var child in children) pending.Push(child);
+        }
+        return result;
     }
 
     /// <summary>The node's phase, inherited from the nearest ancestor that states one (null ⇒ unknown).</summary>
     private static string? PhaseOf(PowerNode node, IReadOnlyDictionary<string, PowerNode> byId)
     {
-        var current = node;
-        var guard = 0;
-        while (guard++ < 32)
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var current = node; seen.Add(current.Id);)
         {
             if (!string.IsNullOrWhiteSpace(current.Phase)) return current.Phase;
             if (current.ParentId is not { } parentId || !byId.TryGetValue(parentId, out var parent)) return null;
             current = parent;
         }
-        return null; // a cycle in a hand-edited topology must not hang the request
+        return null; // a loop in the stored topology: no ancestor states a phase
     }
 
     /// <summary>Breaker rating turned into watts (A × V); null when the node states no rating.</summary>
@@ -313,21 +320,8 @@ public static class EnergyEndpoints
 
     /// <summary>Live draw (W) from the read-model state; 0 when the device reports none.</summary>
     private static double CurrentPowerW(CapabilityDeviceDocument device) =>
-        device.State.TryGetValue(CapabilityIds.Power, out var raw) && TryDouble(raw, out var w) ? Math.Max(0, w) : 0;
-
-    private static bool TryDouble(object? value, out double result)
-    {
-        switch (value)
-        {
-            case double d: result = d; return true;
-            case int i: result = i; return true;
-            case long l: result = l; return true;
-            case decimal m: result = (double)m; return true;
-            case string s when double.TryParse(s, System.Globalization.NumberStyles.Any,
-                System.Globalization.CultureInfo.InvariantCulture, out var p): result = p; return true;
-            default: result = 0; return false;
-        }
-    }
+        device.State.TryGetValue(CapabilityIds.Power, out var raw) && CapabilityValue.AsNumber(raw) is { } w
+            ? Math.Max(0, w) : 0;
 
     /// <summary>Coerce a stored role to the allow-list; unknown/blank/<c>consumer</c> ⇒ null (a normal load).</summary>
     public static string? NormalizeRole(string? role) =>
@@ -366,7 +360,7 @@ public static class EnergyEndpoints
     /// Household energy cost over the window (roadmap Epic 3C, Etap 3). Sums the per-hour consumption of the
     /// <b>consumer</b> devices (role null — mains/excluded don't enter the household bill), prices each hour by
     /// the tariff zone active at that hour (in the site's local time), and breaks the money down by zone.
-    /// Reuses the reset-aware hourly <c>delta</c> rollup; pure over the store → integration-testable.
+    /// Reuses the reset-aware hourly growth of the counters; pure over the store → integration-testable.
     /// </summary>
     public static async Task<EnergyCostResult> CostAsync(IMongoDatabase db, ITelemetryStore store, DateTime? from, DateTime? to)
     {
@@ -387,18 +381,14 @@ public static class EnergyEndpoints
 
         if (consumers.Count > 0)
         {
+            // Per-hour consumption of all consumer devices together (summed by the store), then each hour is
+            // priced by its local tariff zone.
             var specs = consumers.Select(d => new SeriesSpec(d.Id, CapabilityIds.Energy)).ToList();
-            var series = await store.AggregateBatchAsync(
-                specs, lo, hi, "hour", "delta", int.MaxValue, default);
+            var hourly = await store.GrowthByBucketAsync(specs, lo, hi, "hour", default);
 
-            // Sum per-hour consumption across all consumer devices, then price each hour by its local tariff zone.
-            var hourly = new Dictionary<DateTime, double>();
-            foreach (var s in series)
-                foreach (var b in s.Buckets)
-                    hourly[b.Timestamp] = (hourly.TryGetValue(b.Timestamp, out var acc) ? acc : 0) + Math.Max(0, b.Value);
-
-            foreach (var (hourUtc, kwh) in hourly)
+            foreach (var (hourUtc, total) in hourly)
             {
+                var kwh = Math.Max(0, total);
                 var local = TimeZoneInfo.ConvertTime(
                     new DateTimeOffset(DateTime.SpecifyKind(hourUtc, DateTimeKind.Utc)), tz);
                 var (zone, price) = TariffCalculator.At(tariff, local);

@@ -246,7 +246,8 @@ generic-губернатор (он уже почти весь написан в 
 > в предиктор; [`MlModelService`](../../../src/Services/Domovoy.AutomationService/Ml/MlModelService.cs) резолвит
 > pinned-версию (lazy-load pending-пина в фоновом refresh; до загрузки — фолбэк на latest scope), снимает
 > блокер 2A/2B без нарушения числового инварианта `Params`. **Слой 4.5 (ML→rule предложитель):**
-> [`RuleSuggester`](../../../src/Services/Domovoy.AutomationService/Services/RuleSuggester.cs) — BackgroundService
+> `RuleSuggester` (удалён 2026-12: его заменила воронка 2F, а `POST /api/proposals/suggest` теперь запускает
+> `DiscoveryEngine.ScanOnceAsync` с той же формой ответа) — BackgroundService
 > + `POST /api/proposals/suggest`; майнит **одну** закономерность из event-log (сенсор→**человеческое**
 > `on_off` в окне; учитель только `triggerSource=user` — без ML-on-ml/self-fulfilling; support/confidence,
 > дедуп против правил+очереди), кладёт `Proposed`-правило + `Proposal` в очередь — **явная заглушка-предтеча 2F**

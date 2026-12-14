@@ -2,6 +2,8 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+using Domovoy.DbGateway.Serializers;
+
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization.Attributes;
 
@@ -33,13 +35,16 @@ public class DeviceEventLog
     /// <summary>Capability whose value changed (on_off, brightness, temperature, …); empty for whole-device commands.</summary>
     public string CapabilityId { get; set; } = string.Empty;
 
-    /// <summary>Previous value (state delta), null if unknown / first observation.</summary>
+    /// <summary>Previous value (state delta), null if unknown / first observation. A map or a list (a colour
+    /// <c>{x, y}</c>) is stored as plain BSON, see <see cref="PlainValueSerializer"/>.</summary>
+    [BsonSerializer(typeof(PlainValueSerializer))]
     public object? OldValue { get; set; }
 
     /// <summary>New value the capability changed to (or the commanded value).</summary>
+    [BsonSerializer(typeof(PlainValueSerializer))]
     public object? NewValue { get; set; }
 
-    /// <summary>What caused the change: <c>user</c> | <c>rule</c> | <c>device</c> | <c>ml</c> | <c>block</c> | <c>presence</c> | <c>scene</c>.</summary>
+    /// <summary>What caused the change: <c>user</c> | <c>rule</c> | <c>device</c> | <c>ml</c> | <c>block</c> | <c>presence</c> | <c>scene</c> | <c>assistant</c>.</summary>
     public string TriggerSource { get; set; } = TriggerSources.Device;
 
     /// <summary>
@@ -65,6 +70,13 @@ public class DeviceEventLog
 
     /// <summary>Correlates a state change back to the command that caused it (CloudEvents correlationid).</summary>
     public string? CorrelationId { get; set; }
+
+    /// <summary>
+    /// Who set <see cref="TriggerSource"/> in motion when that is someone else — the actor-string from
+    /// <c>Envelope.Initiator</c>, e.g. a scene (<c>scene</c>/{id}) pressed by <c>user:{id}</c> or started by
+    /// <c>assistant:{channel}:{actorId}</c>. Null when the trigger is its own initiator.
+    /// </summary>
+    public string? Initiator { get; set; }
 }
 
 /// <summary>Time-series metaField for <see cref="DeviceEventLog"/> — the keys we filter/group by.</summary>
@@ -91,6 +103,9 @@ public static class TriggerSources
     /// carries the scene id. Distinct from a raw <see cref="User"/> per-device change so scene-schedule discovery
     /// (Epic 2F) can key off "which scene was activated when".</summary>
     public const string Scene = "scene";
+    /// <summary>The assistant's house tools (assistant phase 1) acting for a token or session;
+    /// <see cref="DeviceEventLog.TriggerId"/> is <c>{channel}:{actorId}</c>, e.g. <c>mcp:{tokenId}</c>.</summary>
+    public const string Assistant = "assistant";
 }
 
 /// <summary>Well-known event-log kinds.</summary>

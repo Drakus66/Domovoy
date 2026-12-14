@@ -16,17 +16,11 @@ public static class BackupSettingsStore
 {
     public const string Collection = "backup_settings";
 
-    public static async Task<BackupSettings> GetOrDefaultAsync(IMongoDatabase db, CancellationToken ct = default)
-    {
-        var settings = await Settings(db)
-            .Find(x => x.Id == BackupSettings.SingletonId)
-            .FirstOrDefaultAsync(ct);
-        return settings ?? new BackupSettings();
-    }
+    public static Task<BackupSettings> GetOrDefaultAsync(IMongoDatabase db, CancellationToken ct = default) =>
+        SingletonStore.GetOrDefaultAsync<BackupSettings>(db, Collection, BackupSettings.SingletonId, ct);
 
     public static Task SaveAsync(IMongoDatabase db, BackupSettings settings, CancellationToken ct = default) =>
-        Settings(db).ReplaceOneAsync(
-            x => x.Id == BackupSettings.SingletonId, settings, new ReplaceOptions { IsUpsert = true }, ct);
+        SingletonStore.SaveAsync(db, Collection, BackupSettings.SingletonId, settings, ct);
 
     /// <summary>Stamp the outcome of a run (manual or scheduled) without touching the editable fields.</summary>
     public static Task RecordRunAsync(

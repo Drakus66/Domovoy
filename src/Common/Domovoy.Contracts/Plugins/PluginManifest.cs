@@ -38,8 +38,15 @@ public sealed class PluginManifest
     /// <summary>Bus command types the plugin accepts.</summary>
     public List<string> Commands { get; set; } = new();
 
-    /// <summary>Permissions the plugin requests (recorded now; enforced with local auth in Phase 2).</summary>
+    /// <summary>Human-readable description of what the plugin does with the house; <see cref="Access"/> is what is enforced.</summary>
     public List<string> Permissions { get; set; } = new();
+
+    /// <summary>
+    /// What the plugin may touch — the source of its credentials (plan «учётки плагинов», Р2): bus message types,
+    /// MQTT topic filters, gateway scopes, the device sources it speaks for. Null — not declared: the supervisor
+    /// grants <see cref="PluginAccess.DeviceAdapterDefault"/> and marks the plugin (Р3).
+    /// </summary>
+    public PluginAccess? Access { get; set; }
 
     /// <summary>Host resources the plugin needs — the supervisor activates it only when these are satisfiable.</summary>
     public ResourceRequirements Resources { get; set; } = new();

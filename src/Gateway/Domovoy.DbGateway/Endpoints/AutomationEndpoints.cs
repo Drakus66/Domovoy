@@ -5,6 +5,7 @@
 using System.Text.Json;
 
 using Domovoy.Contracts.Automations;
+using Domovoy.Contracts.Capabilities;
 using Domovoy.DbGateway.Models;
 
 using MongoDB.Driver;
@@ -103,17 +104,18 @@ public static class AutomationEndpoints
 
     /// <summary>
     /// HTTP binding leaves the <c>object</c>-typed comparison/command values as <see cref="JsonElement"/>,
-    /// which the Mongo <c>ObjectSerializer</c> (deliberately) refuses to persist. Flatten them to BCL
-    /// primitives at the boundary so rules store as plain BSON regardless of who posted them (WebUI,
-    /// RuleSuggester, DiscoveryEngine, scripts). Public so tests can exercise the exact endpoint logic.
+    /// which the Mongo <c>ObjectSerializer</c> (deliberately) refuses to persist. Flatten them to plain values
+    /// (<see cref="CapabilityValue.Normalize"/>: every number a double) at the boundary so rules store as plain
+    /// BSON regardless of who posted them (WebUI, DiscoveryEngine, scripts). Public so tests can
+    /// exercise the exact endpoint logic.
     /// </summary>
     public static void NormalizeJsonValues(AutomationRule rule)
     {
-        foreach (var t in rule.Triggers) t.Value = ToPlain(t.Value);
-        foreach (var c in rule.Conditions) c.Value = ToPlain(c.Value);
+        foreach (var t in rule.Triggers) t.Value = CapabilityValue.Normalize(t.Value);
+        foreach (var c in rule.Conditions) c.Value = CapabilityValue.Normalize(c.Value);
         // Required-expression gate (Epic 3E) reuses the RuleCondition shape — same JsonElement risk.
         if (rule.RequiredExpression is not null)
-            foreach (var c in rule.RequiredExpression.Conditions) c.Value = ToPlain(c.Value);
+            foreach (var c in rule.RequiredExpression.Conditions) c.Value = CapabilityValue.Normalize(c.Value);
         foreach (var a in rule.Actions) NormalizeAction(a);
     }
 
@@ -123,31 +125,14 @@ public static class AutomationEndpoints
     private static void NormalizeAction(RuleAction a)
     {
         if (a.Set is not null)
-            foreach (var key in a.Set.Keys.ToList()) a.Set[key] = ToPlain(a.Set[key]);
-        a.WaitValue = ToPlain(a.WaitValue);
+            foreach (var key in a.Set.Keys.ToList()) a.Set[key] = CapabilityValue.Normalize(a.Set[key]);
+        a.WaitValue = CapabilityValue.Normalize(a.WaitValue);
 
         if (a.OnTimeout is not null)
             foreach (var branch in a.OnTimeout) NormalizeAction(branch);
         if (a.OnError is not null)
             foreach (var branch in a.OnError) NormalizeAction(branch);
     }
-
-    /// <summary>Public so <see cref="VariableEndpoints"/> reuses the identical JsonElement-flattening logic and
-    /// tests can exercise the exact endpoint normalization (same rationale as <see cref="NormalizeJsonValues"/>).</summary>
-    public static object? ToPlain(object? value) => value switch
-    {
-        JsonElement e => e.ValueKind switch
-        {
-            JsonValueKind.True => true,
-            JsonValueKind.False => false,
-            JsonValueKind.Number => e.TryGetInt64(out var l) ? l : e.GetDouble(),
-            JsonValueKind.String => e.GetString(),
-            JsonValueKind.Array => e.EnumerateArray().Select(x => ToPlain(x)).ToList(),
-            JsonValueKind.Object => e.EnumerateObject().ToDictionary(p => p.Name, p => ToPlain(p.Value)),
-            _ => null,
-        },
-        _ => value,
-    };
 
     private static IMongoCollection<AutomationRule> Rules(IMongoDatabase db) =>
         db.GetCollection<AutomationRule>(Collection);

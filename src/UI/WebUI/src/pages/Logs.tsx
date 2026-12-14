@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import i18n from 'i18next';
 import { fmtDateTime } from '../i18n/format';
 import {
   Container, Box, Typography, Stack, Chip, TextField, MenuItem, InputAdornment,
@@ -16,11 +17,17 @@ import DevicesRoundedIcon from '@mui/icons-material/DevicesRounded';
 import BoltRoundedIcon from '@mui/icons-material/BoltRounded';
 import AccountTreeRoundedIcon from '@mui/icons-material/AccountTreeRounded';
 import TerminalRoundedIcon from '@mui/icons-material/TerminalRounded';
+import ExtensionRoundedIcon from '@mui/icons-material/ExtensionRounded';
 import NotificationsRoundedIcon from '@mui/icons-material/NotificationsRounded';
 import SendRoundedIcon from '@mui/icons-material/SendRounded';
 import { activityApi, ActivityEntry, ActivitySource, ActivitySeverity } from '../api/activity';
-import { capabilityDevicesApi } from '../api/capabilityDevices';
 import { notificationsApi, NotificationChannels } from '../api/notifications';
+import { apiErrorMessage } from '../api/errors';
+import { useLatestRequest } from '../hooks/useLatestRequest';
+import { useDebouncedValue } from '../hooks/useDebouncedValue';
+import { useDeviceNames } from '../components/devices/useDeviceNames';
+import { useCan } from '../store/permissions';
+import { activityKeys } from '../components/logs/activityKeys';
 import DiaryView from '../components/logs/DiaryView';
 import TriggerChip from '../components/common/TriggerChip';
 
@@ -29,6 +36,7 @@ const SOURCE_META: Record<ActivitySource, { icon: JSX.Element; color: 'primary' 
   automation: { icon: <BoltRoundedIcon fontSize="small" />, color: 'secondary' },
   block: { icon: <AccountTreeRoundedIcon fontSize="small" />, color: 'secondary' },
   system: { icon: <TerminalRoundedIcon fontSize="small" />, color: 'default' },
+  plugin: { icon: <ExtensionRoundedIcon fontSize="small" />, color: 'default' },
 };
 
 const SEVERITY_COLOR: Record<ActivitySeverity, 'default' | 'warning' | 'error'> = {
@@ -39,6 +47,9 @@ const SEVERITY_BAR: Record<ActivitySeverity, string> = {
   info: 'var(--mui-palette-divider)', warn: 'var(--mui-palette-warning-main)', error: 'var(--mui-palette-error-main)',
 };
 
+/** Период опроса ленты, пока вкладка видна. */
+const POLL_MS = 10_000;
+
 const WINDOWS = [
   { key: 'lastHour', hours: 1 },
   { key: 'last24h', hours: 24 },
@@ -48,7 +59,9 @@ const WINDOWS = [
 export default function Logs() {
   const { t } = useTranslation('logs');
   const [entries, setEntries] = useState<ActivityEntry[]>([]);
-  const [deviceNames, setDeviceNames] = useState<Record<string, string>>({});
+  const { nameOf } = useDeviceNames();
+  // Тестовое уведомление шлюз разрешает только администратору.
+  const canTestNotifications = useCan('system.admin');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [source, setSource] = useState<ActivitySource | 'all'>('all');
@@ -59,37 +72,52 @@ export default function Logs() {
   const [testMsg, setTestMsg] = useState<string | null>(null);
   const [view, setView] = useState<'activity' | 'diary'>('activity');
 
-  const since = useMemo(() => new Date(Date.now() - hours * 3600 * 1000).toISOString(), [hours]);
+  // Поиск уходит на сервер не на каждую букву, а после паузы ввода; ответ на устаревший запрос
+  // (медленный «ла» после быстрого «лампа») отбрасывается.
+  const query = useDebouncedValue(search.trim(), 300);
+  const nextRequest = useLatestRequest();
 
   const load = useCallback(async () => {
+    const ticket = nextRequest();
     setError(null);
     try {
       const rows = await activityApi.get({
-        from: since, limit: 500,
+        // Окно считается на каждый запрос: «за последний час» должен сдвигаться вместе с опросом,
+        // а не застыть на моменте, когда окно выбрали.
+        from: new Date(Date.now() - hours * 3600 * 1000).toISOString(), limit: 500,
         source: source === 'all' ? undefined : source,
         severity: severity === 'all' ? undefined : severity,
-        q: search.trim() || undefined,
-      });
+        q: query || undefined,
+      }, ticket.signal);
+      if (!ticket.isCurrent()) return;
       setEntries(rows);
-    } catch {
-      setError(t('errors.load'));
+    } catch (err) {
+      if (!ticket.isCurrent()) return;
+      setError(apiErrorMessage(err, i18n.t('logs:errors.load')));
     } finally {
-      setLoading(false);
+      if (ticket.isCurrent()) setLoading(false);
     }
-  }, [since, source, severity, search]);
+  }, [hours, source, severity, query, nextRequest]);
 
-  useEffect(() => { load(); }, [load]);
-  useEffect(() => {
-    const t = setInterval(load, 10000);
-    return () => clearInterval(t);
-  }, [load]);
+  useEffect(() => { if (view === 'activity') load(); }, [load, view]);
 
-  // Resolve device ids → names for readable device rows (best-effort).
+  // Опрос — только на вкладке «Активность» и пока страница видна: свёрнутое окно и выключенный экран
+  // планшета не должны тянуть 500 записей каждые 10 секунд. Вернулись — сразу свежая лента.
   useEffect(() => {
-    capabilityDevicesApi.getDevices()
-      .then((ds) => setDeviceNames(Object.fromEntries(ds.map((d) => [d.id, d.name]))))
-      .catch(() => undefined);
-  }, []);
+    if (view !== 'activity') return;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const start = () => { if (timer === null) timer = setInterval(load, POLL_MS); };
+    const stop = () => { if (timer !== null) { clearInterval(timer); timer = null; } };
+    const onVisibility = () => {
+      if (document.hidden) stop();
+      else { load(); start(); }
+    };
+    if (!document.hidden) start();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => { stop(); document.removeEventListener('visibilitychange', onVisibility); };
+  }, [load, view]);
+
+  const keys = useMemo(() => activityKeys(entries), [entries]);
 
   // Notification delivery channels (Epic 2G) — status + a test button.
   useEffect(() => {
@@ -101,8 +129,8 @@ export default function Logs() {
     try {
       const r = await notificationsApi.sendTest();
       setTestMsg(r.delivered > 0 ? t('channels.testOk', { count: r.delivered }) : t('channels.testNone'));
-    } catch {
-      setTestMsg(t('channels.testError'));
+    } catch (err) {
+      setTestMsg(apiErrorMessage(err, t('channels.testError')));
     }
   }, [t]);
 
@@ -142,10 +170,12 @@ export default function Logs() {
             )}
             <Box flex={1} />
             {testMsg && <Typography variant="caption" color="text.secondary">{testMsg}</Typography>}
-            <Button size="small" variant="outlined" startIcon={<SendRoundedIcon />}
-              disabled={!channels || channels.enabled.length === 0} onClick={sendTest}>
-              {t('channels.test')}
-            </Button>
+            {canTestNotifications && (
+              <Button size="small" variant="outlined" startIcon={<SendRoundedIcon />}
+                disabled={!channels || channels.enabled.length === 0} onClick={sendTest}>
+                {t('channels.test')}
+              </Button>
+            )}
           </Stack>
         </Card>
 
@@ -192,7 +222,7 @@ export default function Logs() {
                 // details that carry more than attribution (trigger summaries, errors) stay visible.
                 const detail = e.triggerKind && e.detail?.startsWith('by ') ? null : e.detail;
                 return (
-                <Stack key={`${e.timestamp}-${i}`} direction="row" spacing={1.5} alignItems="flex-start"
+                <Stack key={keys[i]} direction="row" spacing={1.5} alignItems="flex-start"
                   sx={{ px: 2, py: 1.25, borderLeft: '3px solid', borderLeftColor: SEVERITY_BAR[e.severity] }}>
                   <Box flex={1} minWidth={0}>
                     <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap mb={0.25}>
@@ -203,12 +233,15 @@ export default function Logs() {
                       )}
                       <Typography variant="body2" fontWeight={600} sx={{ wordBreak: 'break-word' }}>{e.title}</Typography>
                       {e.triggerKind && (
-                        <TriggerChip kind={e.triggerKind} id={e.triggerId} name={e.triggerName} />
+                        <TriggerChip
+                          kind={e.triggerKind} id={e.triggerId} name={e.triggerName}
+                          initiator={e.initiatorKind ? { kind: e.initiatorKind, id: e.initiatorId, name: e.initiatorName } : null}
+                        />
                       )}
                     </Stack>
                     {(detail || e.deviceId || e.service) && (
                       <Typography variant="caption" color="text.secondary">
-                        {e.deviceId ? `${deviceNames[e.deviceId] ?? e.deviceId} · ` : ''}
+                        {e.deviceId ? `${nameOf(e.deviceId)} · ` : ''}
                         {e.service ? `${e.service} · ` : ''}
                         {detail ?? ''}
                       </Typography>

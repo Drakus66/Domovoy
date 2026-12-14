@@ -41,6 +41,16 @@ public abstract class Envelope
     /// <summary>Correlates a command with the event(s) it produced.</summary>
     [JsonPropertyName("correlationid")]
     public string? CorrelationId { get; init; }
+
+    /// <summary>
+    /// Who set the thing named in <see cref="Source"/> in motion, when that is not the source itself — the
+    /// same actor-string convention (<c>user:{id}</c>, <c>assistant:{channel}:{actorId}</c>). A scene
+    /// activation keeps <c>source = scene:{id}</c> so the journal still reads "scene", and names here the
+    /// person or assistant that pressed it. Optional and additive: absent on every message that has no
+    /// separate initiator, and ignored by components that predate the field.
+    /// </summary>
+    [JsonPropertyName("initiator")]
+    public string? Initiator { get; init; }
 }
 
 /// <summary>Strongly-typed envelope carrying a contract payload of type <typeparamref name="T"/>.</summary>
@@ -50,6 +60,19 @@ public sealed class Envelope<T> : Envelope
     public required T Data { get; init; }
 
     /// <summary>Convenience factory that stamps the matching message <paramref name="type"/>.</summary>
-    public static Envelope<T> Create(string type, string source, T data, string? subject = null, string? correlationId = null) =>
+    public static Envelope<T> Create(
+        string type, string source, T data, string? subject = null, string? correlationId = null) =>
         new() { Type = type, Source = source, Data = data, Subject = subject, CorrelationId = correlationId };
+
+    /// <summary>
+    /// The same, with who stands behind the actor (<see cref="Envelope.Initiator"/>). A separate overload rather
+    /// than an extra optional parameter: a plugin built against the five-argument factory keeps binding to it.
+    /// </summary>
+    public static Envelope<T> Create(
+        string type, string source, T data, string? subject, string? correlationId, string? initiator) =>
+        new()
+        {
+            Type = type, Source = source, Data = data, Subject = subject, CorrelationId = correlationId,
+            Initiator = initiator,
+        };
 }

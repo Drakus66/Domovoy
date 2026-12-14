@@ -28,4 +28,10 @@ public sealed class DeviceBrokerOptions
     public string UserName { get; set; } = "user";
 
     public string Password { get; set; } = "user";
+
+    /// <summary>
+    /// MQTT client id (<c>MQTT__CLIENTID</c>). The broker drops an older connection when a new one comes with the same
+    /// id, so a second connectivity instance against the same broker (a test stand next to the house) needs its own.
+    /// </summary>
+    public string ClientId { get; set; } = "Domovoy.Connectivity";
 }

@@ -25,8 +25,20 @@ namespace Domovoy.Updater.Services;
 /// <c>"3.0"</c> against <c>"3.0.57-dev"</c> in the channel and offers the very same topology forever.
 /// Null on state written before this field existed.
 /// </para>
+/// <para>
+/// <paramref name="Directory"/> is the release directory the bundle was laid out in. Bundles are staged per
+/// full release (<c>topology-11.0.57</c>), so the compatibility version alone no longer names a directory.
+/// Null on state written before this field existed.
+/// </para>
 /// </summary>
-public sealed record TopologyState(int Version, string Digest, DateTimeOffset AppliedAt, string? Release = null);
+public sealed record TopologyState(
+    int Version, string Digest, DateTimeOffset AppliedAt, string? Release = null, string? Directory = null);
+
+/// <summary>
+/// Where <c>current</c> pointed and which topology was recorded as applied, taken before a run touches either —
+/// what that run's rollback (or its automatic restore after a failure) returns to.
+/// </summary>
+public sealed record TopologySnapshot(string? Directory, TopologyState? State);
 
 /// <summary>
 /// Owns the deployment topology on the host (roadmap Epic 3K).
@@ -46,17 +58,26 @@ public sealed class TopologyManager
 {
     private readonly UpdaterOptions _options;
     private readonly RegistryClient _registry;
-    private readonly DockerClient _docker;
+    private readonly IDockerClient _docker;
     private readonly ILogger<TopologyManager> _logger;
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
+    /// <summary>Prefix of every release directory under <c>releases/</c>.</summary>
+    private const string ReleasePrefix = "topology-";
+
+    /// <summary>Prefix of a bundle being downloaded — never pointed at, removed by the next prune.</summary>
+    private const string StagingPrefix = ".staging-";
+
+    /// <summary>Longest a declared migration step may run inside a service before the topology step fails.</summary>
+    private static readonly TimeSpan HookTimeout = TimeSpan.FromMinutes(15);
+
     public TopologyManager(
-        UpdaterOptions options, RegistryClient registry, ILogger<TopologyManager> logger)
+        UpdaterOptions options, RegistryClient registry, IDockerClient docker, ILogger<TopologyManager> logger)
     {
         _options = options;
         _registry = registry;
-        _docker = new DockerClientConfiguration(new Uri(options.DockerSocket)).CreateClient();
+        _docker = docker;
         _logger = logger;
     }
 
@@ -106,27 +127,59 @@ public sealed class TopologyManager
     }
 
     /// <summary>
-    /// Downloads a bundle by digest and lays it out under <c>releases/topology-N/</c>.
-    /// Nothing outside that directory is touched — applying is a separate, reversible step.
+    /// Release directory for a bundle: one per full release (<c>topology-11.0.57</c>), never per compatibility
+    /// version. Per-major directories meant a patch release re-staged into the very directory <c>current</c>
+    /// pointed at — deleted first, so an interrupted download left compose pointing into nothing.
     /// </summary>
-    public async Task<string> StageAsync(string digest, int version, CancellationToken ct)
+    public string ReleaseDirectoryFor(string release)
     {
-        var target = Path.Combine(_options.ReleasesDirectory, $"topology-{version}");
+        var safe = new string(release.Select(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' ? c : '_').ToArray());
+        if (safe.Length == 0 || safe.Trim('.').Length == 0) safe = "unknown";
+        return Path.Combine(_options.ReleasesDirectory, ReleasePrefix + safe);
+    }
 
-        if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
-        Directory.CreateDirectory(target);
+    /// <summary>
+    /// Downloads a bundle by digest and lays it out under <c>releases/topology-&lt;release&gt;/</c>.
+    /// Nothing outside <c>releases/</c> is touched — applying is a separate, reversible step. The bundle is
+    /// unpacked into a scratch directory first and moved into place only once complete, and the directory
+    /// <c>current</c> points at is never deleted.
+    /// </summary>
+    public async Task<string> StageAsync(string digest, string release, CancellationToken ct)
+    {
+        var target = ReleaseDirectoryFor(release);
+        var staging = Path.Combine(_options.ReleasesDirectory, StagingPrefix + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(staging);
 
-        _logger.LogInformation("Скачивание бандла топологии v{Version} ({Digest})", version, digest);
+        try
+        {
+            _logger.LogInformation("Скачивание бандла топологии {Release} ({Digest})", release, digest);
 
-        await using var layer = await _registry.DownloadSingleLayerAsync(
-            ReleaseSource.RepositoryOf(ReleaseSource.TopologyComponent), digest, ct);
-        await using var gzip = new GZipStream(layer, CompressionMode.Decompress);
-        await TarFile.ExtractToDirectoryAsync(gzip, target, overwriteFiles: true, ct);
+            await using (var layer = await _registry.DownloadSingleLayerAsync(
+                             ReleaseSource.RepositoryOf(ReleaseSource.TopologyComponent), digest, ct))
+            await using (var gzip = new GZipStream(layer, CompressionMode.Decompress))
+            {
+                await TarFile.ExtractToDirectoryAsync(gzip, staging, overwriteFiles: true, ct);
+            }
 
-        if (!File.Exists(Path.Combine(target, "docker-compose.yml")))
-            throw new InvalidOperationException("В бандле топологии нет docker-compose.yml.");
+            if (!File.Exists(Path.Combine(staging, "docker-compose.yml")))
+                throw new InvalidOperationException("В бандле топологии нет docker-compose.yml.");
 
-        return target;
+            if (SamePath(target, CurrentTarget()))
+            {
+                // Тот же релиз уже живой — его каталог не трогаем: на него смотрит compose.
+                Directory.Delete(staging, recursive: true);
+                return target;
+            }
+
+            if (Directory.Exists(target)) Directory.Delete(target, recursive: true);
+            Directory.Move(staging, target);
+            return target;
+        }
+        catch
+        {
+            TryDelete(staging);
+            throw;
+        }
     }
 
     /// <summary>
@@ -148,35 +201,158 @@ public sealed class TopologyManager
         }
 
         SwitchCurrent(stagedDirectory);
-
-        Directory.CreateDirectory(_options.StateDirectory);
-        await File.WriteAllTextAsync(
-            _options.TopologyStateFile,
-            JsonSerializer.Serialize(new TopologyState(version, digest, DateTimeOffset.UtcNow, release), Json),
-            ct);
+        WriteState(new TopologyState(version, digest, DateTimeOffset.UtcNow, release, Path.GetFullPath(stagedDirectory)));
 
         _logger.LogInformation("Топология переключена на v{Version} ({Release})", version, release);
         return addedKeys;
     }
 
-    /// <summary>Points <c>current</c> back at a previous release directory (rollback).</summary>
+    /// <summary>What a run returns to: the live release directory and the recorded state, as they are now.</summary>
+    public TopologySnapshot Snapshot() => new(CurrentTarget(), GetApplied());
+
+    /// <summary>
+    /// Returns <c>current</c>, the shipped configs and the recorded state to a snapshot. False when the
+    /// snapshot's directory is gone (pruned, or the snapshot predates any topology) — nothing is changed then.
+    /// Migration hooks are not undone: every one of them is additive or idempotent by design.
+    /// </summary>
+    public bool Restore(TopologySnapshot snapshot)
+    {
+        if (snapshot.Directory is not { } directory || !Directory.Exists(directory)) return false;
+
+        if (!SamePath(directory, CurrentTarget()))
+        {
+            CopyAssets(directory);
+            SwitchCurrent(directory);
+        }
+
+        if (snapshot.State is { } state) WriteState(state);
+        else TryDeleteFile(_options.TopologyStateFile);
+
+        _logger.LogInformation("Топология возвращена к {Directory}", directory);
+        return true;
+    }
+
+    /// <summary>
+    /// Removes release directories nobody can return to any more — everything except <paramref name="keep"/>
+    /// (the live release and the one its run would roll back to) — plus leftovers of interrupted downloads.
+    /// Called once a run has succeeded: until then the previous release is the way back.
+    /// </summary>
+    public void PruneReleases(params string?[] keep)
+    {
+        if (!Directory.Exists(_options.ReleasesDirectory)) return;
+
+        var live = CurrentTarget();
+        foreach (var directory in Directory.EnumerateDirectories(_options.ReleasesDirectory))
+        {
+            var name = Path.GetFileName(directory);
+            if (!name.StartsWith(ReleasePrefix, StringComparison.Ordinal)
+                && !name.StartsWith(StagingPrefix, StringComparison.Ordinal)) continue;
+
+            if (SamePath(directory, live) || keep.Any(k => SamePath(directory, k))) continue;
+
+            _logger.LogInformation("Удаление старого релиза топологии {Directory}", name);
+            TryDelete(directory);
+        }
+    }
+
+    /// <summary>Full path the <c>current</c> link points at, or null when there is no link.</summary>
+    public string? CurrentTarget()
+    {
+        var link = _options.CurrentReleaseLink;
+        var target = new FileInfo(link).LinkTarget;
+        return target is null ? null : Path.GetFullPath(target, Path.GetDirectoryName(link)!);
+    }
+
+    /// <summary>
+    /// Points <c>current</c> at a release directory. Atomic on Linux: a new link is created next to the old
+    /// one and renamed over it, so there is no instant at which <c>current</c> is missing — deleting the old
+    /// link first left a window in which a crash meant a house with no compose file at all.
+    /// </summary>
     public void SwitchCurrent(string releaseDirectory)
     {
         var link = _options.CurrentReleaseLink;
+        Directory.CreateDirectory(Path.GetDirectoryName(link)!);
 
-        // Симлинк — не украшение: переключение атомарно и мгновенно обратимо, а прежние релизы
-        // остаются на диске, так что откат не требует ничего скачивать.
-        if (File.Exists(link) || Directory.Exists(link))
+        // Каталог вместо ссылки — так раскладывали вручную до службы обновлений; rename поверх каталога невозможен.
+        if (Directory.Exists(link) && new FileInfo(link).LinkTarget is null)
+            Directory.Delete(link, recursive: true);
+
+        var temp = $"{link}.next-{Guid.NewGuid():N}";
+        Directory.CreateSymbolicLink(temp, Path.GetFullPath(releaseDirectory));
+
+        try
         {
-            var info = new FileInfo(link);
-            if (info.LinkTarget is not null) File.Delete(link);
-            else if (Directory.Exists(link)) Directory.Delete(link, recursive: true);
-            else File.Delete(link);
+            ReplaceLink(temp, link);
+        }
+        catch
+        {
+            TryDeleteLink(temp);
+            throw;
+        }
+    }
+
+    private static void ReplaceLink(string temp, string link)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            // rename(2) заменяет существующую ссылку атомарно; File.Move сюда не годится — ссылку на каталог
+            // он считает каталогом и отказывается её переносить.
+            if (Rename(temp, link) != 0)
+                throw new IOException(
+                    $"Не удалось переключить '{link}': errno {System.Runtime.InteropServices.Marshal.GetLastPInvokeError()}");
+            return;
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(link)!);
-        File.CreateSymbolicLink(link, releaseDirectory);
+        // Windows — только машина разработчика: атомарности там не обещаем.
+        if (new FileInfo(link).LinkTarget is not null) TryDeleteLink(link);
+        Directory.Move(temp, link);
     }
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "rename", SetLastError = true)]
+    private static extern int Rename(string oldPath, string newPath);
+
+    private static void TryDeleteLink(string link)
+    {
+        try
+        {
+            if (OperatingSystem.IsWindows()) Directory.Delete(link);
+            else File.Delete(link);
+        }
+        catch (IOException)
+        {
+            // Висящая временная ссылка безвредна: её имя уникально, current на неё не смотрит.
+        }
+    }
+
+    private void WriteState(TopologyState state)
+    {
+        Directory.CreateDirectory(_options.StateDirectory);
+        File.WriteAllText(_options.TopologyStateFile, JsonSerializer.Serialize(state, Json));
+    }
+
+    private void TryDelete(string directory)
+    {
+        try
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Не удалось удалить {Directory}", directory);
+        }
+    }
+
+    private static void TryDeleteFile(string file)
+    {
+        if (File.Exists(file)) File.Delete(file);
+    }
+
+    private static bool SamePath(string? a, string? b) =>
+        a is not null && b is not null
+        && string.Equals(
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)),
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     private async Task<IReadOnlyList<string>> MergeEnvAsync(string stagedDirectory, CancellationToken ct)
     {
@@ -276,8 +452,11 @@ public sealed class TopologyManager
 
         // Копируем через одноразовый контейнер из НАШЕГО же образа: он гарантированно есть локально
         // (мы в нём и работаем) и это Debian с coreutils — тянуть отдельный busybox незачем.
-        var self = await _docker.Containers.InspectContainerAsync("domovoy-updater", ct);
+        var self = await _docker.Containers.InspectContainerAsync(
+            ReleaseSource.ContainerOf(ReleaseSource.SelfComponent), ct);
 
+        // Без AutoRemove: код выхода читаем сами, а самоудаление гонялось с Wait — контейнер мог исчезнуть
+        // раньше, чем его код выхода дошёл до нас.
         var helper = await _docker.Containers.CreateContainerAsync(new CreateContainerParameters
         {
             Image = self.Image,
@@ -286,13 +465,43 @@ public sealed class TopologyManager
             HostConfig = new HostConfig
             {
                 Binds = new List<string> { $"{from}:/from", $"{to}:/to" },
-                AutoRemove = true,
             },
         }, ct);
 
-        await _docker.Containers.StartContainerAsync(helper.ID, new ContainerStartParameters(), ct);
-        await _docker.Containers.WaitContainerAsync(helper.ID, ct);
+        long exitCode;
+        try
+        {
+            await _docker.Containers.StartContainerAsync(helper.ID, new ContainerStartParameters(), ct);
+            exitCode = (await _docker.Containers.WaitContainerAsync(helper.ID, ct)).StatusCode;
+        }
+        finally
+        {
+            await RemoveHelperAsync(helper.ID);
+        }
+
+        if (exitCode != 0)
+        {
+            // Недокопированный том хуже отсутствующего: повторный запуск шага увидел бы 'to' и счёл перенос
+            // сделанным, а данные остались бы только в 'from'. Убираем — следующий прогон начнёт заново.
+            await _docker.Volumes.RemoveAsync(to, true, CancellationToken.None);
+            throw new InvalidOperationException(
+                $"Перенос тома '{from}' в '{to}' не удался: копирование завершилось с кодом {exitCode}.");
+        }
+
         _logger.LogInformation("Том '{From}' перенесён в '{To}'", from, to);
+    }
+
+    private async Task RemoveHelperAsync(string id)
+    {
+        try
+        {
+            await _docker.Containers.RemoveContainerAsync(
+                id, new ContainerRemoveParameters { Force = true }, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Не удалось удалить вспомогательный контейнер {Id}", id);
+        }
     }
 
     private async Task ExecInServiceAsync(string container, IList<string> command, CancellationToken ct)
@@ -302,7 +511,20 @@ public sealed class TopologyManager
 
         await _docker.Exec.StartContainerExecAsync(exec.ID, ct);
 
+        // Запуск exec отсоединённый: сразу после него команда ещё идёт, и ExitCode — ноль по умолчанию,
+        // а не результат. Ждём завершения.
+        var deadline = DateTimeOffset.UtcNow + HookTimeout;
         var inspect = await _docker.Exec.InspectContainerExecAsync(exec.ID, ct);
+        while (inspect.Running)
+        {
+            if (DateTimeOffset.UtcNow >= deadline)
+                throw new InvalidOperationException(
+                    $"Шаг миграции в '{container}' не завершился за {HookTimeout.TotalMinutes:0} мин: {string.Join(' ', command)}");
+
+            await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
+            inspect = await _docker.Exec.InspectContainerExecAsync(exec.ID, ct);
+        }
+
         if (inspect.ExitCode != 0)
             throw new InvalidOperationException(
                 $"Шаг миграции в '{container}' завершился с кодом {inspect.ExitCode}: {string.Join(' ', command)}");

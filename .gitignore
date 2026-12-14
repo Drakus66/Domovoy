@@ -2,6 +2,13 @@
 /.idea/
 /.vs/
 .claude/settings.local.json
+
+# Служебные папки сторонних IDE и AI-инструментов — локальное состояние, не исходники.
+# (.github и .claude/agents остаются в репозитории намеренно.)
+/.agent/
+/.vscode/
+/.kiro/
+/.qoder/
 **/bin/
 **/obj/
 *.log
@@ -23,6 +30,12 @@
 # and at which version. Host state, not source — and committing it would resurrect plugins the owner
 # deleted, which the seeder deliberately avoids.
 /plugins/.builtin-state.json
+# Учётки плагинов (Ф3/Ф5): uid каждого плагина и какой плагин какие устройства анонсировал — состояние хоста.
+/plugins/.plugin-uids.json
+/plugins/.device-owners.json
+# Плагины, которые раскладывает сам супервизор из своего образа (Ш4): манифест живёт в
+# src/Plugins/<проект>/plugin.json, копия в ./plugins — состояние хоста.
+/plugins/shelly/
 
 data/zigbee2mqtt/state.json
 data/zigbee2mqtt/coordinator_backup.json
@@ -32,6 +45,8 @@ data/zigbee2mqtt/database.db
 /data/backups/
 # SSH reverse-tunnel key material (Этап 3c autossh) — private keys, never commit.
 /data/autossh/
+# ESPHome builder (profile `esphome`) — board configs with their secrets and the builder's keys, never commit.
+/data/esphome/
 CLAUDE.md
 
 # Generated release-topology bundle (Epic 3K) — built by build/tools/gen-topology.mjs in CI.

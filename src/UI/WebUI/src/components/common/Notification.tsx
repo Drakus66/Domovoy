@@ -16,8 +16,10 @@ import {
 } from '@mui/material';
 import { Close as CloseIcon } from '@mui/icons-material';
 import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router-dom';
 import { useUIStore, Notification as NotificationData, NotificationActionData } from '../../store/uiStore';
 import { notificationsApi } from '../../api/notifications';
+import { safeInternalRoute } from '../../utils/safeRoute';
 
 /**
  * Single notification item component. Rendered directly inside the fixed column container below (no MUI
@@ -32,6 +34,7 @@ interface NotificationItemProps {
 
 const NotificationItem: React.FC<NotificationItemProps> = ({ notification, onClose }) => {
   const { t } = useTranslation('common');
+  const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const handleClose = () => onClose(notification.id);
 
@@ -40,8 +43,15 @@ const NotificationItem: React.FC<NotificationItemProps> = ({ notification, onClo
   const runAction = async (action: NotificationActionData) => {
     if (action.kind === 'dismiss') { handleClose(); return; }
     if (action.kind === 'open') {
-      // The banner renders outside the router, so navigate the hard way.
-      window.location.assign(action.params?.route || '/');
+      // Контейнер баннеров живёт внутри роутера: переход без перезагрузки страницы и только по своим путям.
+      const route = safeInternalRoute(action.params?.route ?? '/');
+      if (route === null) {
+        console.warn('[notification] ignored an unsafe route', action.params?.route);
+        handleClose();
+        return;
+      }
+      navigate(route);
+      handleClose();
       return;
     }
     setBusy(true);

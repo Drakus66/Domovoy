@@ -10,6 +10,8 @@ import {
 import SaveRoundedIcon from '@mui/icons-material/SaveRounded';
 import type { CapabilityDevice } from '../../api/capabilityDevices';
 import { loadManagementApi, type LoadSheddingProfile } from '../../api/loadManagement';
+import { useCan } from '../../store/permissions';
+import { apiErrorMessage } from '../../api/errors';
 
 const MODES = ['Home', 'Away', 'Night', 'Vacation'];
 const TIERS = ['unmanaged', 'sheddable', 'critical'] as const;
@@ -36,6 +38,8 @@ export default function LoadSheddingProfileEditor({ device }: { device: Capabili
   const [profile, setProfile] = useState<LoadSheddingProfile>(device.loadShedding ?? DEFAULT_PROFILE);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  // Профиль отключения нагрузки меняет администратор (шлюз отвечает 403 остальным).
+  const canEdit = useCan('system.admin');
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -62,8 +66,8 @@ export default function LoadSheddingProfileEditor({ device }: { device: Capabili
     try {
       await loadManagementApi.setDeviceProfile(device.id, profile);
       setSaved(true);
-    } catch {
-      setError(t('loadShedding.saveError'));
+    } catch (err) {
+      setError(apiErrorMessage(err, t('loadShedding.saveError')));
     } finally {
       setSaving(false);
     }
@@ -156,7 +160,7 @@ export default function LoadSheddingProfileEditor({ device }: { device: Capabili
         )}
 
         <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <Button size="small" variant="contained" startIcon={<SaveRoundedIcon />} onClick={save} disabled={saving}>
+          <Button size="small" variant="contained" startIcon={<SaveRoundedIcon />} onClick={save} disabled={saving || !canEdit}>
             {t('loadShedding.save')}
           </Button>
         </Box>

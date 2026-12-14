@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from 'i18next';
-import { fmtDateTime } from '../i18n/format';
+import { fmtDateTime, formatValue } from '../i18n/format';
 import {
   Container, Box, Typography, Stack, Button, IconButton, LinearProgress, Alert,
   Card, CardContent, Tooltip, Chip, Dialog, DialogTitle, DialogContent,
@@ -25,16 +25,20 @@ import {
 } from '../api/automations';
 import { replayApi, ReplayResult } from '../api/replay';
 import { operatorSummary } from '../i18n/optionLabels';
-import { capabilityDevicesApi, CapabilityDevice } from '../api/capabilityDevices';
-import { zonesApi, Zone } from '../api/zones';
+import { CapabilityDevice } from '../api/capabilityDevices';
+import { Zone } from '../api/zones';
 import { scenesApi, Scene } from '../api/scenes';
+import { apiErrorMessage } from '../api/errors';
+import { useDeviceNames } from '../components/devices/useDeviceNames';
+import { zones as zonesResource } from '../store/liveData';
+import { useSubmit } from '../hooks/useSubmit';
+import { useLatestRequest } from '../hooks/useLatestRequest';
 import {
   RuleDraft, emptyDraft, draftFromRule, isDraftValid, newTrigger, newCondition, newAction,
   SafetyTemplate, SAFETY_TEMPLATES, recommendedTemplateIds, buildDraftFromTemplate,
 } from '../data/safetyTemplates';
 import { TriggerEditor, ConditionEditor, ActionEditor } from '../components/automations/RuleEditors';
 import RequiredExpressionEditor from '../components/automations/RequiredExpressionEditor';
-import { fmt } from '../components/automations/ruleValues';
 import { readableMatch } from '../components/automations/ruleReadable';
 import { capabilityLabel } from '../components/devices/deviceVisuals';
 import { useFocusParam, scrollIntoViewRef } from '../hooks/useFocusParam';
@@ -56,8 +60,10 @@ export default function Automations() {
   const { t } = useTranslation(['automations', 'devices']);
   const focusId = useFocusParam();
   const [rules, setRules] = useState<AutomationRule[]>([]);
-  const [devices, setDevices] = useState<CapabilityDevice[]>([]);
-  const [zones, setZones] = useState<Zone[]>([]);
+  // Устройства и зоны — общие ресурсы приложения (живые по SignalR), а не своя загрузка страницы.
+  const { devices, nameOf } = useDeviceNames();
+  const zonesData = zonesResource.use().data;
+  const zones = useMemo(() => zonesData ?? [], [zonesData]);
   const [scenes, setScenes] = useState<Scene[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -65,31 +71,25 @@ export default function Automations() {
   const [historyFor, setHistoryFor] = useState<AutomationRule | 'all' | null>(null);
   const [simulateFor, setSimulateFor] = useState<AutomationRule | null>(null);
   const [templatePicker, setTemplatePicker] = useState(false);
+  const submit = useSubmit();
 
-  const deviceName = useCallback(
-    (id?: string | null) => devices.find((d) => d.id === id)?.name ?? id ?? '—',
-    [devices],
-  );
+  const deviceName = useCallback((id?: string | null) => nameOf(id, '—'), [nameOf]);
 
   const load = useCallback(async () => {
     setError(null);
     try {
-      const [r, d, z, s] = await Promise.all([
+      const [r, s] = await Promise.all([
         automationsApi.getRules(),
-        capabilityDevicesApi.getDevices(),
-        zonesApi.getZones().catch(() => [] as Zone[]),
         scenesApi.getScenes().catch(() => [] as Scene[]),
       ]);
       setRules(r);
-      setDevices(d);
-      setZones(z);
       setScenes(s);
-    } catch {
-      setError(t('errors.load'));
+    } catch (err) {
+      setError(apiErrorMessage(err, i18n.t('automations:errors.load')));
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => { load(); }, [load]);
 
@@ -97,13 +97,13 @@ export default function Automations() {
     if (next === rule.status) return;
     setRules((prev) => prev.map((x) => (x.id === rule.id ? { ...x, status: next } : x)));
     try { await automationsApi.setStatus(rule.id, next); }
-    catch { setError(t('errors.changeStatus')); load(); }
+    catch (err) { setError(apiErrorMessage(err, t('errors.changeStatus'))); load(); }
   };
 
   const remove = async (rule: AutomationRule) => {
     if (!await confirmAction({ message: t('confirm.delete', { name: rule.name }) })) return;
     try { await automationsApi.deleteRule(rule.id); await load(); }
-    catch { setError(t('errors.delete')); }
+    catch (err) { setError(apiErrorMessage(err, t('errors.delete'))); }
   };
 
   // Epic 3G: device-state rows render as a plain-language sentence, zone-aware and by capability label
@@ -122,14 +122,14 @@ export default function Automations() {
   };
 
   const actionText = useCallback((a: RuleAction): string => {
-    if (a.type === 'Command') return `${i18n.t('automations:action.set', { assignments: Object.entries(a.set ?? {}).map(([k, v]) => `${capabilityLabel(k)}=${fmt(v)}`).join(', ') })} · ${deviceName(a.deviceId)}`;
+    if (a.type === 'Command') return `${i18n.t('automations:action.set', { assignments: Object.entries(a.set ?? {}).map(([k, v]) => `${capabilityLabel(k)}=${formatValue(v)}`).join(', ') })} · ${deviceName(a.deviceId)}`;
     if (a.type === 'Delay') return i18n.t('automations:action.wait', { seconds: a.delaySeconds });
     if (a.type === 'Scene') return i18n.t('automations:action.scene', { name: scenes.find((s) => s.id === a.sceneId)?.name ?? a.sceneId ?? '—' });
     if (a.type === 'WaitForEvent') {
       return i18n.t('automations:action.waitForEvent', {
         capability: a.waitCapabilityId ? capabilityLabel(a.waitCapabilityId) : i18n.t('automations:trigger.any'),
         op: operatorSummary(i18n.t, a.waitOperator),
-        value: fmt(a.waitValue),
+        value: formatValue(a.waitValue, { empty: '' }),
         seconds: a.timeoutSeconds && a.timeoutSeconds > 0 ? a.timeoutSeconds : 300,
       });
     }
@@ -146,8 +146,10 @@ export default function Automations() {
       d.actions[0] = { ...d.actions[0], message: t(`templates.items.${tpl.id}.message`) };
     }
     setTemplatePicker(false);
-    setDraft(d);
+    openDraft(d);
   };
+
+  const openDraft = (d: RuleDraft | null) => { submit.reset(); setDraft(d); };
 
   const save = async () => {
     if (!draft || !isDraftValid(draft)) return;
@@ -159,18 +161,17 @@ export default function Automations() {
       requiredExpression: draft.requiredExpression ?? null,
       actions: draft.actions,
     };
-    try {
+    const ok = await submit.run(async () => {
       if (draft.id) {
         const existing = rules.find((r) => r.id === draft.id);
         if (existing) await automationsApi.updateRule(draft.id, { ...existing, ...payload });
       } else {
         await automationsApi.createRule(payload);
       }
-      setDraft(null);
-      await load();
-    } catch {
-      setError(draft.id ? t('errors.update') : t('errors.create'));
-    }
+    }, draft.id ? t('errors.update') : t('errors.create'));
+    if (!ok) return;
+    setDraft(null);
+    await load();
   };
 
   const sorted = useMemo(
@@ -191,7 +192,7 @@ export default function Automations() {
           <Stack direction="row" spacing={1}>
             <Button startIcon={<HistoryRoundedIcon />} onClick={() => setHistoryFor('all')}>{t('actions.history')}</Button>
             <Button startIcon={<AutoAwesomeRoundedIcon />} onClick={() => setTemplatePicker(true)}>{t('actions.fromTemplate')}</Button>
-            <Button variant="contained" startIcon={<AddRoundedIcon />} onClick={() => setDraft(emptyDraft())}>
+            <Button variant="contained" startIcon={<AddRoundedIcon />} onClick={() => openDraft(emptyDraft())}>
               {t('actions.newRule')}
             </Button>
           </Stack>
@@ -237,7 +238,7 @@ export default function Automations() {
                     </Box>
                     <Stack direction="row" alignItems="center" spacing={0.5}>
                       <Tooltip title={t('actions.edit')}>
-                        <IconButton onClick={() => setDraft(draftFromRule(rule))}><EditRoundedIcon /></IconButton>
+                        <IconButton onClick={() => openDraft(draftFromRule(rule))}><EditRoundedIcon /></IconButton>
                       </Tooltip>
                       <Tooltip title={t('actions.simulate')}>
                         <IconButton onClick={() => setSimulateFor(rule)}><ScienceRoundedIcon /></IconButton>
@@ -268,7 +269,8 @@ export default function Automations() {
       <TemplateGallery
         open={templatePicker} devices={devices} rules={rules}
         onPick={adoptTemplate} onClose={() => setTemplatePicker(false)} />
-      <RuleDialog draft={draft} devices={devices} zones={zones} scenes={scenes} onChange={setDraft} onClose={() => setDraft(null)} onSave={save} />
+      <RuleDialog draft={draft} devices={devices} zones={zones} scenes={scenes} onChange={setDraft}
+        onClose={() => openDraft(null)} onSave={save} busy={submit.busy} error={submit.error} />
       <HistoryDrawer target={historyFor} onClose={() => setHistoryFor(null)} />
       <SimulateDialog rule={simulateFor} onClose={() => setSimulateFor(null)} />
     </Container>
@@ -281,7 +283,7 @@ export default function Automations() {
  * independent editor with add/remove, so a rule can watch several triggers and do several things.
  */
 function RuleDialog({
-  draft, devices, zones, scenes, onChange, onClose, onSave,
+  draft, devices, zones, scenes, onChange, onClose, onSave, busy, error,
 }: {
   draft: RuleDraft | null;
   devices: CapabilityDevice[];
@@ -290,6 +292,8 @@ function RuleDialog({
   onChange: (d: RuleDraft) => void;
   onClose: () => void;
   onSave: () => void;
+  busy: boolean;
+  error: string | null;
 }) {
   const { t } = useTranslation('automations');
   const valid = draft ? isDraftValid(draft) : false;
@@ -299,11 +303,12 @@ function RuleDialog({
     <Dialog open={draft !== null} onClose={onClose} fullWidth maxWidth="sm">
       <DialogTitle>{editing ? t('dialog.editTitle') : t('dialog.createTitle')}</DialogTitle>
       <DialogContent>
+        {error && <Alert severity="error" sx={{ mt: 1 }}>{error}</Alert>}
         {draft && <RuleDialogBody draft={draft} devices={devices} zones={zones} scenes={scenes} onChange={onChange} />}
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose}>{t('actions.cancel')}</Button>
-        <Button variant="contained" onClick={onSave} disabled={!valid}>
+        <Button variant="contained" onClick={onSave} disabled={!valid || busy}>
           {editing ? t('actions.save') : t('actions.create')}
         </Button>
       </DialogActions>
@@ -501,17 +506,25 @@ function SimulateDialog({ rule, onClose }: { rule: AutomationRule | null; onClos
   const [result, setResult] = useState<ReplayResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
+  const nextRequest = useLatestRequest();
 
+  // Смена окна перезапускает прогон; ответ прежнего (более долгого) прогона не должен затереть новый.
   const run = useCallback(async (r: AutomationRule, d: number) => {
+    const ticket = nextRequest();
     setLoading(true); setError(false); setResult(null);
-    try { setResult(await replayApi.run(r, d)); }
-    catch { setError(true); }
-    finally { setLoading(false); }
-  }, []);
+    try {
+      const res = await replayApi.run(r, d, ticket.signal);
+      if (ticket.isCurrent()) setResult(res);
+    } catch {
+      if (ticket.isCurrent()) setError(true);
+    } finally {
+      if (ticket.isCurrent()) setLoading(false);
+    }
+  }, [nextRequest]);
 
   useEffect(() => {
     if (rule) run(rule, days);
-    else { setResult(null); setError(false); }
+    else { nextRequest(); setResult(null); setError(false); setLoading(false); } // закрыли — прогон больше не нужен
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rule]);
 

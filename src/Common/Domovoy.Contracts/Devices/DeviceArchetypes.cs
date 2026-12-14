@@ -21,6 +21,8 @@ public static class DeviceArchetypes
     public const string Motion = "motion";               // occupancy / presence
     public const string Contact = "contact";             // door/window
     public const string Lock = "lock";
+    public const string Gate = "gate";                   // gate / garage door / barrier drive — owner-only to command
+    public const string Alarm = "alarm";                 // security alarm panel / siren — owner-only to command
     public const string Valve = "valve";                 // irrigation / heating valve
     public const string EnergyMeter = "energy_meter";    // power/energy metering
     public const string Sensor = "sensor";               // generic read-only sensor
@@ -36,7 +38,7 @@ public static class DeviceArchetypes
     /// <summary>Canonical list for UI selection (open set — custom archetypes may also appear).</summary>
     public static readonly IReadOnlyList<string> All = new[]
     {
-        Light, Switch, Thermostat, ClimateSensor, Motion, Contact, Lock, Valve, EnergyMeter, Sensor,
+        Light, Switch, Thermostat, ClimateSensor, Motion, Contact, Lock, Gate, Alarm, Valve, EnergyMeter, Sensor,
         ControlBlock, Sun, Clock, Calendar, Tariff, Person, Presence, Unknown,
     };
 

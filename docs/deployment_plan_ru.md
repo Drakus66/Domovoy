@@ -117,18 +117,23 @@
 Текущий `docker-compose.yml` — dev-ориентированный; перед боем нужны правки (влить в репозиторий):
 
 1. **MongoDB:** ✅ пин `mongo:8.0` (2026-10-22, топология v4; `latest` уехал на 9.0, драйвер 3.9 проверен с
-   8.0). Осталось: `--wiredTigerCacheSizeGB 1` + `mem_limit`.
+   8.0). ✅ Топология v12: `--wiredTigerCacheSizeGB ${MONGO_CACHE_GB:-1}` и `mem_limit` (`DOMOVOY_MEM_MONGODB`,
+   по умолчанию 2g); потолки памяти — у всех сервисов (`DOMOVOY_MEM_<СЕРВИС>`).
 2. ✅ **RabbitMQ (сделано 2026-10-22, топология v4):** `bitnami/rabbitmq:latest` → официальный
    `rabbitmq:4.2-management`, плагины (`management`, `mqtt`, `prometheus`) — inline-config в compose, том
    `rabbitmq4_data` на `/var/lib/rabbitmq`, `hostname: rabbitmq` (имя узла = каталог данных). Порт 15675
    (web-mqtt) снят — не использовался. Причина не только в замороженном каталоге: bitnami по умолчанию
    ставил `loopback_users.<user> = true`, и на чистой установке шину не видел ни один сервис. Старый том
    `rabbitmq_data` после перехода удалить вручную.
-3. ✅ **Наблюдаемость → opt-in (2026-10-22, топология v4).** `prometheus` + `mongodb-exporter` в compose-профиле
-   **`monitoring`** (по умолчанию выключен — Grafana/алертов нет). `/metrics`-эндпоинты в сервисах остаются;
-   включение = `COMPOSE_PROFILES=monitoring` в `.env`.
-4. **Zigbee-стик:** заменить `privileged: true` у `zigbee2mqtt` на узкий проброс
-   `devices: ["/dev/serial/by-id/...:/dev/ttyACM0"]` + `serial.port` в конфиге z2m.
+3. **Наблюдаемость — в ядре.** В топологии v4 (2026-10-22) `prometheus` + `mongodb-exporter` вынесли в профиль
+   `monitoring`, в v5 (2026-10-23) вернули: страница «Состояние» и индикатор живости служб читают Prometheus
+   через `/api/metrics/*`, без него они пустые.
+4. ✅ **Zigbee-стик (топология v13):** контейнер `zigbee2mqtt` с запускателем идёт всегда, стик находит сам
+   (опознанный — сразу, на общем USB-UART чипе — после подтверждения на странице «Zigbee»), без `privileged` и
+   `devices:`; фронтенд 8081 — только на loopback. В `.env` ничего задавать не нужно (`docs/runbook.md` §2b).
+4a. ✅ **Учётка MQTT устройств (топология v12):** `MQTT_DEVICE_USER` / `MQTT_DEVICE_PASSWORD` в `.env` — устройства в
+   LAN ходят в 1883 не под администратором шины. Задать до подключения реальных устройств, чтобы сразу
+   настраивать их на эту учётку ([runbook, §1a](runbook.md#1a-учётка-mqtt-для-устройств)).
 5. **Секреты** — вынести в `.env` (Mongo/RabbitMQ логины-пароли, ключи провайдеров), не хранить в compose.
 6. **Перезапуск сервисов из UI (опционально).** Self-restart через шину live-verified только на `db-gateway`;
    для остальных (`connectivity`/`automation`/`unified`/`plugin-supervisor` + `webui`) нужна досборка образов.

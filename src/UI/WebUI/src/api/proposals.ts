@@ -49,7 +49,7 @@ export interface Proposal {
   decidedAt?: string | null;
 }
 
-/** Outcome of a proposer scan (matches AutomationService RuleSuggester.SuggestResult). */
+/** Outcome of a proposer scan (`POST /api/proposals/suggest`, served by AutomationService DiscoveryEngine). */
 export interface SuggestResult {
   candidates: number;
   created: number;
@@ -76,8 +76,8 @@ export type NewProposal = Pick<Proposal, 'kind' | 'title'> &
 
 export const proposalsApi = {
   /** Queue, newest first; optional status filter (the UI defaults to Proposed). */
-  list: (status?: ProposalStatus): Promise<Proposal[]> =>
-    apiClient.get<Proposal[]>('/api/proposals', { params: { status } }).then((r) => r.data),
+  list: (status?: ProposalStatus, signal?: AbortSignal): Promise<Proposal[]> =>
+    apiClient.get<Proposal[]>('/api/proposals', { params: { status }, signal }).then((r) => r.data),
 
   /** Queue a proposal (e.g. a block-promotion or model-pin created from the Blocks page). */
   create: (proposal: NewProposal): Promise<Proposal> =>
@@ -93,13 +93,13 @@ export const proposalsApi = {
 
   /** Run the heuristic proposer now — mines the event-log for candidate rules (Epic 2C, precursor to 2F). */
   suggest: (): Promise<SuggestResult> =>
-    apiClient.post<SuggestResult>('/api/proposals/suggest').then((r) => r.data),
+    apiClient.post<SuggestResult>('/api/proposals/suggest', null, { timeout: 0 }).then((r) => r.data),
 
   /** Run the full pattern-discovery engine now — MI/FDR funnel over history (Epic 2F). */
   discover: (): Promise<DiscoverResult> =>
-    apiClient.post<DiscoverResult>('/api/proposals/discover').then((r) => r.data),
+    apiClient.post<DiscoverResult>('/api/proposals/discover', null, { timeout: 0 }).then((r) => r.data),
 
   /** Scan for ML training-task candidates now — consumable targets with enough history (Epic 2P). */
   suggestTasks: (): Promise<SuggestTasksResult> =>
-    apiClient.post<SuggestTasksResult>('/api/ml/suggest-tasks').then((r) => r.data),
+    apiClient.post<SuggestTasksResult>('/api/ml/suggest-tasks', null, { timeout: 0 }).then((r) => r.data),
 };

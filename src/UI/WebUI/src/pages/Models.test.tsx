@@ -22,7 +22,6 @@ vi.mock('../api/ml', async (importOriginal) => ({
     train: vi.fn(),
     backtest: vi.fn(),
     deleteModel: vi.fn(),
-    pruneModels: vi.fn(),
     classifyArchetypes: vi.fn(),
     // Epic 3I: the Models page renders MlLayerControls (getSettings) + a Journal tab (getActivity).
     getActivity: vi.fn().mockResolvedValue([]),

@@ -14,6 +14,7 @@ import type { Zone } from '../../api/zones';
 import type { Capability, CapabilityDevice } from '../../api/capabilityDevices';
 import { isUnassignedZone } from '../../api/capabilityDevices';
 import { capabilityLabel } from '../devices/deviceVisuals';
+import { formatValue } from '../../i18n/format';
 
 /** The device-state selection shared by triggers, conditions and wait-for-event actions. */
 export interface DeviceMatch {
@@ -82,7 +83,7 @@ export const operatorWord = (op?: string | null): string =>
 export const readableValue = (v: unknown): string => {
   if (typeof v === 'boolean') return tr(v ? 'readable.on' : 'readable.off');
   if (v === null || v === undefined || v === '') return '';
-  return String(v);
+  return formatValue(v);
 };
 
 /**

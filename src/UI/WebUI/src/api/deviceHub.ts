@@ -10,10 +10,9 @@ import {
   RetryContext,
 } from '@microsoft/signalr';
 import { getAccessToken } from './auth';
-
-// Strip a trailing slash so a relative base of '/' yields '/hub/devices', not '//hub/devices'
+// The shared base strips a trailing slash so a relative base of '/' yields '/hub/devices', not '//hub/devices'
 // (a '//…' URL is protocol-relative and would resolve the host as 'hub').
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000').replace(/\/$/, '');
+import { API_BASE } from './baseUrl';
 export const HUB_URL = `${API_BASE}/hub/devices`;
 // Notifications ride a dedicated hub (2M.2): the device hub broadcasts the whole state firehose to every
 // connection, so a banner-only client on it would receive (and warn about) every device update. This hub

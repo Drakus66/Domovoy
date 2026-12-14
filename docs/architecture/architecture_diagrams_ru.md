@@ -98,6 +98,10 @@ Payloads
    DeviceStateReportV1(DeviceId, State: cap→value)   — нормализованное состояние
    DeviceCommandV1(DeviceId, Set: cap→value)         — capability-адресованная команда
    DeviceOnlineChangedV1(DeviceId, IsOnline)         — доступность
+
+Мост Zigbee2MQTT (шина v7, обменник domovoy.zigbee, Domovoy.Contracts.Zigbee)
+   ZigbeeBridgeCommandV1(Command, PermitJoinSeconds, Device, NewName)  — permit-join / rename / remove
+   ZigbeeBridgeStateV1(Online) · ZigbeeBridgeInfoV1(…) · ZigbeeNetworkEventV1(EventType, FriendlyName, IeeeAddress)
 ```
 
 ## Среда разработки / развёртывание

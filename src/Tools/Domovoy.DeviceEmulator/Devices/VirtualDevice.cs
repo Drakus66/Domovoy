@@ -92,8 +92,8 @@ public sealed class VirtualDevice
 
     private static double Midpoint(Capability cap)
     {
-        double? min = cap.Attributes.TryGetValue(CapabilityAttributeKeys.Min, out var mn) ? Convert.ToDouble(mn) : null;
-        double? max = cap.Attributes.TryGetValue(CapabilityAttributeKeys.Max, out var mx) ? Convert.ToDouble(mx) : null;
+        var min = cap.Attributes.TryGetValue(CapabilityAttributeKeys.Min, out var mn) ? CapabilityValue.AsNumber(mn) : null;
+        var max = cap.Attributes.TryGetValue(CapabilityAttributeKeys.Max, out var mx) ? CapabilityValue.AsNumber(mx) : null;
         if (min.HasValue && max.HasValue) return Math.Round((min.Value + max.Value) / 2, 1);
         return min ?? 0;
     }

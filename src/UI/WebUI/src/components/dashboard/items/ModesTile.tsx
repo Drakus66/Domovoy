@@ -2,11 +2,12 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Card, CardContent, Chip, Stack, Typography } from '@mui/material';
-import { modeApi, type HomeState } from '../../../api/mode';
 import { modeIcon } from '../../modes/modeVisuals';
+import { homeMode, homeModeOptions, switchHomeMode } from '../../../store/liveData';
+import { useCan } from '../../../store/permissions';
 
 /**
  * Compact home-mode switcher widget (Epic 1G) — turns a custom tab into a remote, not just a
@@ -14,33 +15,22 @@ import { modeIcon } from '../../modes/modeVisuals';
  */
 export default function ModesTile() {
   const { t } = useTranslation(['dashboards', 'modes']);
-  const [state, setState] = useState<HomeState | null>(null);
-  const [options, setOptions] = useState<string[]>([]);
+  // Режим и список режимов — общие ресурсы: переключение здесь сразу видно в очаге, полосе
+  // состояния и на странице «Режимы», и наоборот.
+  const state = homeMode.use().data ?? null;
+  const options = homeModeOptions.use().data ?? [];
+  const canSwitch = useCan('modes.manage');
   const [busy, setBusy] = useState(false);
 
   const nameFor = (mode: string) => t(`modes:names.${mode}`, { defaultValue: mode });
 
-  useEffect(() => {
-    let cancelled = false;
-    Promise.all([modeApi.getMode(), modeApi.getOptions()])
-      .then(([s, opts]) => {
-        if (cancelled) return;
-        setState(s);
-        setOptions(opts);
-      })
-      .catch(() => { /* the widget stays empty-but-quiet; the Modes page owns error surfacing */ });
-    return () => { cancelled = true; };
-  }, []);
-
   const switchTo = useCallback(async (mode: string) => {
     if (busy || mode === state?.mode) return;
-    const before = state;
     setBusy(true);
-    setState((s) => (s ? { ...s, mode } : s));
     try {
-      setState(await modeApi.setMode(mode));
+      await switchHomeMode(mode);
     } catch {
-      setState(before);
+      /* режим перечитан; отказ по правам показан общим баннером, остальное — на странице «Режимы» */
     } finally {
       setBusy(false);
     }
@@ -62,7 +52,7 @@ export default function ModesTile() {
                 label={nameFor(mode)}
                 color={selected ? 'primary' : 'default'}
                 variant={selected ? 'filled' : 'outlined'}
-                disabled={busy}
+                disabled={busy || !canSwitch}
                 onClick={() => switchTo(mode)}
                 sx={{ fontWeight: selected ? 700 : 500, '& .MuiChip-icon': { color: 'inherit' } }}
               />

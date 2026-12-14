@@ -22,6 +22,8 @@ public class PluginsController : ProxyController
 {
     public PluginsController(IHttpClientFactory httpClientFactory) : base(httpClientFactory) { }
 
+    protected override string UpstreamClient => "plugin-supervisor";
+
     [HttpGet]
     public Task<IActionResult> List(CancellationToken ct)
         => Forward("api/plugins", ct);
@@ -29,6 +31,14 @@ public class PluginsController : ProxyController
     [HttpGet("{id}")]
     public Task<IActionResult> Get(string id, CancellationToken ct)
         => Forward($"api/plugins/{Uri.EscapeDataString(id)}", ct);
+
+    /// <summary>
+    /// Recent output of a plugin, captured by the supervisor (plan «логи плагинов» Л1). Query <c>after</c> (last
+    /// seq already shown) and <c>limit</c> pass through as they are.
+    /// </summary>
+    [HttpGet("{id}/logs")]
+    public Task<IActionResult> Logs(string id, CancellationToken ct)
+        => Forward($"api/plugins/{Uri.EscapeDataString(id)}/logs", ct);
 
     [HttpPost("{id}/start")]
     public Task<IActionResult> Start(string id, CancellationToken ct)
@@ -50,7 +60,7 @@ public class PluginsController : ProxyController
         if (package is null || package.Length == 0)
             return BadRequest(new { result = "no file field 'package' in the upload" });
 
-        var client = HttpClientFactory.CreateClient("plugin-supervisor");
+        var client = HttpClientFactory.CreateClient(UpstreamClient);
         await using var stream = package.OpenReadStream();
         using var request = new HttpRequestMessage(HttpMethod.Post, "api/plugins/install")
         {
@@ -58,14 +68,7 @@ public class PluginsController : ProxyController
         };
         request.Content.Headers.TryAddWithoutValidation("Content-Type", "application/zip");
 
-        using var upstream = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
-        var body = await upstream.Content.ReadAsStringAsync(ct);
-        return new ContentResult
-        {
-            StatusCode = (int)upstream.StatusCode,
-            Content = string.IsNullOrEmpty(body) ? null : body,
-            ContentType = upstream.Content.Headers.ContentType?.ToString() ?? "application/json",
-        };
+        return await SendUpstreamAsync(client, request, ct);
     }
 
     [HttpDelete("{id}")]

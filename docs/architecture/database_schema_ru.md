@@ -52,14 +52,16 @@ store-интерфейсов (шов Mongo↔PostgreSQL) задокументи�
 
 ### `device_events` / `sensor_readings` — Mongo time-series feature store (P0-5, 1B)
 Append-only. `device_events` ([DeviceEventLog](../../src/Gateway/Domovoy.DbGateway/Models/DeviceEventLog.cs)) —
-дельта `oldValue→newValue` + `triggerSource` (user/rule/device/ml/block) + `ruleId`/`decisionId` + `mode`
-(1G) + зона; `sensor_readings` ([SensorReading](../../src/Gateway/Domovoy.DbGateway/Models/SensorReading.cs)) —
+дельта `oldValue→newValue` + `triggerSource` (user/rule/device/ml/block/scene/assistant) + `ruleId`/`decisionId` +
+`mode` (1G) + зона + `initiator` (кто стоит за источником: `user:{id}` за сценой, `assistant:mcp:{токен}`); `sensor_readings` ([SensorReading](../../src/Gateway/Domovoy.DbGateway/Models/SensorReading.cs)) —
 числовая телеметрия. TTL + индексы через `TimeSeriesInitializer` (`collMod`); агрегации `$dateTrunc`
 (minute/hour/day) + батч-эндпоинт (`aggregate/batch`, dashboard-fill); CSV-экспорт.
 
 ### `zones` — граф зон (P0-3)
-[Zone](../../src/Gateway/Domovoy.DbGateway/Models/Zone.cs): `Id`, `Name`, `ParentZoneId?`, `Kind`. CRUD +
-привязка устройства (`PUT /capability-devices/{id}/zone`).
+[Zone](../../src/Gateway/Domovoy.DbGateway/Models/Zone.cs): `Id`, `Name`, `ParentZoneId?`, `Kind`, `Access?`. CRUD +
+привязка устройства (`PUT /capability-devices/{id}/zone`). `Access` ([ZoneAccess](../../src/Common/Domovoy.Contracts/Home/ZoneAccess.cs):
+`AllowGuests`, `Residents` = `all`|`selected`, `UserIds`) — кто может управлять зоной; `null` — как у
+родителя. Пишется отдельно: `PUT /api/zones/{id}/access`.
 
 ### `automations` / `auto_history` — правила (1A) + история срабатываний
 [AutomationRule](../../src/Common/Domovoy.Contracts/Automations/AutomationRule.cs): `Triggers[]` (OR),
@@ -87,9 +89,35 @@ runtime-редактируемые задачи обучения (2P): что/н
 [Proposal](../../src/Common/Domovoy.Contracts/Proposals/Proposal.cs): `Kind` (Rule/MlPromotion/MlTask/…),
 `Evidence` (локализованное обоснование), `Status` (Pending/Approved/Rejected), `Source` (discovery/ml/…).
 
-### `users` / `roles` — модель ролей (2E, без enforcement)
-[User](../../src/Gateway/Domovoy.DbGateway/Models/User.cs) (без пароля/логина), [Role](../../src/Common/Domovoy.Contracts/Security/Role.cs)
+### `users` / `roles` — модель ролей (2E)
+[User](../../src/Common/Domovoy.Contracts/Security/User.cs), [Role](../../src/Common/Domovoy.Contracts/Security/Role.cs)
 (`WellKnownPermissions`, `IsBuiltIn`). Засеяно `SecuritySeeder` (admin/resident/guest, идемпотентно).
+
+### `assistant_tokens` — токены инструментов дома (ассистент Ф1)
+[MongoAssistantTokenStore](../../src/Gateway/Domovoy.DbGateway/Stores/Mongo/MongoAssistantTokenStore.cs):
+[AssistantToken](../../src/Common/Domovoy.Contracts/Security/AssistantToken.cs) (`ActsAs` — `guest` или id
+пользователя, `ReadOnly`, `MaxRisk`, `RevokedAt?`, `LastUsedAt?`) + `SecretHash` (SHA-256 ключа, уникальный
+индекс). Сам ключ не хранится. См. [`../assistant_ru.md`](../assistant_ru.md).
+
+### `firmware_targets` — инвентарь прошивок плат (4O Ф1)
+[MongoFirmwareStore](../../src/Gateway/Domovoy.DbGateway/Stores/Mongo/MongoFirmwareStore.cs): снимок
+[FirmwareTargetV1](../../src/Common/Domovoy.Contracts/Firmware/FirmwareContracts.cs) по `_id` = `TargetId`
+(`esphome:<mac>` / `native:<hub>` / `zigbee:<ieee>`) — `DeviceIds` (строками, индекс), версия, чип/плата,
+адрес, `UpdateMethod` (`ota`/`manual`), `Sleepy` + `FirstSeenAt`/`ReportedAt`. Пишет
+`FirmwareInventoryConsumer` из обменника `domovoy.firmware`; снимок адаптера заменяет прежний целиком.
+Только чтение: `GET /api/firmware/targets`, `/api/firmware/targets/by-device/{id}`.
+
+### `esphome_api_boards` / `esphome_api_probes` — платы родного API ESPHome (4Q)
+[MongoEspHomeApiBoardStore](../../src/Gateway/Domovoy.DbGateway/Stores/Mongo/MongoEspHomeApiBoardStore.cs):
+`_id` = MAC платы (строчные hex без разделителей), имя, найденный адрес и ручной адрес хозяина (у ручного приоритет),
+`FoundBy` (`mdns`/`mqtt`/`manual`/`dialback`), шифрование (`key_set`/`zero_psk`/`none`/`unknown`), `Adopted`,
+ключ `Key` (base64 32 байт, как в YAML ESPHome) и `KeySource` (`provisioned`/`entered`), `PendingKey` — ключ,
+который выдаётся плате прямо сейчас (пишется до отправки, чтобы не потерять при сбое), `State` связи и
+`LastError`, версии API и ESPHome. `esphome_api_probes` — адреса, которые хозяин попросил проверить («Добавить по
+адресу»), `_id` — хэш адреса и порта. Connectivity пишет обнаружение и статус, хозяин через api-gateway
+(`/api/firmware/api-boards`, `system.admin`) — подключение, адрес и ключ; о правке хозяина db-gateway сообщает
+событием `EspHomeApiBoardsChangedV1` без секретов. Обе коллекции попадают в бэкап — **ключи в нём открытым текстом**,
+список бэкапов отдаёт число плат (`EspHomeApiBoards`).
 
 ### `dashboards` / `dashboard_prefs` — кастомные дашборды
 [DashboardDocument](../../src/Gateway/Domovoy.DbGateway/Models/DashboardDocument.cs) — вкладки-конструктор

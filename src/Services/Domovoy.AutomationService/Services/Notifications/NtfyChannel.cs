@@ -46,7 +46,7 @@ public sealed class NtfyChannel : INotificationChannel
             var client = _http.CreateClient(nameof(NtfyChannel));
             using var request = BuildRequest(message);
 
-            var response = await client.SendAsync(request, ct);
+            using var response = await client.SendAsync(request, ct);
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogWarning("ntfy delivery failed: {Status}", response.StatusCode);

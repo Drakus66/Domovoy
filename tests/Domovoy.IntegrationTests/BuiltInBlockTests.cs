@@ -88,7 +88,7 @@ public sealed class BuiltInBlockTests
         // independent of the exact site geometry.
         var sun = new SunCalculator(55.7558, 37.6173);
         var block = new SunGateBlock(sun);
-        var (sunrise, sunset) = sun.ForDate(new DateTime(2026, 6, 21, 0, 0, 0, DateTimeKind.Utc));
+        var (sunrise, sunset) = sun.ForDate(new DateOnly(2026, 6, 21));
         Assert.NotNull(sunrise);
         Assert.NotNull(sunset);
 
@@ -109,7 +109,7 @@ public sealed class BuiltInBlockTests
         // with zero offset.
         var sun = new SunCalculator(55.7558, 37.6173);
         var block = new SunGateBlock(sun);
-        var (_, sunset) = sun.ForDate(new DateTime(2026, 6, 21, 0, 0, 0, DateTimeKind.Utc));
+        var (_, sunset) = sun.ForDate(new DateOnly(2026, 6, 21));
         var justBeforeSunset = new DateTimeOffset(sunset!.Value.AddMinutes(-15), TimeSpan.Zero);
 
         var noLead = new FakeBlockContext { Now = justBeforeSunset };

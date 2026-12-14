@@ -2,9 +2,8 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import i18n from 'i18next';
 import {
   Box, Drawer, Stack, Typography, IconButton, Chip, Button, Tab, Tabs,
   TextField, MenuItem, InputAdornment, Tooltip,
@@ -15,11 +14,10 @@ import CircleIcon from '@mui/icons-material/Circle';
 import ArrowRightAltRoundedIcon from '@mui/icons-material/ArrowRightAltRounded';
 import AutoAwesomeRoundedIcon from '@mui/icons-material/AutoAwesomeRounded';
 import {
-  CapabilityDevice, capabilityDevicesApi, isUnassignedZone, DEVICE_ARCHETYPES_FALLBACK, effectiveArchetype,
+  CapabilityDevice, isUnassignedZone, DEVICE_ARCHETYPES_FALLBACK, effectiveArchetype,
 } from '../../api/capabilityDevices';
 import type { Zone } from '../../api/zones';
 import { historyApi, EventLogEntry } from '../../api/history';
-import { automationsApi } from '../../api/automations';
 import { blocksApi, BlockCatalogEntry, ControlBlock, PortBinding } from '../../api/blocks';
 import { mlApi, MlTask } from '../../api/ml';
 import { applicableTypesFor } from '../ml/mlHub';
@@ -29,16 +27,17 @@ import { describeDevice } from './deviceVisuals';
 import { deviceLabel, autoDeviceName, isCrypticName } from './deviceNaming';
 import EnergyProfileEditor from './EnergyProfileEditor';
 import LoadSheddingProfileEditor from './LoadSheddingProfileEditor';
-import { fmtDateTime } from '../../i18n/format';
+import TechRow from './TechRow';
+import DeviceFirmwareRows from './DeviceFirmwareRows';
+import { fmtDateTime, formatValue } from '../../i18n/format';
 import TelemetryChart from '../charts/TelemetryChart';
 import TriggerChip from '../common/TriggerChip';
-import { deviceArchetypes } from '../../store/liveData';
+import { automationRules, deviceArchetypes } from '../../store/liveData';
+import { useDeviceNames } from './useDeviceNames';
+import { useCan } from '../../store/permissions';
+import { useOfflineReason } from './useOfflineReason';
 
-const fmtValue = (v: unknown): string => {
-  if (v === null || v === undefined || v === '') return '—';
-  if (typeof v === 'boolean') return i18n.t(v ? 'devices:status.on' : 'devices:status.off');
-  return String(v);
-};
+const fmtValue = (v: unknown): string => formatValue(v);
 
 export type AssignZoneFn = (deviceId: string, zoneId: string | null) => void;
 export type SetArchetypeFn = (deviceId: string, archetype: string | null) => void;
@@ -89,11 +88,14 @@ function DrawerBody({
   const { t } = useTranslation('devices');
   const { accent, Icon } = describeDevice(device);
   const offline = !device.isOnline;
+  const offlineReason = useOfflineReason(device);
   const currentZone = isUnassignedZone(device.zoneId) ? '' : device.zoneId;
 
   // Словарь типов приходит с сервера (общий ресурс, редкий опрос): локальная копия успела отстать
   // на три значения и не предлагала типов, которые система назначает сама.
   const archetypes = deviceArchetypes.use().data ?? DEVICE_ARCHETYPES_FALLBACK;
+  // Тип устройства (архетип) переопределяет администратор — остальным выбор показан, но выключен.
+  const isAdmin = useCan('system.admin');
 
   // The panel is split into tabs (overview / history / settings) so the setup forms — alias, zone,
   // archetype, energy role, load-shedding profile — no longer sit above the live surface and squeeze
@@ -124,14 +126,24 @@ function DrawerBody({
   }, [device.id]);
 
   // Rule id → name, so rule-caused changes can be explained with "why" (roadmap Epic 1F).
-  const [ruleNames, setRuleNames] = useState<Record<string, string>>({});
-  useEffect(() => {
-    let cancelled = false;
-    automationsApi.getRules()
-      .then((rules) => { if (!cancelled) setRuleNames(Object.fromEntries(rules.map((r) => [r.id, r.name]))); })
-      .catch(() => { if (!cancelled) setRuleNames({}); });
-    return () => { cancelled = true; };
-  }, []);
+  // Правила — общий ресурс (их же читают «Автоматизации», очередь предложений, рельса): карточка
+  // больше не тянет полный список на каждое открытие.
+  const rulesData = automationRules.use().data;
+  const ruleNames = useMemo(
+    () => Object.fromEntries((rulesData ?? []).map((r) => [r.id, r.name])) as Record<string, string>,
+    [rulesData],
+  );
+  // Устройства — тоже общий реестр (живой по SignalR), а не отдельная загрузка всего списка.
+  const { devices: allDevices, nameOf: deviceName } = useDeviceNames();
+
+  // Блоки нужны и ML-разделу, и «проводке» блока — запрашиваются один раз на устройство.
+  const blocksRequest = useRef<{ deviceId: string; promise: Promise<ControlBlock[]> } | null>(null);
+  const getBlocksOnce = (): Promise<ControlBlock[]> => {
+    if (blocksRequest.current?.deviceId !== device.id) {
+      blocksRequest.current = { deviceId: device.id, promise: blocksApi.getBlocks() };
+    }
+    return blocksRequest.current.promise;
+  };
   // Concrete initiator behind a history row (attribution, Epic 2G tail): id from the structured
   // TriggerId (rule rows fall back to the legacy correlationId), name resolved best-effort from what
   // the drawer already has loaded (rules, ML-context blocks, this device itself).
@@ -149,8 +161,7 @@ function DrawerBody({
   // ML applicability (Epic 2P): if a governor block type can command one of this device's writable
   // capabilities, offer "connect a model" right here — the device-side entry into the apply wizard.
   const [mlCtx, setMlCtx] = useState<{
-    catalog: BlockCatalogEntry[]; tasks: MlTask[]; blocks: ControlBlock[];
-    devices: CapabilityDevice[]; types: BlockCatalogEntry[];
+    catalog: BlockCatalogEntry[]; tasks: MlTask[]; blocks: ControlBlock[]; types: BlockCatalogEntry[];
   } | null>(null);
   const [applyOpen, setApplyOpen] = useState(false);
   useEffect(() => {
@@ -160,10 +171,8 @@ function DrawerBody({
       .then(async (catalog) => {
         const types = applicableTypesFor(catalog, device);
         if (cancelled || types.length === 0) return;
-        const [tasks, blocks, devs] = await Promise.all([
-          mlApi.getTasks(), blocksApi.getBlocks(), capabilityDevicesApi.getDevices(),
-        ]);
-        if (!cancelled) setMlCtx({ catalog, tasks, blocks, devices: devs, types });
+        const [tasks, blocks] = await Promise.all([mlApi.getTasks(), getBlocksOnce()]);
+        if (!cancelled) setMlCtx({ catalog, tasks, blocks, types });
       })
       .catch(() => { if (!cancelled) setMlCtx(null); });
     return () => { cancelled = true; };
@@ -179,20 +188,18 @@ function DrawerBody({
   // (e.g. the setpoint), surface what it reads and what it drives so its role is visible (issue #5).
   const isBlock = device.model?.startsWith('block/') ?? false;
   const [wiring, setWiring] = useState<{ inputs: [string, PortBinding][]; outputs: [string, PortBinding][] } | null>(null);
-  const [deviceNames, setDeviceNames] = useState<Record<string, string>>({});
   useEffect(() => {
     if (!isBlock) { setWiring(null); return; }
     let cancelled = false;
-    Promise.all([blocksApi.getBlocks(), capabilityDevicesApi.getDevices()])
-      .then(([blocks, devs]) => {
+    getBlocksOnce()
+      .then((blocks) => {
         if (cancelled) return;
-        setDeviceNames(Object.fromEntries(devs.map((d) => [d.id, deviceLabel(d)])));
         const block = blocks.find((b) => b.deviceId === device.id);
         setWiring(block ? { inputs: Object.entries(block.inputs), outputs: Object.entries(block.outputs) } : null);
       })
       .catch(() => { if (!cancelled) setWiring(null); });
     return () => { cancelled = true; };
-  }, [device.id, isBlock]);
+  }, [device.id, isBlock]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const controls = device.capabilities.filter((c) => c.writable || c.kind === 'Action');
   const sensors = device.capabilities.filter((c) => !c.writable && c.kind !== 'Action');
@@ -233,7 +240,7 @@ function DrawerBody({
             <Stack direction="row" spacing={0.5} alignItems="center">
               <CircleIcon sx={{ fontSize: 9, color: offline ? 'text.disabled' : 'success.main' }} />
               <Typography variant="caption" color="text.secondary">
-                {offline ? t('status.offline') : t('status.online')}
+                {offline ? (offlineReason ?? t('status.offline')) : t('status.online')}
               </Typography>
             </Stack>
           </Stack>
@@ -262,13 +269,13 @@ function DrawerBody({
                   {wiring.inputs.map(([port, bind]) => (
                     <Typography key={`in-${port}`} variant="body2" color="text.secondary">
                       <b>{t('blockIo.reads')}</b>{' '}
-                      {port} ← {deviceNames[bind.deviceId] ?? bind.deviceId}.{bind.capabilityId}
+                      {port} ← {deviceName(bind.deviceId)}.{bind.capabilityId}
                     </Typography>
                   ))}
                   {wiring.outputs.map(([cap, bind]) => (
                     <Typography key={`out-${cap}`} variant="body2" color="text.secondary">
                       <b>{t('blockIo.drives')}</b>{' '}
-                      {cap} → {deviceNames[bind.deviceId] ?? bind.deviceId}.{bind.capabilityId}
+                      {cap} → {deviceName(bind.deviceId)}.{bind.capabilityId}
                     </Typography>
                   ))}
                 </Stack>
@@ -368,7 +375,12 @@ function DrawerBody({
                       <Box flex={1} />
                       {(() => {
                         const { id, name } = triggerInfo(e);
-                        return <TriggerChip kind={e.triggerSource} id={id} name={name} />;
+                        // "kind:id" actor-string → chip initiator (the id keeps any channel prefix).
+                        const sep = e.initiator ? e.initiator.indexOf(':') : -1;
+                        const initiator = e.initiator
+                          ? { kind: sep > 0 ? e.initiator.slice(0, sep) : e.initiator, id: sep > 0 ? e.initiator.slice(sep + 1) : null }
+                          : null;
+                        return <TriggerChip kind={e.triggerSource} id={id} name={name} initiator={initiator} />;
                       })()}
                       <Typography variant="caption" color="text.secondary">
                         {fmtDateTime(e.timestamp)}
@@ -433,6 +445,7 @@ function DrawerBody({
                 label={t('type.label')}
                 value={device.archetype ?? ''}
                 onChange={(e) => onSetArchetype(device.id, e.target.value || null)}
+                disabled={!isAdmin}
                 fullWidth
               >
                 <MenuItem value=""><em>{t('type.auto', { value: device.autoArchetype ?? t('type.unknown') })}</em></MenuItem>
@@ -457,6 +470,8 @@ function DrawerBody({
                 {device.lastUpdated && (
                   <TechRow label={t('tech.updated')} value={fmtDateTime(device.lastUpdated)} />
                 )}
+                {/* Firmware of the board behind the device (Epic 4O inventory); nothing when none was reported. */}
+                <DeviceFirmwareRows deviceId={device.id} />
               </Stack>
             </Section>
           </>
@@ -469,7 +484,7 @@ function DrawerBody({
           device={device}
           tasks={mlCtx.tasks}
           catalog={mlCtx.catalog}
-          devices={mlCtx.devices}
+          devices={allDevices}
           zones={zones}
           onClose={() => setApplyOpen(false)}
           onCreated={() => setApplyOpen(false)}
@@ -488,20 +503,5 @@ function Section({ title, action, children }: { title: string; action?: React.Re
       </Stack>
       {children}
     </Box>
-  );
-}
-
-/** Label/value line for the technical block — long ids wrap instead of widening the panel. */
-function TechRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
-  return (
-    <Stack direction="row" spacing={1} alignItems="baseline">
-      <Typography variant="caption" color="text.secondary" sx={{ minWidth: 104, flexShrink: 0 }}>{label}</Typography>
-      <Typography
-        variant="caption"
-        sx={{ wordBreak: 'break-all', fontFamily: mono ? 'monospace' : undefined }}
-      >
-        {value}
-      </Typography>
-    </Stack>
   );
 }

@@ -30,15 +30,37 @@ public static class ActivityEndpoints
     public const string SourceSystem = "system";
 
     /// <summary>
+    /// Plugin records in <c>ops_logs</c> (plan «логи плагинов» Л3): their <c>Service</c> is
+    /// <c>plugin:&lt;id&gt;</c>. A source of their own, so a talkative plugin does not drown the core's records
+    /// under «system» — and the other way round.
+    /// </summary>
+    public const string SourcePlugin = "plugin";
+
+    public const string PluginServicePrefix = "plugin:";
+
+    /// <summary>
+    /// Time field of an <c>ops_logs</c> document. Serilog.Sinks.MongoDB 7 writes <c>UtcTimeStamp</c> (older
+    /// versions wrote <c>Timestamp</c>); reading the old name made the system source silently empty.
+    /// </summary>
+    public const string OpsLogTimeField = "UtcTimeStamp";
+
+    // ops_logs is capped, so natural order is insertion order — newest first without an index on the time field.
+    private static readonly SortDefinition<BsonDocument> NewestFirst = new BsonDocument("$natural", -1);
+
+    /// <summary>
     /// One unified activity row for the client. <c>TriggerKind/TriggerId/TriggerName</c> carry the concrete
     /// initiator ("who exactly did it"): kind is the coarse bucket (user/rule/block/device/presence/ml),
     /// id is the actor's id (rule id, block id, device id, user id) and name is resolved server-side so the
     /// UI can render a clickable "by …" chip that navigates to the actor.
+    /// <para><c>InitiatorKind/InitiatorId/InitiatorName</c> (assistant phase 1) name who stands behind the
+    /// actor when the actor acts on someone's behalf: a scene activated by a person, a command from the
+    /// assistant under a token. Absent when the actor is the whole story.</para>
     /// </summary>
     public record ActivityEntry(
         DateTime Timestamp, string Source, string Severity, string Title,
         string? Detail, string? DeviceId, string? Kind, string? Service,
-        string? TriggerKind = null, string? TriggerId = null, string? TriggerName = null);
+        string? TriggerKind = null, string? TriggerId = null, string? TriggerName = null,
+        string? InitiatorKind = null, string? InitiatorId = null, string? InitiatorName = null);
 
     public static void MapActivityEndpoints(this IEndpointRouteBuilder app)
     {
@@ -47,7 +69,7 @@ public static class ActivityEndpoints
         // GET /api/activity?source=&severity=&deviceId=&from=&to=&q=&limit=
         group.MapGet("/activity", async (
             string? source, string? severity, string? deviceId, string? q,
-            DateTime? from, DateTime? to, int? limit, IMongoDatabase db) =>
+            DateTime? from, DateTime? to, int? limit, IMongoDatabase db, Stores.IAssistantTokenStore tokenStore) =>
         {
             var hi = to?.ToUniversalTime() ?? DateTime.UtcNow;
             var lo = from?.ToUniversalTime() ?? hi - DefaultWindow;
@@ -55,10 +77,10 @@ public static class ActivityEndpoints
             var want = (string? s) => source is null || string.Equals(source, s, StringComparison.OrdinalIgnoreCase);
 
             var entries = new List<ActivityEntry>();
-            if (want(SourceDevice)) entries.AddRange(await DeviceEntries(db, lo, hi, deviceId, take));
+            if (want(SourceDevice)) entries.AddRange(await DeviceEntries(db, tokenStore, lo, hi, deviceId, take));
             if (want(SourceAutomation)) entries.AddRange(await AutomationEntries(db, lo, hi, take));
             if (want(SourceBlock) && deviceId is null) entries.AddRange(await BlockEntries(db, lo, hi, take));
-            if (want(SourceSystem)) entries.AddRange(await SystemEntries(db, lo, hi, take));
+            entries.AddRange(await OpsLogEntries(db, source, lo, hi, take, severity, q));
 
             IEnumerable<ActivityEntry> result = entries;
             if (!string.IsNullOrWhiteSpace(severity))
@@ -95,7 +117,7 @@ public static class ActivityEndpoints
             if (want(SourceDevice)) total += await DeviceCount(db, lo, hi, deviceId);
             if (want(SourceAutomation)) total += await CountIn<AutoHistory>(db, AutomationEndpoints.HistoryCollection, x => x.Timestamp, lo, hi);
             if (want(SourceBlock) && deviceId is null) total += await CountIn<BlockHistory>(db, BlockHistory.Collection, x => x.Timestamp, lo, hi);
-            if (want(SourceSystem)) total += await SystemCount(db, lo, hi);
+            total += await OpsLogCount(db, source, lo, hi);
 
             return Results.Ok(new { count = total });
         });
@@ -119,13 +141,36 @@ public static class ActivityEndpoints
         return db.GetCollection<T>(collection).CountDocumentsAsync(b.And(b.Gte(timestamp, lo), b.Lte(timestamp, hi)));
     }
 
-    private static async Task<long> SystemCount(IMongoDatabase db, DateTime lo, DateTime hi)
+    /// <summary>Which <c>ops_logs</c> records a source asks for; null — none.</summary>
+    private enum OpsLogs { All, Core, Plugins }
+
+    private static OpsLogs? OpsLogScope(string? source) =>
+        source is null ? OpsLogs.All
+        : string.Equals(source, SourceSystem, StringComparison.OrdinalIgnoreCase) ? OpsLogs.Core
+        : string.Equals(source, SourcePlugin, StringComparison.OrdinalIgnoreCase) ? OpsLogs.Plugins
+        : null;
+
+    private static FilterDefinition<BsonDocument> OpsLogFilter(DateTime lo, DateTime hi, OpsLogs scope)
     {
+        var b = Builders<BsonDocument>.Filter;
+        var filter = b.And(b.Gte(OpsLogTimeField, lo), b.Lte(OpsLogTimeField, hi));
+        var plugin = b.Regex("Properties.Service", new BsonRegularExpression("^" + PluginServicePrefix));
+        return scope switch
+        {
+            OpsLogs.Core => filter & b.Not(plugin),
+            OpsLogs.Plugins => filter & plugin,
+            _ => filter,
+        };
+    }
+
+    /// <summary><c>ops_logs</c> rows counted for a source: all, the core's (system), the plugins' — or none.</summary>
+    public static async Task<long> OpsLogCount(IMongoDatabase db, string? source, DateTime lo, DateTime hi)
+    {
+        if (OpsLogScope(source) is not { } scope) return 0;
         try
         {
-            var b = Builders<BsonDocument>.Filter;
             return await db.GetCollection<BsonDocument>(SerilogBootstrap.OpsLogCollection)
-                .CountDocumentsAsync(b.And(b.Gte("Timestamp", lo), b.Lte("Timestamp", hi)));
+                .CountDocumentsAsync(OpsLogFilter(lo, hi, scope));
         }
         catch
         {
@@ -135,7 +180,7 @@ public static class ActivityEndpoints
     }
 
     private static async Task<IEnumerable<ActivityEntry>> DeviceEntries(
-        IMongoDatabase db, DateTime lo, DateTime hi, string? deviceId, int take)
+        IMongoDatabase db, Stores.IAssistantTokenStore tokenStore, DateTime lo, DateTime hi, string? deviceId, int take)
     {
         var b = Builders<DeviceEventLog>.Filter;
         var filters = new List<FilterDefinition<DeviceEventLog>> { b.Gte(x => x.Timestamp, lo), b.Lte(x => x.Timestamp, hi) };
@@ -144,11 +189,14 @@ public static class ActivityEndpoints
         var docs = await db.GetCollection<DeviceEventLog>(TimeSeriesInitializer.DeviceEventsCollection)
             .Find(b.And(filters)).SortByDescending(x => x.Timestamp).Limit(take).ToListAsync();
 
-        var names = await ResolveTriggerNames(db, docs);
+        var names = await ResolveTriggerNames(db, tokenStore, docs);
 
         return docs.Select(d =>
         {
             names.TryGetValue((d.TriggerSource, d.TriggerId ?? ""), out var triggerName);
+            var initiator = InitiatorOf(d);
+            string? initiatorName = null;
+            if (initiator is { } who) names.TryGetValue((who.Kind, who.Id ?? ""), out initiatorName);
             return new ActivityEntry(
                 d.Timestamp, SourceDevice, "info",
                 Title: d.Meta.Kind switch
@@ -159,27 +207,45 @@ public static class ActivityEndpoints
                 },
                 Detail: $"by {d.TriggerSource}" + (triggerName is null ? "" : $" ({triggerName})"),
                 DeviceId: d.Meta.DeviceId, Kind: d.Meta.Kind, Service: null,
-                TriggerKind: d.TriggerSource, TriggerId: d.TriggerId, TriggerName: triggerName);
+                TriggerKind: d.TriggerSource, TriggerId: d.TriggerId, TriggerName: triggerName,
+                InitiatorKind: initiator?.Kind, InitiatorId: initiator?.Id, InitiatorName: initiatorName);
         });
     }
+
+    /// <summary>The stored initiator actor-string, parsed by the same convention as the source.</summary>
+    private static (string Kind, string? Id)? InitiatorOf(DeviceEventLog d) =>
+        string.IsNullOrEmpty(d.Initiator) ? null : EventInterceptor.ParseTrigger(d.Initiator);
+
+    /// <summary>The token behind an assistant actor id (<c>{channel}:{tokenId}</c>).</summary>
+    private static string AssistantTokenId(string actorId) =>
+        actorId.LastIndexOf(':') is var i and >= 0 ? actorId[(i + 1)..] : actorId;
 
     /// <summary>
     /// Batch-resolve initiator ids to display names — one <c>$in</c> query per kind: rules from
     /// <c>automations</c>, blocks from <c>control_blocks</c>, devices (incl. presence sensors) from
-    /// <c>capability_devices</c>, users (self-declared, Epic 2E) from <c>users</c>.
+    /// <c>capability_devices</c>, users (self-declared, Epic 2E) from <c>users</c>, scenes from <c>scenes</c>
+    /// and assistant tokens (assistant phase 1) from <c>assistant_tokens</c>. Initiators are resolved too.
     /// </summary>
     private static async Task<Dictionary<(string Kind, string Id), string>> ResolveTriggerNames(
-        IMongoDatabase db, IReadOnlyList<DeviceEventLog> docs)
+        IMongoDatabase db, Stores.IAssistantTokenStore tokenStore, IReadOnlyList<DeviceEventLog> docs)
     {
         var result = new Dictionary<(string, string), string>();
+
+        // Every (kind, id) the rows mention — the acting source and, when present, who stands behind it.
+        var actors = docs
+            .Select(d => (Kind: d.TriggerSource, Id: d.TriggerId))
+            .Concat(docs.Select(InitiatorOf).Where(x => x is not null).Select(x => x!.Value))
+            .Where(a => !string.IsNullOrEmpty(a.Id))
+            .Select(a => (a.Kind, Id: a.Id!))
+            .Distinct().ToList();
 
         async Task Resolve<T>(
             string kind, string altKind, string collection,
             System.Linq.Expressions.Expression<Func<T, string>> idField, Func<T, string> id, Func<T, string> name)
         {
-            var ids = docs
-                .Where(d => (d.TriggerSource == kind || d.TriggerSource == altKind) && !string.IsNullOrEmpty(d.TriggerId))
-                .Select(d => d.TriggerId!).Distinct().ToList();
+            var ids = actors
+                .Where(a => a.Kind == kind || a.Kind == altKind)
+                .Select(a => a.Id).Distinct().ToList();
             if (ids.Count == 0) return;
 
             var found = await db.GetCollection<T>(collection)
@@ -200,6 +266,20 @@ public static class ActivityEndpoints
             x => x.Id, x => x.Id, x => x.Name);
         await Resolve<Contracts.Security.User>(
             TriggerSources.User, "", UsersEndpoints.Collection, x => x.Id, x => x.Id, x => x.DisplayName);
+        await Resolve<Contracts.Scenes.Scene>(
+            TriggerSources.Scene, "", SceneEndpoints.Collection, x => x.Id, x => x.Id, x => x.Name);
+
+        // Assistant actor ids carry the channel ("mcp:{tokenId}"): look the tokens up by the id part.
+        var assistantActors = actors.Where(a => a.Kind == TriggerSources.Assistant).Select(a => a.Id).Distinct().ToList();
+        if (assistantActors.Count > 0)
+        {
+            var tokenIds = assistantActors.Select(AssistantTokenId).ToHashSet();
+            var tokens = await tokenStore.ListAsync();
+            var byId = tokens.Where(t => tokenIds.Contains(t.Id)).ToDictionary(t => t.Id, t => t.Name);
+            foreach (var actor in assistantActors)
+                if (byId.TryGetValue(AssistantTokenId(actor), out var tokenName))
+                    result[(TriggerSources.Assistant, actor)] = tokenName;
+        }
 
         return result;
     }
@@ -238,24 +318,38 @@ public static class ActivityEndpoints
             TriggerKind: TriggerSources.Block, TriggerId: h.BlockId, TriggerName: h.BlockName));
     }
 
-    private static async Task<IEnumerable<ActivityEntry>> SystemEntries(
-        IMongoDatabase db, DateTime lo, DateTime hi, int take)
+    /// <summary>
+    /// <c>ops_logs</c> rows for a source: all of them (no source), the core's (<c>system</c>), the plugins'
+    /// (<c>plugin</c>) — or none for any other source.
+    /// Severity and search are applied in the query here, not after it like for the other sources: services
+    /// write hundreds of records a minute, so the newest <paramref name="take"/> rows span seconds, and a
+    /// filter applied afterwards would find a plugin's or a quiet service's record only by luck.
+    /// </summary>
+    public static async Task<IEnumerable<ActivityEntry>> OpsLogEntries(
+        IMongoDatabase db, string? source, DateTime lo, DateTime hi, int take, string? severity = null, string? q = null)
     {
+        if (OpsLogScope(source) is not { } scope) return Array.Empty<ActivityEntry>();
         try
         {
             var b = Builders<BsonDocument>.Filter;
-            var docs = await db.GetCollection<BsonDocument>(SerilogBootstrap.OpsLogCollection)
-                .Find(b.And(b.Gte("Timestamp", lo), b.Lte("Timestamp", hi)))
-                .SortByDescending(x => x["Timestamp"]).Limit(take).ToListAsync();
+            var filter = OpsLogFilter(lo, hi, scope);
 
-            return docs.Select(d => new ActivityEntry(
-                Timestamp: d.TryGetValue("Timestamp", out var ts) && ts.IsValidDateTime ? ts.ToUniversalTime() : DateTime.UtcNow,
-                Source: SourceSystem,
-                Severity: MapLevel(Str(d, "Level")),
-                Title: Str(d, "RenderedMessage", "MessageTemplate"),
-                Detail: d.TryGetValue("Exception", out var ex) && !ex.IsBsonNull ? ex.AsString : null,
-                DeviceId: null, Kind: "log",
-                Service: d.TryGetValue("Properties", out var p) && p.IsBsonDocument && p.AsBsonDocument.TryGetValue("Service", out var svc) && !svc.IsBsonNull ? svc.ToString() : null));
+            if (LevelsOf(severity) is { } levels) filter &= b.In("Level", levels);
+
+            if (!string.IsNullOrWhiteSpace(q))
+            {
+                var needle = new BsonRegularExpression(System.Text.RegularExpressions.Regex.Escape(q.Trim()), "i");
+                filter &= b.Or(
+                    b.Regex("RenderedMessage", needle),
+                    b.Regex("Properties.Service", needle),
+                    b.Regex("Exception.Message", needle),
+                    b.Regex("Exception", needle));
+            }
+
+            var docs = await db.GetCollection<BsonDocument>(SerilogBootstrap.OpsLogCollection)
+                .Find(filter).Sort(NewestFirst).Limit(take).ToListAsync();
+
+            return docs.Select(SystemEntry);
         }
         catch
         {
@@ -263,6 +357,62 @@ public static class ActivityEndpoints
             return Array.Empty<ActivityEntry>();
         }
     }
+
+    /// <summary>One <c>ops_logs</c> document (as Serilog.Sinks.MongoDB 7 writes it) → an activity row.</summary>
+    public static ActivityEntry SystemEntry(BsonDocument d)
+    {
+        var service = d.TryGetValue("Properties", out var p) && p.IsBsonDocument
+                      && p.AsBsonDocument.TryGetValue("Service", out var svc) && !svc.IsBsonNull ? svc.ToString() : null;
+        return new(
+            Timestamp: TimeOf(d) ?? DateTime.UtcNow,
+            Source: service?.StartsWith(PluginServicePrefix, StringComparison.Ordinal) == true ? SourcePlugin : SourceSystem,
+            Severity: MapLevel(Str(d, "Level")),
+            Title: Str(d, "RenderedMessage"),
+            Detail: d.TryGetValue("Exception", out var ex) ? ExceptionText(ex) : null,
+            DeviceId: null, Kind: "log",
+            Service: service);
+    }
+
+    private static DateTime? TimeOf(BsonDocument d)
+    {
+        foreach (var field in new[] { OpsLogTimeField, "Timestamp" })
+            if (d.TryGetValue(field, out var ts) && ts.IsValidDateTime) return ts.ToUniversalTime();
+        return null;
+    }
+
+    /// <summary>
+    /// The sink stores an exception as its serialized object (<c>_t</c>, <c>Message</c>, <c>StackTrace</c>,
+    /// <c>InnerException</c>), or <c>{_csharpnull: true}</c> when there is none; older documents held a string.
+    /// An exception without a stack trace is text someone reported (a plugin's printed trace) — its message is
+    /// the whole story.
+    /// </summary>
+    public static string? ExceptionText(BsonValue value, int depth = 0)
+    {
+        if (value.IsBsonNull) return null;
+        if (value.IsString) return value.AsString;
+        if (!value.IsBsonDocument) return value.ToString();
+
+        var doc = value.AsBsonDocument;
+        if (doc.TryGetValue("_csharpnull", out var isNull) && isNull.IsBoolean && isNull.AsBoolean) return null;
+
+        var message = doc.TryGetValue("Message", out var m) && m.IsString ? m.AsString : string.Empty;
+        var trace = doc.TryGetValue("StackTrace", out var st) && st.IsString ? st.AsString : null;
+        var type = doc.TryGetValue("_t", out var t) ? (t.IsBsonArray ? t.AsBsonArray.Last().ToString() : t.ToString()) : null;
+
+        var text = trace is null ? message : $"{type}: {message}\n{trace}";
+        if (depth < 3 && doc.TryGetValue("InnerException", out var inner) && ExceptionText(inner, depth + 1) is { } innerText)
+            text += $"\n ---> {innerText}";
+        return text;
+    }
+
+    /// <summary>Serilog levels behind a severity of the activity feed (the inverse of <see cref="MapLevel"/>).</summary>
+    private static string[]? LevelsOf(string? severity) => severity?.Trim().ToLowerInvariant() switch
+    {
+        "error" => new[] { "Error", "Fatal" },
+        "warn" => new[] { "Warning" },
+        "info" => new[] { "Information", "Debug", "Verbose" },
+        _ => null,
+    };
 
     private static string MapLevel(string? level) => level switch
     {

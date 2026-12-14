@@ -17,11 +17,23 @@
     <PackageReference Include="Serilog" />
     <PackageReference Include="Serilog.Extensions.Hosting" />
     <PackageReference Include="Serilog.Sinks.Console" />
+    <!-- ESPHome native API (Epic 4Q): messages generated from EspHomeApi/Proto at build time. -->
+    <PackageReference Include="Google.Protobuf" />
+    <PackageReference Include="Grpc.Tools" PrivateAssets="all" IncludeAssets="runtime; build; native; contentfiles; analyzers; buildtransitive" />
+    <PackageReference Include="BouncyCastle.Cryptography" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Protobuf Include="EspHomeApi/Proto/*.proto" ProtoRoot="EspHomeApi/Proto" GrpcServices="None" Access="Internal" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\Common\Domovoy.Common\Domovoy.Common.csproj" />
     <ProjectReference Include="..\..\Common\Domovoy.MessageBus\Domovoy.MessageBus.csproj" />
     <ProjectReference Include="..\..\Common\Domovoy.Contracts\Domovoy.Contracts.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Domovoy.IntegrationTests" />
   </ItemGroup>
 </Project>

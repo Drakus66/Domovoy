@@ -2,6 +2,7 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+import axios from 'axios';
 import apiClient from './client';
 
 /**
@@ -85,6 +86,22 @@ export interface UpdateStep {
   detail: string | null;
 }
 
+/** Запись `.applied` топологии на момент снимка. */
+export interface TopologyState {
+  version: number;
+  digest: string;
+  appliedAt: string;
+  release?: string | null;
+  directory?: string | null;
+}
+
+/** Пины образов и топология до прогона — то, к чему вернёт откат этого прогона. */
+export interface RunSnapshot {
+  /** Оверлей пинов «сервис → образ»; null, если оверлея не было вовсе. */
+  pins?: Record<string, string> | null;
+  topology?: { directory: string | null; state: TopologyState | null } | null;
+}
+
 export interface UpdateRun {
   id: string;
   startedAt: string;
@@ -99,6 +116,25 @@ export interface UpdateRun {
   topologyTo: number | null;
   /** Keys the release added to the host .env — worth showing, the owner may want to fill them in. */
   envKeysAdded: string[];
+  /** Снимок до прогона. Нет у прогонов, записанных до появления снимков, и у упавших до preflight. */
+  snapshot?: RunSnapshot | null;
+  /** Для отката: id прогона, к снимку которого откатились. */
+  rollbackOf?: string | null;
+}
+
+/**
+ * Тело 409 службы обновлений: `busy` — уже идёт обновление или откат; `nothing-to-rollback` — нет
+ * успешного прогона, к которому можно вернуться. `error` — готовый текст для человека.
+ */
+export interface UpdatesConflict {
+  status: 'busy' | 'nothing-to-rollback';
+  error: string;
+}
+
+/** 202 на откат: с каким прогоном связан запущенный откат. */
+export interface RollbackStarted {
+  status: 'started';
+  rollbackOf?: string | null;
 }
 
 export const updatesApi = {
@@ -135,6 +171,24 @@ export const updatesApi = {
   history: (): Promise<UpdateRun[]> =>
     apiClient.get<UpdateRun[]>('/api/updates/history').then((r) => r.data),
 
-  rollback: (): Promise<unknown> =>
-    apiClient.post('/api/updates/rollback', null, { timeout: 0 }).then((r) => r.data),
+  rollback: (): Promise<RollbackStarted> =>
+    apiClient.post<RollbackStarted>('/api/updates/rollback', null, { timeout: 0 }).then((r) => r.data),
 };
+
+/** 409 «занято»/«нечего откатывать» с текстом службы; иначе undefined. */
+export function updatesConflict(err: unknown): UpdatesConflict | undefined {
+  if (!axios.isAxiosError(err) || err.response?.status !== 409) return undefined;
+  const data = err.response.data as Partial<UpdatesConflict> | undefined;
+  return data && (data.status === 'busy' || data.status === 'nothing-to-rollback') && typeof data.error === 'string'
+    ? { status: data.status, error: data.error }
+    : undefined;
+}
+
+/** 409 на apply с планом, который не сходится по зависимостям (как ответ /plan с ok=false). */
+export function conflictPlan(err: unknown): UpdatePlan | undefined {
+  if (!axios.isAxiosError(err) || err.response?.status !== 409) return undefined;
+  const data = err.response.data as Partial<UpdatePlan> | undefined;
+  return data && typeof data === 'object' && Array.isArray(data.groups) && typeof data.ok === 'boolean'
+    ? data as UpdatePlan
+    : undefined;
+}

@@ -26,6 +26,14 @@ public class BackupOptions
     public string? PluginSettingsDirectory { get; set; }
 
     /// <summary>
+    /// The ESPHome builder's config directory (<c>./data/esphome</c>, compose profile <c>esphome</c>) when
+    /// mounted into this container: board YAML, <c>secrets.yaml</c> and the builder's git history. Bundled
+    /// under <c>esphome/</c> and restored in place — without the keys in it the boards accept no OTA.
+    /// Empty/missing — the section is simply not bundled.
+    /// </summary>
+    public string? EsphomeConfigDirectory { get; set; }
+
+    /// <summary>
     /// Extra host directories to archive into the bundle (service configs, safety rules, …). Backup-only:
     /// a restore extracts them to a staging folder next to the bundles for manual placement, never over
     /// live files.

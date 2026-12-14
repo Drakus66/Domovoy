@@ -35,6 +35,13 @@ public class Zone
     /// <summary>Optional explicit sort order within the parent; lower comes first.</summary>
     public int Order { get; set; }
 
+    /// <summary>
+    /// Who may control things in this zone (assistant phase 1). Null ⇒ inherited from the parent zone; a tree with
+    /// no record anywhere behaves as before the field existed — every resident, no guests. Written only through
+    /// <c>PUT /api/zones/{id}/access</c>, so the general zone edit cannot wipe it.
+    /// </summary>
+    public Domovoy.Contracts.Home.ZoneAccess? Access { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;

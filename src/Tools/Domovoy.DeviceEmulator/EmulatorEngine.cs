@@ -11,6 +11,7 @@ using Domovoy.DeviceEmulator.Configuration;
 using Domovoy.DeviceEmulator.Devices;
 
 using MQTTnet;
+using MQTTnet.Exceptions;
 using MQTTnet.Protocol;
 
 namespace Domovoy.DeviceEmulator;
@@ -39,6 +40,15 @@ public sealed class EmulatorEngine : IHostedService
     private readonly List<VirtualDevice> _devices;
     private readonly CancellationTokenSource _cts = new();
     private IMqttClient? _client;
+    private MqttClientOptions? _mqttOptions;
+    private string _brokerHost = "localhost";
+    private int _brokerPort = 1883;
+
+    // One (re)connect loop at a time; the startup auto-announce registers every device on the first connection only.
+    private readonly SemaphoreSlim _connectGate = new(1, 1);
+    private volatile bool _initialRegistrationDone;
+    private static readonly TimeSpan InitialBackoff = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// Stable board ("hub") id for this emulator process. The emulator is a single MQTT connection
@@ -336,17 +346,23 @@ public sealed class EmulatorEngine : IHostedService
 
     // ---- IHostedService ---------------------------------------------------
 
-    public async Task StartAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// Starts the simulation and the broker link. The host never waits for the broker: the emulator keeps its UI
+    /// alive while the broker is down, connects with capped backoff and reconnects whenever the link drops. Each
+    /// connection re-subscribes (the session is clean), announces the hub online and re-announces the devices.
+    /// </summary>
+    public Task StartAsync(CancellationToken cancellationToken)
     {
         var parts = _config.MqttBroker.Split(':');
-        var host = parts[0];
-        var port = parts.Length > 1 && int.TryParse(parts[1], out var p) ? p : 1883;
+        _brokerHost = parts[0];
+        _brokerPort = parts.Length > 1 && int.TryParse(parts[1], out var p) ? p : 1883;
 
         _client = new MqttClientFactory().CreateMqttClient();
         _client.ApplicationMessageReceivedAsync += OnMqttMessageAsync;
+        _client.DisconnectedAsync += OnMqttDisconnectedAsync;
 
         var optionsBuilder = new MqttClientOptionsBuilder()
-            .WithTcpServer(host, port)
+            .WithTcpServer(_brokerHost, _brokerPort)
             .WithClientId($"domovoy_emulator_{Guid.NewGuid()}")
             // Board Last-Will: on an ungraceful drop (crash / kill / lost network) the broker publishes
             // hub=offline, which the server fans out to offline every device this emulator fronts — so the
@@ -359,46 +375,126 @@ public sealed class EmulatorEngine : IHostedService
         if (!string.IsNullOrEmpty(_config.MqttUsername))
             optionsBuilder.WithCredentials(_config.MqttUsername, _config.MqttPassword);
 
-        var options = optionsBuilder.Build();
+        _mqttOptions = optionsBuilder.Build();
 
-        try
-        {
-            await _client.ConnectAsync(options, cancellationToken);
-            _logger.LogInformation("Emulator connected to MQTT {Host}:{Port} as user {User}", host, port, _config.MqttUsername);
-            // Announce the board as reachable so a fresh subscriber sees the retained online, mirroring the
-            // Last-Will offline the broker will publish if we drop.
-            await PublishHubStatusAsync(online: true);
-        }
-        catch (Exception ex)
-        {
-            // Keep the web UI alive even if the broker is down/misconfigured — the host must not fail to start.
-            _logger.LogError(ex, "Emulator could not connect to MQTT {Host}:{Port}; running UI-only without the bus.", host, port);
-            return;
-        }
-
-        await _client.SubscribeAsync(
-            new MqttClientSubscribeOptionsBuilder()
-                .WithTopicFilter("domovoy/native/+/set")
-                .WithTopicFilter(NativeProtocol.DiscoverTopic)
-                .Build(),
-            cancellationToken);
-
-        foreach (var device in _devices)
-            await RegisterAsync(device.Id);
-
+        // Neither waits for the broker: the UI and the physics run while the link comes and goes.
+        _ = Task.Run(() => ConnectWithRetryAsync(_cts.Token));
         _ = SimulateLoopAsync(_cts.Token);
         _logger.LogInformation("Emulator started '{Home}' with {Count} virtual devices", _config.HomeName, _devices.Count);
+        return Task.CompletedTask;
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        _cts.Cancel();
+        _cts.Cancel(); // also keeps the disconnect handler from reconnecting
         if (_client is { IsConnected: true })
         {
             foreach (var device in _devices)
                 await PublishAvailabilityAsync(device, online: false);
             await PublishHubStatusAsync(online: false);
             await _client.DisconnectAsync();
+        }
+    }
+
+    // ---- Broker link ------------------------------------------------------
+
+    /// <summary>
+    /// Connects with capped exponential backoff (as Connectivity's AdapterManager does) and restores the session.
+    /// Never throws. One loop at a time: a disconnect raised while one runs waits for it and then finds the link up
+    /// (or goes round itself), and the loop goes round again when the link drops before the session is restored.
+    /// </summary>
+    private async Task ConnectWithRetryAsync(CancellationToken ct)
+    {
+        try { await _connectGate.WaitAsync(ct); }
+        catch (OperationCanceledException) { return; }
+        try
+        {
+            var backoff = InitialBackoff;
+            while (!ct.IsCancellationRequested && _client is { IsConnected: false })
+            {
+                try
+                {
+                    await _client.ConnectAsync(_mqttOptions, ct);
+                    _logger.LogInformation("Emulator connected to MQTT {Host}:{Port} as user {User}",
+                        _brokerHost, _brokerPort, _config.MqttUsername);
+                    await OnConnectedAsync(ct);
+                    if (_client.IsConnected) return;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    // The web UI stays alive while the broker is down or misconfigured; the physics keeps running.
+                    _logger.LogWarning(ex, "Emulator MQTT {Host}:{Port} not available; retrying in {Delay}s",
+                        _brokerHost, _brokerPort, (int)backoff.TotalSeconds);
+                }
+
+                try { await Task.Delay(backoff, ct); }
+                catch (OperationCanceledException) { return; }
+                backoff = TimeSpan.FromSeconds(Math.Min(MaxBackoff.TotalSeconds, backoff.TotalSeconds * 2));
+            }
+        }
+        finally
+        {
+            _connectGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// After every (re)connect: subscribe again (clean session), announce the hub online — mirroring the Last-Will
+    /// offline the broker publishes if we drop — and announce the devices. The first connection registers every
+    /// device (the startup auto-announce); later ones re-announce those still registered, with their state.
+    /// </summary>
+    private async Task OnConnectedAsync(CancellationToken ct)
+    {
+        await _client!.SubscribeAsync(
+            new MqttClientSubscribeOptionsBuilder()
+                .WithTopicFilter("domovoy/native/+/set")
+                .WithTopicFilter(NativeProtocol.DiscoverTopic)
+                .Build(),
+            ct);
+
+        await PublishHubStatusAsync(online: true);
+
+        if (!_initialRegistrationDone)
+        {
+            foreach (var device in _devices)
+                await RegisterAsync(device.Id);
+            _initialRegistrationDone = true;
+            return;
+        }
+
+        foreach (var device in _devices.Where(d => d.Registered))
+        {
+            await AnnounceAsync(device);
+            await PublishStateAsync(device);
+        }
+        _logger.LogInformation("Emulator MQTT session restored: hub online, devices re-announced");
+    }
+
+    private Task OnMqttDisconnectedAsync(MqttClientDisconnectedEventArgs args)
+    {
+        // A failed connect attempt raises this too — the retry loop owns that; so does shutdown.
+        if (!args.ClientWasConnected || _cts.IsCancellationRequested) return Task.CompletedTask;
+
+        _logger.LogWarning("Emulator MQTT link lost ({Reason}); reconnecting…", args.Reason);
+        _ = Task.Run(() => ConnectWithRetryAsync(_cts.Token));
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Publishes when the link is up; while it is down the message is dropped (the reconnect re-announces).</summary>
+    private async Task SendAsync(MqttApplicationMessage message)
+    {
+        if (_client is not { IsConnected: true }) return;
+        try
+        {
+            await _client.PublishAsync(message);
+        }
+        catch (MqttCommunicationException ex)
+        {
+            _logger.LogDebug(ex, "Emulator MQTT publish to {Topic} lost (link down)", message.Topic);
         }
     }
 
@@ -449,12 +545,12 @@ public sealed class EmulatorEngine : IHostedService
         var device = _devices.FirstOrDefault(d => d.Id == deviceId);
         if (device is null || !device.HasCapability(capabilityId)) return false;
 
-        device.SetValue(capabilityId, Clamp(device, capabilityId, Normalize(rawValue)));
+        device.SetValue(capabilityId, Clamp(device, capabilityId, CapabilityValue.Normalize(rawValue)));
 
         // Dragging the outdoor sensor re-centres the drift, so the manual value holds instead of being
         // overwritten by the next physics tick.
         if (_externalConfig is not null && deviceId == _externalConfig.DeviceId
-            && capabilityId == _externalConfig.Capability && TryToDouble(device.State[capabilityId], out var center))
+            && capabilityId == _externalConfig.Capability && CapabilityValue.AsNumber(device.State[capabilityId]) is { } center)
             _externalCenter = center;
 
         await PublishStateAsync(device);
@@ -496,7 +592,7 @@ public sealed class EmulatorEngine : IHostedService
         foreach (var (capId, value) in set)
         {
             if (device.HasCapability(capId))
-                device.SetValue(capId, Clamp(device, capId, Normalize(value)));
+                device.SetValue(capId, Clamp(device, capId, CapabilityValue.Normalize(value)));
         }
 
         await PublishStateAsync(device);
@@ -520,7 +616,7 @@ public sealed class EmulatorEngine : IHostedService
             Capabilities = device.Capabilities
         };
 
-        await _client.PublishAsync(new MqttApplicationMessageBuilder()
+        await SendAsync(new MqttApplicationMessageBuilder()
             .WithTopic(NativeProtocol.AnnounceTopic(device.Id))
             .WithPayload(JsonSerializer.Serialize(announce, AnnounceOptions))
             .WithRetainFlag()
@@ -534,7 +630,7 @@ public sealed class EmulatorEngine : IHostedService
         // Skip the bus while unregistered: a stray state report would re-create the device server-side
         // (the persistence interceptor upserts on state), silently undoing the unregister.
         if (_client is null || !device.Registered) return;
-        await _client.PublishAsync(new MqttApplicationMessageBuilder()
+        await SendAsync(new MqttApplicationMessageBuilder()
             .WithTopic(NativeProtocol.StateTopic(device.Id))
             .WithPayload(JsonSerializer.Serialize(device.State))
             .Build());
@@ -544,7 +640,7 @@ public sealed class EmulatorEngine : IHostedService
     private async Task ClearRetainedAnnounceAsync(VirtualDevice device)
     {
         if (_client is null) return;
-        await _client.PublishAsync(new MqttApplicationMessageBuilder()
+        await SendAsync(new MqttApplicationMessageBuilder()
             .WithTopic(NativeProtocol.AnnounceTopic(device.Id))
             .WithPayload(Array.Empty<byte>())
             .WithRetainFlag()
@@ -554,7 +650,7 @@ public sealed class EmulatorEngine : IHostedService
     private async Task PublishAvailabilityAsync(VirtualDevice device, bool online)
     {
         if (_client is null) return;
-        await _client.PublishAsync(new MqttApplicationMessageBuilder()
+        await SendAsync(new MqttApplicationMessageBuilder()
             .WithTopic(NativeProtocol.AvailabilityTopic(device.Id))
             .WithPayload(online ? NativeProtocol.Online : NativeProtocol.Offline)
             .WithRetainFlag()
@@ -569,7 +665,7 @@ public sealed class EmulatorEngine : IHostedService
     private async Task PublishHubStatusAsync(bool online)
     {
         if (_client is null) return;
-        await _client.PublishAsync(new MqttApplicationMessageBuilder()
+        await SendAsync(new MqttApplicationMessageBuilder()
             .WithTopic(NativeProtocol.HubStatusTopic(_hubId))
             .WithPayload(online ? NativeProtocol.Online : NativeProtocol.Offline)
             .WithRetainFlag()
@@ -626,8 +722,8 @@ public sealed class EmulatorEngine : IHostedService
 
     private static double RandomInRange(Capability cap, Random rng)
     {
-        var min = cap.Attributes.TryGetValue(CapabilityAttributeKeys.Min, out var mn) && TryToDouble(mn, out var lo) ? lo : 0;
-        var max = cap.Attributes.TryGetValue(CapabilityAttributeKeys.Max, out var mx) && TryToDouble(mx, out var hi) ? hi : min + 100;
+        var min = cap.Attributes.TryGetValue(CapabilityAttributeKeys.Min, out var mn) && CapabilityValue.AsNumber(mn) is { } lo ? lo : 0;
+        var max = cap.Attributes.TryGetValue(CapabilityAttributeKeys.Max, out var mx) && CapabilityValue.AsNumber(mx) is { } hi ? hi : min + 100;
         return Math.Round(min + rng.NextDouble() * (max - min), 1);
     }
 
@@ -657,7 +753,7 @@ public sealed class EmulatorEngine : IHostedService
             // bang-bang thermostat (drives on_off) and a proportional/ML controller (drives power) both work.
             var powered = !zone.Heater.HasCapability(CapabilityIds.OnOff)
                           || zone.Heater.State[CapabilityIds.OnOff] is not false;
-            var power = powered && TryToDouble(zone.Heater.State.GetValueOrDefault(zone.PowerCapability), out var pw)
+            var power = powered && CapabilityValue.AsNumber(zone.Heater.State.GetValueOrDefault(zone.PowerCapability)) is { } pw
                 ? Math.Clamp(pw / 100.0, 0, 1)
                 : 0;
 
@@ -692,7 +788,7 @@ public sealed class EmulatorEngine : IHostedService
         foreach (var zone in _co2Zones)
         {
             var fan = FanFraction(zone.Vent, zone.FanCapability, zone.VentSwitchCapability);
-            var current = TryToDouble(zone.Sensor.State.GetValueOrDefault(zone.Co2Capability), out var c) ? c : zone.Min;
+            var current = CapabilityValue.AsNumber(zone.Sensor.State.GetValueOrDefault(zone.Co2Capability)) is { } c ? c : zone.Min;
 
             double next;
             var occupied = zone.Presence is null
@@ -728,7 +824,7 @@ public sealed class EmulatorEngine : IHostedService
         foreach (var zone in _pressureZones)
         {
             var pumpOn = zone.Pump.State.GetValueOrDefault(zone.PumpCapability) is true;
-            var current = TryToDouble(zone.Sensor.State.GetValueOrDefault(zone.PressureCapability), out var p) ? p : zone.Min;
+            var current = CapabilityValue.AsNumber(zone.Sensor.State.GetValueOrDefault(zone.PressureCapability)) is { } p ? p : zone.Min;
 
             var next = current + (pumpOn ? zone.FillRate : -zone.DrainRate);
             next += (_rng.NextDouble() - 0.5) * 2 * zone.Noise;
@@ -744,7 +840,7 @@ public sealed class EmulatorEngine : IHostedService
     {
         if (switchCapability is not null && vent.HasCapability(switchCapability) && vent.State[switchCapability] is false)
             return 0;
-        return TryToDouble(vent.State.GetValueOrDefault(fanCapability), out var f) ? Math.Clamp(f / 100.0, 0, 1) : 0;
+        return CapabilityValue.AsNumber(vent.State.GetValueOrDefault(fanCapability)) is { } f ? Math.Clamp(f / 100.0, 0, 1) : 0;
     }
 
     // ---- Electrical metering (per-device draw → cumulative energy, consumed by Epic 3C accounting) ----
@@ -767,7 +863,7 @@ public sealed class EmulatorEngine : IHostedService
                 m.Device.SetValue(m.PowerCapability, Math.Round(Math.Max(0, shown), 1));
             }
 
-            var prev = TryToDouble(m.Device.State.GetValueOrDefault(m.EnergyCapability), out var e) ? e : 0;
+            var prev = CapabilityValue.AsNumber(m.Device.State.GetValueOrDefault(m.EnergyCapability)) is { } e ? e : 0;
             var next = prev + draw * TickSeconds / 3600.0 / 1000.0; // W·s → kWh
             m.Device.SetValue(m.EnergyCapability, Math.Round(next, 5));
 
@@ -786,7 +882,7 @@ public sealed class EmulatorEngine : IHostedService
 
         var level = 1.0;
         if (!string.IsNullOrEmpty(m.LevelCapability)
-            && TryToDouble(m.Device.State.GetValueOrDefault(m.LevelCapability), out var lv))
+            && CapabilityValue.AsNumber(m.Device.State.GetValueOrDefault(m.LevelCapability)) is { } lv)
             level = Math.Clamp(lv / m.LevelMax, 0, 1);
 
         return Math.Max(m.StandbyWatts, m.RatedWatts * level);
@@ -809,44 +905,18 @@ public sealed class EmulatorEngine : IHostedService
             c.Id,
             c.Kind.ToString(),
             c.Attributes.TryGetValue(CapabilityAttributeKeys.Unit, out var u) ? u?.ToString() : null,
-            c.Attributes.TryGetValue(CapabilityAttributeKeys.Min, out var mn) && TryToDouble(mn, out var lo) ? lo : null,
-            c.Attributes.TryGetValue(CapabilityAttributeKeys.Max, out var mx) && TryToDouble(mx, out var hi) ? hi : null,
+            c.Attributes.TryGetValue(CapabilityAttributeKeys.Min, out var mn) && CapabilityValue.AsNumber(mn) is { } lo ? lo : null,
+            c.Attributes.TryGetValue(CapabilityAttributeKeys.Max, out var mx) && CapabilityValue.AsNumber(mx) is { } hi ? hi : null,
             c.IsWritable)).ToList(),
         d.State);
-
-    private static object? Normalize(object? v) => v switch
-    {
-        JsonElement e => e.ValueKind switch
-        {
-            JsonValueKind.True => true,
-            JsonValueKind.False => false,
-            JsonValueKind.Number => e.GetDouble(),
-            JsonValueKind.String => e.GetString(),
-            _ => null
-        },
-        _ => v
-    };
 
     private static object? Clamp(VirtualDevice device, string capabilityId, object? value)
     {
         var cap = device.FindCapability(capabilityId);
-        if (cap is null || cap.Kind != CapabilityKind.Number || !TryToDouble(value, out var num)) return value;
+        if (cap is null || cap.Kind != CapabilityKind.Number || CapabilityValue.AsNumber(value) is not { } num) return value;
 
-        if (cap.Attributes.TryGetValue(CapabilityAttributeKeys.Min, out var mn) && TryToDouble(mn, out var min)) num = Math.Max(min, num);
-        if (cap.Attributes.TryGetValue(CapabilityAttributeKeys.Max, out var mx) && TryToDouble(mx, out var max)) num = Math.Min(max, num);
+        if (cap.Attributes.TryGetValue(CapabilityAttributeKeys.Min, out var mn) && CapabilityValue.AsNumber(mn) is { } min) num = Math.Max(min, num);
+        if (cap.Attributes.TryGetValue(CapabilityAttributeKeys.Max, out var mx) && CapabilityValue.AsNumber(mx) is { } max) num = Math.Min(max, num);
         return num;
-    }
-
-    private static bool TryToDouble(object? v, out double result)
-    {
-        switch (v)
-        {
-            case double d: result = d; return true;
-            case float f: result = f; return true;
-            case int i: result = i; return true;
-            case long l: result = l; return true;
-            case string s when double.TryParse(s, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var r): result = r; return true;
-            default: result = 0; return false;
-        }
     }
 }

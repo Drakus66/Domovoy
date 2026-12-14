@@ -2,16 +2,18 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Alert, Box, Button, IconButton, InputAdornment, Stack, TextField, Typography,
+  Box, Button, IconButton, InputAdornment, Stack, TextField, Typography,
 } from '@mui/material';
 import SaveRoundedIcon from '@mui/icons-material/SaveRounded';
 import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import ScheduleRoundedIcon from '@mui/icons-material/ScheduleRounded';
-import { settingsApi, type TariffZone } from '../../api/settings';
+import { settingsApi, type TariffSettings, type TariffZone } from '../../api/settings';
+import { useSettingsDocument } from './useSettingsDocument';
+import SettingsDocumentAlerts from './SettingsDocumentAlerts';
 
 const pad = (n: number) => n.toString().padStart(2, '0');
 const minutesToTime = (m: number) => `${pad(Math.floor((m % 1440) / 60))}:${pad(m % 60)}`;
@@ -31,21 +33,17 @@ export default function TariffEditor() {
   const [currency, setCurrency] = useState('₽');
   const [defaultPrice, setDefaultPrice] = useState(0);
   const [zones, setZones] = useState<TariffZone[]>([]);
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    settingsApi.getTariff()
-      .then((s) => {
-        setCurrency(s.currency || '₽');
-        setDefaultPrice(s.defaultPrice ?? 0);
-        setZones(s.zones ?? []);
-      })
-      .catch(() => { /* keep defaults; a save creates the document */ });
-  }, []);
-
-  const touched = () => setSaved(false);
+  const doc = useSettingsDocument<TariffSettings>(
+    settingsApi.getTariff,
+    () => settingsApi.saveTariff({ currency: currency.trim() || '₽', defaultPrice, zones }),
+    (s) => {
+      setCurrency(s.currency || '₽');
+      setDefaultPrice(s.defaultPrice ?? 0);
+      setZones(s.zones ?? []);
+    },
+  );
+  const { touched } = doc;
   const mapZones = (fn: (z: TariffZone, i: number) => TariffZone) => { setZones((zs) => zs.map(fn)); touched(); };
 
   const addZone = () => { setZones((zs) => [...zs, { name: '', pricePerKwh: 0, intervals: [] }]); touched(); };
@@ -61,25 +59,11 @@ export default function TariffEditor() {
     mapZones((z, idx) =>
       idx === zi ? { ...z, intervals: z.intervals.map((iv, j) => (j === ii ? { ...iv, ...patch } : iv)) } : z);
 
-  const save = async () => {
-    setSaving(true); setError(null); setSaved(false);
-    try {
-      const s = await settingsApi.saveTariff({ currency: currency.trim() || '₽', defaultPrice, zones });
-      setCurrency(s.currency); setDefaultPrice(s.defaultPrice); setZones(s.zones);
-      setSaved(true);
-    } catch {
-      setError(t('errors.save'));
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const per = `${currency}/${t('tariff.kwh')}`;
 
   return (
     <Stack spacing={2}>
-      {saved && <Alert severity="success" onClose={() => setSaved(false)}>{t('tariff.saved')}</Alert>}
-      {error && <Alert severity="warning" onClose={() => setError(null)}>{error}</Alert>}
+      <SettingsDocumentAlerts doc={doc} savedText={t('tariff.saved')} />
 
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
         <TextField
@@ -154,7 +138,7 @@ export default function TariffEditor() {
       </Box>
 
       <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
-        <Button variant="contained" startIcon={<SaveRoundedIcon />} onClick={save} disabled={saving}>
+        <Button variant="contained" startIcon={<SaveRoundedIcon />} onClick={doc.save} disabled={doc.saving || !doc.canSave}>
           {t('tariff.save')}
         </Button>
       </Box>

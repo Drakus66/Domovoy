@@ -9,7 +9,8 @@ import {
 } from '@mui/material';
 import { useTranslation } from 'react-i18next';
 import { Link, useLocation } from 'react-router-dom';
-import { pendingProposals as pendingProposalsResource } from '../../store/liveData';
+import { pendingProposals as pendingProposalsResource, zigbeeAdapter } from '../../store/liveData';
+import { isZigbeeInUse } from '../../api/zigbee';
 import MenuIcon from '@mui/icons-material/Menu';
 import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded';
 import SpaceDashboardRoundedIcon from '@mui/icons-material/SpaceDashboardRounded';
@@ -93,6 +94,11 @@ function NavList({ onNavigate }: { onNavigate?: () => void }) {
   // Epic 3I: постоянно видимый признак, что слой интеллекта что-то поставил в очередь.
   // Значение из общего слоя — тот же список читают очаг в шапке, дайджест и рельса.
   const pending = pendingProposalsResource.use().data?.length ?? 0;
+  // «Zigbee» появляется, когда есть координатор: стик вставили (или выбран и вынут), Z2M работает. Точка на
+  // иконке — воткнут стик, который ждёт подтверждения владельца.
+  const zigbee = zigbeeAdapter.use().data;
+  const zigbeeVisible = isZigbeeInUse(zigbee);
+  const zigbeeNeedsAttention = zigbee?.state === 'candidate' || zigbee?.state === 'failed';
   const activeGroup = navGroups.find((g) => g.items.some((i) => i.path === location.pathname))?.key;
   // Start with the active section open; the user can toggle any section freely afterwards.
   const [open, setOpen] = useState<Record<string, boolean>>(
@@ -120,7 +126,7 @@ function NavList({ onNavigate }: { onNavigate?: () => void }) {
             </ListItemButton>
             <Collapse in={expanded} timeout="auto">
               <List disablePadding>
-                {group.items.map((item) => {
+                {group.items.filter((item) => item.key !== 'zigbee' || zigbeeVisible).map((item) => {
                   const selected = location.pathname === item.path;
                   return (
                     <ListItem key={item.path} disablePadding sx={{ mb: 0.25 }}>
@@ -144,6 +150,8 @@ function NavList({ onNavigate }: { onNavigate?: () => void }) {
                         <ListItemIcon sx={{ minWidth: 34, color: 'text.secondary' }}>
                           {item.key === 'proposals' && pending > 0 ? (
                             <Badge badgeContent={pending} color="primary">{item.icon}</Badge>
+                          ) : item.key === 'zigbee' && zigbeeNeedsAttention ? (
+                            <Badge variant="dot" color={zigbee?.state === 'failed' ? 'error' : 'warning'}>{item.icon}</Badge>
                           ) : item.icon}
                         </ListItemIcon>
                         <ListItemText

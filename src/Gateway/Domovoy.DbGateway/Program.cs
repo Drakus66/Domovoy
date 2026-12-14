@@ -7,25 +7,21 @@ namespace Domovoy.DbGateway;
 using Config;
 using Domovoy.DbGateway.Serializers;
 using Endpoints;
-using MessageBus;
 using MongoDB.Bson.Serialization;
-using MongoDB.Bson.Serialization.Serializers;
 using MongoDB.Driver;
 using Prometheus;
-using Serilog;
 
-using Domovoy.Common.Logging;
+using Domovoy.Common.Hosting;
 
 internal static class Program
 {
-    static void Main(string[] args)
-    {
-        SerilogBootstrap.Initialize("DbGateway");
-
-        try
+    static Task<int> Main(string[] args) => DomovoyHost.RunAsync(args, "DbGateway", async args =>
         {
             var builder = WebApplication.CreateBuilder(args);
-            builder.Host.ConfigureSerilog();
+            // Bus (without the section binding the connection silently falls back to the user/user defaults —
+            // invisible in dev, whose .env uses exactly those, fatal on any real install) and UI-issued restart.
+            // No standalone metrics server: /metrics is served on :8080 (MapMetrics below).
+            builder.AddDomovoyService("db-gateway", o => o.MetricsPort = null);
 
             // Explicitly configure URLs to listen on port 8080
             builder.WebHost.ConfigureKestrel(options =>
@@ -37,14 +33,9 @@ internal static class Program
             var mongoDbSettings = builder.Configuration.GetSection("MongoDb").Get<MongoDbSettings>()
                                   ?? throw new InvalidOperationException("MongoDB settings are not configured");
 
-            // Configure MongoDB serializer to handle JsonElement
-            var objectSerializer = new ObjectSerializer();
-            BsonSerializer.RegisterSerializer(objectSerializer);
-            
-            // Allow JsonElement serialization with custom serializer
+            // Object-typed values (JsonElement from HTTP and the bus, maps, lists) are stored as plain BSON —
+            // see PlainBson. The driver's default ObjectSerializer is left as it is.
             BsonSerializer.RegisterSerializer(new JsonElementSerializer());
-            
-            // Register custom dictionary serializer that can handle JsonElement values
             BsonSerializer.RegisterSerializer(new JsonObjectDictionarySerializer());
 
             builder.Services.AddSingleton<IMongoClient>(sp =>
@@ -62,6 +53,15 @@ internal static class Program
             // subscribed to is ordinary domain state, not a special case.
             builder.Services.AddSingleton<Stores.IUpdateStore, Stores.Mongo.MongoUpdateStore>();
 
+            // Assistant tokens (assistant phase 1) — the same seam; the store keeps only the secret's hash.
+            builder.Services.AddSingleton<Stores.IAssistantTokenStore, Stores.Mongo.MongoAssistantTokenStore>();
+
+            // Firmware inventory (Epic 4O phase 1) — the same seam; filled from the bus by its consumer.
+            builder.Services.AddSingleton<Stores.IFirmwareStore, Stores.Mongo.MongoFirmwareStore>();
+
+            // ESPHome native-API boards and their keys (Epic 4Q, Ш3) — the same seam.
+            builder.Services.AddSingleton<Stores.IEspHomeApiBoardStore, Stores.Mongo.MongoEspHomeApiBoardStore>();
+
             // Telemetry data-platform options (retention; roadmap Epic 1B).
             builder.Services.Configure<Config.TelemetryOptions>(
                 builder.Configuration.GetSection(Config.TelemetryOptions.SectionName));
@@ -72,14 +72,14 @@ internal static class Program
             builder.Services.AddSingleton<Services.BackupService>();
             builder.Services.AddHostedService<Services.BackupScheduler>();
 
-            // Configure RabbitMQ. Without the section binding the connection silently falls back to the
-            // user/user defaults — invisible in dev (whose .env uses exactly those), fatal on any real install.
-            builder.Services.Configure<RabbitMqConfig>(builder.Configuration.GetSection("RabbitMQ"));
-            builder.Services.AddSingleton<IMessageBus, RabbitMqConnection>();
-            builder.Services.AddSystemControl("db-gateway"); // UI-issued restart (self-stop → restart policy)
+            // Every secondary index of the database, from one list (retried until Mongo answers).
+            builder.Services.AddHostedService<Services.IndexInitializer>();
 
             // Add EventInterceptor as a hosted service
             builder.Services.AddHostedService<Services.EventInterceptor>();
+            builder.Services.AddHostedService<Services.FirmwareInventoryConsumer>();
+            // Collector of the house journal: log batches from services without their own way into Mongo (plugin logs Л2).
+            builder.Services.AddHostedService<Services.OpsLogConsumer>();
 
             // Backstop that expires silent native devices (missed offline signal / stale-after-restart).
             builder.Services.AddHostedService<Services.DeviceLivenessWatchdog>();
@@ -134,10 +134,9 @@ internal static class Program
 
             // Fold the legacy Epic 3C energy role into the per-device energy profile (Epic 3C-D). Idempotent
             // and best-effort, so it stays harmless on every later start.
-            Services.EnergyProfileMigration.RunAsync(
+            await Services.EnergyProfileMigration.RunAsync(
                 app.Services.GetRequiredService<IMongoDatabase>(),
-                app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("EnergyProfileMigration"))
-                .GetAwaiter().GetResult();
+                app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("EnergyProfileMigration"));
 
             // Map endpoints
             app.MapCapabilityDeviceEndpoints();
@@ -166,6 +165,9 @@ internal static class Program
             app.MapDashboardEndpoints();
             app.MapBackupEndpoints();
             app.MapUpdateSettingsEndpoints();
+            app.MapAssistantTokenEndpoints();
+            app.MapFirmwareEndpoints();
+            app.MapEspHomeApiBoardEndpoints();
             app.MapMetrics();
 
             // Health check endpoint
@@ -173,15 +175,6 @@ internal static class Program
                 .WithName("Health")
                 .WithOpenApi();
 
-            app.Run();
-        }
-        catch (Exception ex)
-        {
-            Log.Fatal(ex, "Host terminated unexpectedly");
-        }
-        finally
-        {
-            Log.CloseAndFlush();
-        }
-    }
+            await app.RunAsync();
+        });
 }

@@ -76,7 +76,7 @@ export interface CapabilityDevice {
  */
 export const DEVICE_ARCHETYPES_FALLBACK = [
   'light', 'switch', 'thermostat', 'climate_sensor', 'motion', 'contact',
-  'lock', 'valve', 'energy_meter', 'sensor', 'control_block', 'sun', 'clock', 'calendar',
+  'lock', 'gate', 'alarm', 'valve', 'energy_meter', 'sensor', 'control_block', 'sun', 'clock', 'calendar',
   'tariff', 'person', 'presence', 'unknown',
 ];
 

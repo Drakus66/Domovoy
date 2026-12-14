@@ -2,7 +2,11 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+
+using Domovoy.Common.Versioning;
 
 namespace Domovoy.PluginSupervisor.Plugins;
 
@@ -21,6 +25,9 @@ namespace Domovoy.PluginSupervisor.Plugins;
 /// <list type="bullet">
 ///   <item>never seeded → install it (fresh house gets the first-party set);</item>
 ///   <item>seeded, folder present, image carries a newer version → refresh in place;</item>
+///   <item>seeded, folder present, same version but a different build → refresh in place. Versions in
+///   <c>plugin.json</c> are bumped by hand, and a fix shipped without the bump would otherwise never reach the
+///   house: the build is told apart by a content hash of the published folder (<see cref="StampFile"/>);</item>
 ///   <item>seeded, folder gone → the operator uninstalled it; leave it gone.</item>
 /// </list>
 /// <para>Otherwise "uninstall" would mean "until the next restart", which is not an uninstall.</para>
@@ -31,6 +38,12 @@ public static class BuiltInPluginSeeder
     public const string DefaultSourceDirectory = "/app/builtin-plugins";
 
     private const string StateFile = ".builtin-state.json";
+
+    /// <summary>
+    /// Content hash of the build laid out in a plugin folder. Written next to the plugin (inside a folder that is
+    /// host state — ignored by git in the dev checkout), so the state file keeps its old shape.
+    /// </summary>
+    public const string StampFile = ".builtin-stamp";
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -65,11 +78,24 @@ public static class BuiltInPluginSeeder
             var target = Path.Combine(pluginsRoot, id);
             var installed = Directory.Exists(target) ? VersionOf(target) : null;
 
-            if (!ShouldSeed(state.ContainsKey(id), installed, available)) continue;
+            string? stamp;
+            try
+            {
+                stamp = ContentStamp(source);
+            }
+            catch (Exception ex)
+            {
+                // Without a stamp only the version decides — exactly the behaviour before stamps existed.
+                logger.LogWarning(ex, "Не удалось вычислить штамп встроенного плагина {Id}", id);
+                stamp = null;
+            }
+
+            if (!ShouldSeed(state.ContainsKey(id), installed, available, ReadStamp(target), stamp)) continue;
 
             try
             {
                 CopyOver(source, target);
+                if (stamp is not null) File.WriteAllText(Path.Combine(target, StampFile), stamp);
                 state[id] = available;
                 seeded.Add(id);
                 logger.LogInformation(
@@ -89,37 +115,61 @@ public static class BuiltInPluginSeeder
     }
 
     /// <summary>The delivery-vs-uninstall rule, isolated so it can be stated once and tested directly.</summary>
-    public static bool ShouldSeed(bool seenBefore, string? installed, string available)
+    public static bool ShouldSeed(
+        bool seenBefore, string? installed, string available,
+        string? installedStamp = null, string? availableStamp = null)
     {
         if (!seenBefore) return true;                 // свежий дом — раскладываем первопартийный набор
         if (installed is null) return false;          // владелец удалил плагин — это его решение
-        return IsNewer(available, installed);
+        if (IsNewer(available, installed)) return true;
+        if (IsNewer(installed, available)) return false; // откат образа супервизора не понижает плагин
+
+        // Та же версия: решает штамп сборки. Нет штампа у образа — сравнивать нечем, ничего не трогаем.
+        return availableStamp is not null && !string.Equals(installedStamp, availableStamp, StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// Numeric-segment comparison, enough for the <c>MAJOR.MINOR.PATCH</c> manifests actually ship with.
-    /// An unparseable segment sorts as 0 rather than throwing — a malformed version must not stop delivery.
+    /// SemVer precedence — the same <see cref="SemVerComparer"/> the updater orders images by: a pre-release sorts
+    /// below its release, build metadata is ignored, an unparseable segment sorts as 0 rather than throwing.
     /// </summary>
-    public static bool IsNewer(string candidate, string current)
-    {
-        var a = Segments(candidate);
-        var b = Segments(current);
+    public static bool IsNewer(string candidate, string current) => SemVerComparer.IsNewer(candidate, current);
 
-        for (var i = 0; i < Math.Max(a.Length, b.Length); i++)
+    /// <summary>
+    /// SHA-256 over every file of a published plugin folder: relative path and bytes, in a stable order. Two
+    /// builds that differ in any file differ here, whatever their <c>plugin.json</c> says.
+    /// </summary>
+    public static string ContentStamp(string folder)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var files = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
+            .Select(f => (Full: f, Relative: Path.GetRelativePath(folder, f).Replace('\\', '/')))
+            .Where(f => f.Relative != StampFile)
+            .OrderBy(f => f.Relative, StringComparer.Ordinal);
+
+        var buffer = new byte[81920];
+        foreach (var (full, relative) in files)
         {
-            var x = i < a.Length ? a[i] : 0;
-            var y = i < b.Length ? b[i] : 0;
-            if (x != y) return x > y;
+            hash.AppendData(Encoding.UTF8.GetBytes(relative + "\n"));
+            using var stream = File.OpenRead(full);
+            int read;
+            while ((read = stream.Read(buffer, 0, buffer.Length)) > 0) hash.AppendData(buffer, 0, read);
         }
 
-        return false;
+        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
     }
 
-    private static int[] Segments(string version) => version
-        .Split('-', '+')[0]
-        .Split('.')
-        .Select(s => int.TryParse(s, out var n) ? n : 0)
-        .ToArray();
+    private static string? ReadStamp(string pluginFolder)
+    {
+        try
+        {
+            var path = Path.Combine(pluginFolder, StampFile);
+            return File.Exists(path) ? File.ReadAllText(path).Trim() : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     private static string? VersionOf(string pluginFolder)
     {
@@ -168,7 +218,7 @@ public static class BuiltInPluginSeeder
             // rather than "nothing": the conservative direction here is to do less, not more.
             logger.LogWarning(ex, "Состояние встроенных плагинов нечитаемо — считаем всё уже разложенным");
             return Directory.EnumerateDirectories(pluginsRoot)
-                .ToDictionary(Path.GetFileName!, d => VersionOf(d) ?? "0", StringComparer.Ordinal);
+                .ToDictionary(d => Path.GetFileName(d), d => VersionOf(d) ?? "0", StringComparer.Ordinal);
         }
     }
 

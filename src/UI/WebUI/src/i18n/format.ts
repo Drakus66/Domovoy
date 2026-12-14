@@ -42,3 +42,34 @@ export function fmtRelativeShort(value: string | number | Date): string {
   if (hour < 24) return i18n.t('common:relative.hour', { n: hour });
   return i18n.t('common:relative.day', { n: Math.round(hour / 24) });
 }
+
+export interface FormatValueOptions {
+  /** Текст для пустого значения (null, undefined, ''). По умолчанию «—». */
+  empty?: string;
+  /** Ключи i18n для логических значений; по умолчанию «вкл»/«выкл» (`common:status.on/off`). */
+  trueKey?: string;
+  falseKey?: string;
+  /** Единица измерения для чисел (округление до десятых). */
+  unit?: string | null;
+}
+
+/**
+ * Значение состояния/команды для показа человеку — одно правило на весь интерфейс (раньше четыре
+ * копии с расхождениями в мелочах): пустое — «—», логическое — «вкл»/«выкл», число — до десятых с
+ * единицей, остальное — строкой.
+ */
+export function formatValue(v: unknown, options: FormatValueOptions = {}): string {
+  const { empty = '—', trueKey = 'common:status.on', falseKey = 'common:status.off', unit } = options;
+  if (v === null || v === undefined || v === '') return empty;
+  if (typeof v === 'boolean') return i18n.t(v ? trueKey : falseKey);
+  if (typeof v === 'number' && unit !== undefined) {
+    const rounded = Math.round(v * 10) / 10;
+    return `${rounded}${unit ? ` ${unit}` : ''}`;
+  }
+  // Составные значения (цвет {r,g,b}, {x,y}, массивы) шлюз отдаёт объектом: показываем их JSON,
+  // а не «[object Object]».
+  if (typeof v === 'object') {
+    try { return JSON.stringify(v); } catch { return empty; }
+  }
+  return String(v);
+}

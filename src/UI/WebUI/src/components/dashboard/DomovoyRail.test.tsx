@@ -32,7 +32,7 @@ function seed(opts: { proposals?: unknown[]; onApprove?: () => void } = {}) {
 }
 
 const renderRail = () =>
-  render(<MemoryRouter><DomovoyRail devices={[]} /></MemoryRouter>);
+  render(<MemoryRouter><DomovoyRail /></MemoryRouter>);
 
 describe('DomovoyRail (dashboard rail)', () => {
   beforeEach(() => seed());

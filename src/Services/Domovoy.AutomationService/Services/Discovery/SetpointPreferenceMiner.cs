@@ -5,6 +5,7 @@
 using System.Text.Json;
 
 using Domovoy.AutomationService.Configuration;
+using Domovoy.Contracts.Capabilities;
 
 namespace Domovoy.AutomationService.Services.Discovery;
 
@@ -167,18 +168,11 @@ public static class SetpointPreferenceMiner
         return ($"{fromH:00}:00", toH >= 24 ? "23:59" : $"{toH:00}:00");
     }
 
+    // A setpoint reading: a number or a numeric string — a flag (true/false) is not a setpoint.
     private static bool TryNumber(JsonElement? value, out double v)
     {
-        v = 0;
-        if (value is not { } e) return false;
-        return e.ValueKind switch
-        {
-            JsonValueKind.Number when e.TryGetDouble(out var d) => Set(d, out v),
-            JsonValueKind.String when double.TryParse(e.GetString(),
-                System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var dp) => Set(dp, out v),
-            _ => false,
-        };
-
-        static bool Set(double d, out double outV) { outV = d; return true; }
+        var number = value is { ValueKind: JsonValueKind.Number or JsonValueKind.String } e ? CapabilityValue.AsNumber(e) : null;
+        v = number ?? 0;
+        return number.HasValue;
     }
 }

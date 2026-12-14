@@ -163,6 +163,35 @@ Domovoy.Contracts.Automations.VariableType
   method System.String ToString(System.String format, System.IFormatProvider provider)
   method System.TypeCode GetTypeCode()
 
+Domovoy.Contracts.Ble.BleAdvertisementV1
+  ctor (System.String Address, System.Int32 AddressType, System.Int32 Rssi, System.Int32 Count, System.String Data)
+  method Domovoy.Contracts.Ble.BleAdvertisementV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Ble.BleAdvertisementV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.String& Address, System.Int32& AddressType, System.Int32& Rssi, System.Int32& Count, System.String& Data)
+  prop System.Int32 AddressType { get set }
+  prop System.Int32 Count { get set }
+  prop System.Int32 Rssi { get set }
+  prop System.String Address { get set }
+  prop System.String Data { get set }
+
+Domovoy.Contracts.Ble.BleAdvertisementsReportedV1
+  ctor (System.String ProxyMac, System.Guid ProxyDeviceId, System.DateTime WindowUtc, System.Int32 WindowMs, System.Collections.Generic.IReadOnlyList<Domovoy.Contracts.Ble.BleAdvertisementV1> Items, System.Int32 Dropped)
+  method Domovoy.Contracts.Ble.BleAdvertisementsReportedV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Ble.BleAdvertisementsReportedV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.String& ProxyMac, System.Guid& ProxyDeviceId, System.DateTime& WindowUtc, System.Int32& WindowMs, System.Collections.Generic.IReadOnlyList`1[[Domovoy.Contracts.Ble.BleAdvertisementV1, Domovoy.Contracts, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null]]& Items, System.Int32& Dropped)
+  prop System.Collections.Generic.IReadOnlyList<Domovoy.Contracts.Ble.BleAdvertisementV1> Items { get set }
+  prop System.DateTime WindowUtc { get set }
+  prop System.Guid ProxyDeviceId { get set }
+  prop System.Int32 Dropped { get set }
+  prop System.Int32 WindowMs { get set }
+  prop System.String ProxyMac { get set }
+
 Domovoy.Contracts.Blocks.BlockLayout
   ctor ()
   prop System.Double X { get set }
@@ -281,6 +310,13 @@ Domovoy.Contracts.Capabilities.CapabilityKind
   method System.String ToString(System.String format, System.IFormatProvider provider)
   method System.TypeCode GetTypeCode()
 
+Domovoy.Contracts.Capabilities.CapabilityValue
+  method System.Nullable<System.Boolean> AsBool(System.Object value)
+  method System.Nullable<System.Double> AsNumber(System.Object value)
+  method System.Object FromJson(System.Text.Json.JsonElement e)
+  method System.Object Normalize(System.Object value)
+  method System.String AsString(System.Object value)
+
 Domovoy.Contracts.Capabilities.WellKnownCapabilities
   method Domovoy.Contracts.Capabilities.Capability AnyoneHome()
   method Domovoy.Contracts.Capabilities.Capability Battery()
@@ -324,13 +360,18 @@ Domovoy.Contracts.Devices.CapabilityState
   method Domovoy.Contracts.Devices.CapabilityState Set(System.String capabilityId, System.Object value)
   prop System.Collections.Generic.IReadOnlyDictionary<System.String, System.Object> Values { get }
 
+Domovoy.Contracts.Devices.CoreDeviceSources
+  field System.Collections.Generic.IReadOnlySet<System.String> All
+
 Domovoy.Contracts.Devices.DeviceArchetypes
+  const System.String Alarm = "alarm"
   const System.String Calendar = "calendar"
   const System.String ClimateSensor = "climate_sensor"
   const System.String Clock = "clock"
   const System.String Contact = "contact"
   const System.String ControlBlock = "control_block"
   const System.String EnergyMeter = "energy_meter"
+  const System.String Gate = "gate"
   const System.String Light = "light"
   const System.String Lock = "lock"
   const System.String Motion = "motion"
@@ -380,6 +421,89 @@ Domovoy.Contracts.Devices.DeviceIdentity
   prop System.String HardwareId { get set }
   prop System.String StateTopic { get set }
 
+Domovoy.Contracts.EspHome.EspHomeApiBoardStates
+  const System.String ApiVersionMismatch = "api_version_mismatch"
+  const System.String Connected = "connected"
+  const System.String Connecting = "connecting"
+  const System.String Found = "found"
+  const System.String KeyRejected = "key_rejected"
+  const System.String NeedsKey = "needs_key"
+  const System.String NotSupported = "not_supported"
+  const System.String ProvisioningClosed = "provisioning_closed"
+  const System.String Unreachable = "unreachable"
+  const System.String WrongBoard = "wrong_board"
+  field System.Collections.Generic.IReadOnlyList<System.String> All
+
+Domovoy.Contracts.EspHome.EspHomeApiBoardsChangedV1
+  ctor (System.String Mac)
+  method Domovoy.Contracts.EspHome.EspHomeApiBoardsChangedV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.EspHome.EspHomeApiBoardsChangedV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.String& Mac)
+  prop System.String Mac { get set }
+
+Domovoy.Contracts.EspHome.EspHomeApiEncryption
+  const System.String KeySet = "key_set"
+  const System.String None = "none"
+  const System.String Unknown = "unknown"
+  const System.String ZeroPsk = "zero_psk"
+  field System.Collections.Generic.IReadOnlyList<System.String> All
+
+Domovoy.Contracts.EspHome.EspHomeApiFoundBy
+  const System.String DialBack = "dialback"
+  const System.String Manual = "manual"
+  const System.String Mdns = "mdns"
+  const System.String Mqtt = "mqtt"
+  field System.Collections.Generic.IReadOnlyList<System.String> All
+
+Domovoy.Contracts.EspHome.EspHomeApiKeySources
+  const System.String Entered = "entered"
+  const System.String Provisioned = "provisioned"
+
+Domovoy.Contracts.Firmware.FirmwareInventoryReportedV1
+  ctor (Domovoy.Contracts.Firmware.FirmwareTargetV1 Target)
+  method Domovoy.Contracts.Firmware.FirmwareInventoryReportedV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Firmware.FirmwareInventoryReportedV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(Domovoy.Contracts.Firmware.FirmwareTargetV1& Target)
+  prop Domovoy.Contracts.Firmware.FirmwareTargetV1 Target { get set }
+
+Domovoy.Contracts.Firmware.FirmwareTargetIds
+  method System.String EspHome(System.String mac)
+  method System.String Mqtt(System.String deviceKey)
+  method System.String Native(System.String hubId)
+  method System.String NormalizeMac(System.String mac)
+  method System.String Zigbee(System.String ieee)
+
+Domovoy.Contracts.Firmware.FirmwareTargetV1
+  ctor ()
+  method Domovoy.Contracts.Firmware.FirmwareTargetV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Firmware.FirmwareTargetV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  prop System.Boolean Sleepy { get set }
+  prop System.Collections.Generic.IReadOnlyList<System.Guid> DeviceIds { get set }
+  prop System.String AdapterSource { get set }
+  prop System.String Address { get set }
+  prop System.String AvailableVersion { get set }
+  prop System.String Board { get set }
+  prop System.String ChipFamily { get set }
+  prop System.String FrameworkVersion { get set }
+  prop System.String InstalledVersion { get set }
+  prop System.String Name { get set }
+  prop System.String TargetId { get set }
+  prop System.String UpdateMethod { get set }
+
+Domovoy.Contracts.Firmware.FirmwareUpdateMethods
+  const System.String Manual = "manual"
+  const System.String Ota = "ota"
+  const System.String Unknown = "unknown"
+
 Domovoy.Contracts.Home.CalendarSettings
   const System.String SingletonId = "current"
   ctor ()
@@ -398,6 +522,29 @@ Domovoy.Contracts.Home.EnergyModel
   method System.Double Accumulate(System.Double kwh, System.Double powerW, System.TimeSpan elapsed)
   method System.Double EstimatePowerW(System.Double maxPowerW, System.Double minPowerW, System.Double standbyPowerW, System.Boolean isOn, System.Nullable<System.Double> scalePercent)
   method System.Nullable<System.Double> DefaultPowerW(System.String archetype)
+
+Domovoy.Contracts.Home.HomeModeUpdate
+  ctor (System.String Mode, System.String Source)
+  method Domovoy.Contracts.Home.HomeModeUpdate <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Home.HomeModeUpdate other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.String& Mode, System.String& Source)
+  prop System.String Mode { get set }
+  prop System.String Source { get set }
+
+Domovoy.Contracts.Home.HomeModeView
+  ctor (System.String Mode, System.String Source, System.DateTime UpdatedAt)
+  method Domovoy.Contracts.Home.HomeModeView <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Home.HomeModeView other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.String& Mode, System.String& Source, System.DateTime& UpdatedAt)
+  prop System.DateTime UpdatedAt { get set }
+  prop System.String Mode { get set }
+  prop System.String Source { get set }
 
 Domovoy.Contracts.Home.LoadManagementSettings
   const System.String SingletonId = "current"
@@ -516,6 +663,86 @@ Domovoy.Contracts.Home.WellKnownPowerSources
   const System.String Solar = "solar"
   field System.Collections.Generic.IReadOnlyList<System.String> All
 
+Domovoy.Contracts.Home.ZoneAccess
+  ctor ()
+  prop Domovoy.Contracts.Home.ZoneAccess Default { get }
+  prop System.Boolean AllowGuests { get set }
+  prop System.Collections.Generic.List<System.String> UserIds { get set }
+  prop System.String Residents { get set }
+
+Domovoy.Contracts.Home.ZoneResidents
+  const System.String All = "all"
+  const System.String Selected = "selected"
+  method System.Boolean IsKnown(System.String value)
+
+Domovoy.Contracts.Home.ZoneView
+  ctor (System.String Id, System.String Name, System.String ParentZoneId, System.String Kind, System.Int32 Order, Domovoy.Contracts.Home.ZoneAccess Access)
+  method Domovoy.Contracts.Home.ZoneView <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Home.ZoneView other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.String& Id, System.String& Name, System.String& ParentZoneId, System.String& Kind, System.Int32& Order, Domovoy.Contracts.Home.ZoneAccess& Access)
+  prop Domovoy.Contracts.Home.ZoneAccess Access { get set }
+  prop System.Int32 Order { get set }
+  prop System.String Id { get set }
+  prop System.String Kind { get set }
+  prop System.String Name { get set }
+  prop System.String ParentZoneId { get set }
+
+Domovoy.Contracts.Lan.LanServiceSeenV1
+  ctor (System.String ServiceType, System.String Instance, System.String HostName, System.Collections.Generic.IReadOnlyList<System.String> Addresses, System.Int32 Port, System.Collections.Generic.IReadOnlyDictionary<System.String, System.String> Txt, System.DateTime SeenUtc, System.Boolean Gone)
+  method Domovoy.Contracts.Lan.LanServiceSeenV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Lan.LanServiceSeenV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.String& ServiceType, System.String& Instance, System.String& HostName, System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib, Version=9.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]& Addresses, System.Int32& Port, System.Collections.Generic.IReadOnlyDictionary`2[[System.String, System.Private.CoreLib, Version=9.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e],[System.String, System.Private.CoreLib, Version=9.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]& Txt, System.DateTime& SeenUtc, System.Boolean& Gone)
+  prop System.Boolean Gone { get set }
+  prop System.Collections.Generic.IReadOnlyDictionary<System.String, System.String> Txt { get set }
+  prop System.Collections.Generic.IReadOnlyList<System.String> Addresses { get set }
+  prop System.DateTime SeenUtc { get set }
+  prop System.Int32 Port { get set }
+  prop System.String HostName { get set }
+  prop System.String Instance { get set }
+  prop System.String ServiceType { get set }
+
+Domovoy.Contracts.Lan.LanServiceTypes
+  const System.String EspHome = "_esphomelib._tcp"
+
+Domovoy.Contracts.Logging.OpsLogBatchV1
+  ctor (System.Collections.Generic.IReadOnlyList<Domovoy.Contracts.Logging.OpsLogRecordV1> Records)
+  method Domovoy.Contracts.Logging.OpsLogBatchV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Logging.OpsLogBatchV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.Collections.Generic.IReadOnlyList`1[[Domovoy.Contracts.Logging.OpsLogRecordV1, Domovoy.Contracts, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null]]& Records)
+  prop System.Collections.Generic.IReadOnlyList<Domovoy.Contracts.Logging.OpsLogRecordV1> Records { get set }
+
+Domovoy.Contracts.Logging.OpsLogLevels
+  const System.String Debug = "Debug"
+  const System.String Error = "Error"
+  const System.String Fatal = "Fatal"
+  const System.String Information = "Information"
+  const System.String Verbose = "Verbose"
+  const System.String Warning = "Warning"
+  field System.Collections.Generic.IReadOnlyList<System.String> All
+
+Domovoy.Contracts.Logging.OpsLogRecordV1
+  ctor (System.DateTime Timestamp, System.String Level, System.String Message, System.String Exception, System.Collections.Generic.IReadOnlyDictionary<System.String, System.String> Properties)
+  method Domovoy.Contracts.Logging.OpsLogRecordV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Logging.OpsLogRecordV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.DateTime& Timestamp, System.String& Level, System.String& Message, System.String& Exception, System.Collections.Generic.IReadOnlyDictionary`2[[System.String, System.Private.CoreLib, Version=9.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e],[System.String, System.Private.CoreLib, Version=9.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]& Properties)
+  prop System.Collections.Generic.IReadOnlyDictionary<System.String, System.String> Properties { get set }
+  prop System.DateTime Timestamp { get set }
+  prop System.String Exception { get set }
+  prop System.String Level { get set }
+  prop System.String Message { get set }
+
 Domovoy.Contracts.Messaging.AutomationTriggeredV1
   ctor (System.String RuleId, System.String RuleName, System.DateTimeOffset FiredAt, System.Boolean ConditionsMet, System.Boolean Success, System.String TriggerSummary, System.Int32 ActionsExecuted, System.String Detail)
   method Domovoy.Contracts.Messaging.AutomationTriggeredV1 <Clone>$()
@@ -549,8 +776,28 @@ Domovoy.Contracts.Messaging.BlockTriggeredV1
   prop System.String Summary { get set }
   prop System.String TypeId { get set }
 
+Domovoy.Contracts.Messaging.BusRoutes
+  field System.Collections.Generic.IReadOnlySet<System.String> CoreOnly
+  field System.Collections.Generic.IReadOnlySet<System.String> RelayedForPlugins
+  method Domovoy.Contracts.Messaging.BusRoutes+Route For(System.String messageType)
+  prop System.Collections.Generic.IReadOnlyDictionary<System.String, Domovoy.Contracts.Messaging.BusRoutes+Route> All { get }
+
+Domovoy.Contracts.Messaging.BusRoutes+Route
+  ctor (System.String Exchange, System.String RoutingKey, System.Boolean PerSender)
+  method Domovoy.Contracts.Messaging.BusRoutes+Route <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Messaging.BusRoutes+Route other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.String& Exchange, System.String& RoutingKey, System.Boolean& PerSender)
+  prop System.Boolean PerSender { get set }
+  prop System.String Exchange { get set }
+  prop System.String RoutingKey { get set }
+
 Domovoy.Contracts.Messaging.BusTopology
   const System.String AutomationTriggeredKey = "automation.triggered"
+  const System.String BleAdvertisementsKey = "ble.advertisements"
+  const System.String BleExchange = "domovoy.ble"
   const System.String BlockTriggeredKey = "block.triggered"
   const System.String CommandsExchange = "domovoy.commands"
   const System.String DeviceCommandKey = "device.command"
@@ -558,15 +805,30 @@ Domovoy.Contracts.Messaging.BusTopology
   const System.String DeviceOnlineChangedKey = "device.online.changed"
   const System.String DeviceStateUpdatedKey = "device.state.updated"
   const System.String DiscoveryExchange = "domovoy.discovery"
+  const System.String EspHomeApiBoardsChangedKey = "esphome.api.boards.changed"
   const System.String EventsExchange = "domovoy.events"
+  const System.String FirmwareExchange = "domovoy.firmware"
+  const System.String FirmwareInventoryReportedKey = "firmware.inventory.reported"
   const System.String HomeModeChangedKey = "home.mode.changed"
+  const System.String LanExchange = "domovoy.lan"
+  const System.String LanServiceSeenKey = "lan.service.seen"
+  const System.String LogsExchange = "domovoy.logs"
   const System.String NotificationRaisedKey = "notification.raised"
   const System.String NotificationRequestedKey = "notification.requested"
+  const System.String OpsLogKeyPrefix = "ops.log"
+  const System.String PluginIngressExchange = "domovoy.plugins"
   const System.String PluginSettingsAppliedKeyPrefix = "plugin.settings.applied"
   const System.String PluginSettingsSchemaKey = "plugin.settings.schema"
   const System.String PresenceReportedKey = "presence.reported"
   const System.String StateExchange = "domovoy.state"
   const System.String SystemControlKey = "system.control"
+  const System.String ZigbeeBridgeCommandKey = "zigbee.bridge.command"
+  const System.String ZigbeeBridgeInfoKey = "zigbee.bridge.info"
+  const System.String ZigbeeBridgeStateKey = "zigbee.bridge.state"
+  const System.String ZigbeeExchange = "domovoy.zigbee"
+  const System.String ZigbeeNetworkEventKey = "zigbee.network.event"
+  method System.String OpsLogKey(System.String source)
+  method System.String PluginIngressKey(System.String pluginId, System.String routingKey)
   method System.String PluginSettingsAppliedKey(System.String pluginId)
 
 Domovoy.Contracts.Messaging.DeviceCommandV1
@@ -619,6 +881,7 @@ Domovoy.Contracts.Messaging.Envelope
   prop System.DateTimeOffset Time { get set }
   prop System.String CorrelationId { get set }
   prop System.String Id { get set }
+  prop System.String Initiator { get set }
   prop System.String Source { get set }
   prop System.String SpecVersion { get set }
   prop System.String Subject { get set }
@@ -627,9 +890,11 @@ Domovoy.Contracts.Messaging.Envelope
 Domovoy.Contracts.Messaging.Envelope`1
   ctor ()
   method Domovoy.Contracts.Messaging.Envelope<T> Create(System.String type, System.String source, T data, System.String subject, System.String correlationId)
+  method Domovoy.Contracts.Messaging.Envelope<T> Create(System.String type, System.String source, T data, System.String subject, System.String correlationId, System.String initiator)
   prop System.DateTimeOffset Time { get set }
   prop System.String CorrelationId { get set }
   prop System.String Id { get set }
+  prop System.String Initiator { get set }
   prop System.String Source { get set }
   prop System.String SpecVersion { get set }
   prop System.String Subject { get set }
@@ -651,18 +916,27 @@ Domovoy.Contracts.Messaging.HomeModeChangedV1
 
 Domovoy.Contracts.Messaging.MessageTypes
   const System.String AutomationTriggered = "domovoy.automation.triggered.v1"
+  const System.String BleAdvertisementsReported = "domovoy.ble.advertisements.reported.v1"
   const System.String BlockTriggered = "domovoy.block.triggered.v1"
   const System.String DeviceCommand = "domovoy.device.command.v1"
   const System.String DeviceDiscovered = "domovoy.device.discovered.v1"
   const System.String DeviceOnlineChanged = "domovoy.device.online.v1"
   const System.String DeviceState = "domovoy.device.state.v1"
+  const System.String EspHomeApiBoardsChanged = "domovoy.esphome.api.boards.changed.v1"
+  const System.String FirmwareInventoryReported = "domovoy.firmware.inventory.v1"
   const System.String HomeModeChanged = "domovoy.home.mode.v1"
+  const System.String LanServiceSeen = "domovoy.lan.service.seen.v1"
   const System.String NotificationRaised = "domovoy.notification.raised.v1"
   const System.String NotificationRequested = "domovoy.notification.requested.v1"
+  const System.String OpsLogBatch = "domovoy.ops.log.batch.v1"
   const System.String PluginSettingsApplied = "domovoy.plugin.settings.applied.v1"
   const System.String PluginSettingsSchema = "domovoy.plugin.settings.schema.v1"
   const System.String PresenceReported = "domovoy.presence.reported.v1"
   const System.String SystemControl = "domovoy.system.control.v1"
+  const System.String ZigbeeBridgeCommand = "domovoy.zigbee.bridge.command.v1"
+  const System.String ZigbeeBridgeInfo = "domovoy.zigbee.bridge.info.v1"
+  const System.String ZigbeeBridgeState = "domovoy.zigbee.bridge.state.v1"
+  const System.String ZigbeeNetworkEvent = "domovoy.zigbee.network.event.v1"
 
 Domovoy.Contracts.Messaging.NotificationRaisedV1
   ctor (System.String Title, System.String Body, System.String Severity, System.DateTimeOffset RaisedAt, System.String Category, System.Collections.Generic.IReadOnlyList<Domovoy.Contracts.Notifications.NotificationAction> Actions)
@@ -1023,8 +1297,27 @@ Domovoy.Contracts.Notifications.NotificationSeverities
   const System.String Warning = "warning"
   method System.Boolean IsSafety(System.String severity)
 
+Domovoy.Contracts.Plugins.PluginAccess
+  ctor ()
+  method Domovoy.Contracts.Plugins.PluginAccess DeviceAdapterDefault()
+  prop Domovoy.Contracts.Plugins.PluginBusAccess Bus { get set }
+  prop Domovoy.Contracts.Plugins.PluginMqttAccess Mqtt { get set }
+  prop System.Collections.Generic.List<System.String> DeviceSources { get set }
+  prop System.Collections.Generic.List<System.String> Gateway { get set }
+
+Domovoy.Contracts.Plugins.PluginBusAccess
+  ctor ()
+  prop System.Collections.Generic.List<System.String> Publish { get set }
+  prop System.Collections.Generic.List<System.String> Subscribe { get set }
+
+Domovoy.Contracts.Plugins.PluginGatewayScopes
+  const System.String Geocode = "settings.geocode"
+  const System.String SettingsLocationRead = "settings.location.read"
+  field System.Collections.Generic.IReadOnlyList<System.String> All
+
 Domovoy.Contracts.Plugins.PluginManifest
   ctor ()
+  prop Domovoy.Contracts.Plugins.PluginAccess Access { get set }
   prop Domovoy.Contracts.Plugins.ResourceRequirements Resources { get set }
   prop System.Boolean AutoStart { get set }
   prop System.Boolean Enabled { get set }
@@ -1039,6 +1332,11 @@ Domovoy.Contracts.Plugins.PluginManifest
   prop System.String Kind { get set }
   prop System.String Name { get set }
   prop System.String Version { get set }
+
+Domovoy.Contracts.Plugins.PluginMqttAccess
+  ctor ()
+  prop System.Collections.Generic.List<System.String> Publish { get set }
+  prop System.Collections.Generic.List<System.String> Subscribe { get set }
 
 Domovoy.Contracts.Plugins.PluginSettingDescriptor
   ctor ()
@@ -1165,6 +1463,76 @@ Domovoy.Contracts.Scenes.SceneTarget
   prop System.Collections.Generic.Dictionary<System.String, System.Object> Set { get set }
   prop System.String DeviceId { get set }
 
+Domovoy.Contracts.Security.AssistantToken
+  ctor ()
+  prop System.Boolean ReadOnly { get set }
+  prop System.DateTime CreatedAt { get set }
+  prop System.Nullable<System.DateTime> LastUsedAt { get set }
+  prop System.Nullable<System.DateTime> RevokedAt { get set }
+  prop System.String ActsAs { get set }
+  prop System.String CreatedBy { get set }
+  prop System.String Id { get set }
+  prop System.String Kind { get set }
+  prop System.String MaxRisk { get set }
+  prop System.String Name { get set }
+
+Domovoy.Contracts.Security.AssistantTokenCreateRequest
+  ctor (System.String Name, System.String ActsAs, System.Nullable<System.Boolean> ReadOnly, System.String MaxRisk, System.String CreatedBy, System.String Kind)
+  method Domovoy.Contracts.Security.AssistantTokenCreateRequest <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Security.AssistantTokenCreateRequest other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.String& Name, System.String& ActsAs, System.Nullable`1[[System.Boolean, System.Private.CoreLib, Version=9.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]& ReadOnly, System.String& MaxRisk, System.String& CreatedBy, System.String& Kind)
+  prop System.Nullable<System.Boolean> ReadOnly { get set }
+  prop System.String ActsAs { get set }
+  prop System.String CreatedBy { get set }
+  prop System.String Kind { get set }
+  prop System.String MaxRisk { get set }
+  prop System.String Name { get set }
+
+Domovoy.Contracts.Security.AssistantTokenCreated
+  ctor (Domovoy.Contracts.Security.AssistantToken Token, System.String Secret)
+  method Domovoy.Contracts.Security.AssistantTokenCreated <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Security.AssistantTokenCreated other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(Domovoy.Contracts.Security.AssistantToken& Token, System.String& Secret)
+  prop Domovoy.Contracts.Security.AssistantToken Token { get set }
+  prop System.String Secret { get set }
+
+Domovoy.Contracts.Security.AssistantTokenKinds
+  const System.String Remote = "remote"
+
+Domovoy.Contracts.Security.AssistantTokenPrincipals
+  const System.String Guest = "guest"
+
+Domovoy.Contracts.Security.AssistantTokenVerifyRequest
+  ctor (System.String Secret)
+  method Domovoy.Contracts.Security.AssistantTokenVerifyRequest <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Security.AssistantTokenVerifyRequest other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.String& Secret)
+  prop System.String Secret { get set }
+
+Domovoy.Contracts.Security.AssistantTokenVerifyResult
+  ctor (System.Boolean Valid, Domovoy.Contracts.Security.AssistantToken Token, System.String UserId, System.String DisplayName, System.Collections.Generic.IReadOnlyList<System.String> Roles, System.Collections.Generic.IReadOnlyList<System.String> Permissions)
+  method Domovoy.Contracts.Security.AssistantTokenVerifyResult <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Security.AssistantTokenVerifyResult other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.Boolean& Valid, Domovoy.Contracts.Security.AssistantToken& Token, System.String& UserId, System.String& DisplayName, System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib, Version=9.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]& Roles, System.Collections.Generic.IReadOnlyList`1[[System.String, System.Private.CoreLib, Version=9.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]& Permissions)
+  prop Domovoy.Contracts.Security.AssistantToken Token { get set }
+  prop System.Boolean Valid { get set }
+  prop System.Collections.Generic.IReadOnlyList<System.String> Permissions { get set }
+  prop System.Collections.Generic.IReadOnlyList<System.String> Roles { get set }
+  prop System.String DisplayName { get set }
+  prop System.String UserId { get set }
+
 Domovoy.Contracts.Security.AuthConstants
   const System.String PermissionClaim = "perm"
   const System.String RefreshAudience = "domovoy-refresh"
@@ -1217,6 +1585,13 @@ Domovoy.Contracts.Security.RefreshRequest
   method System.String ToString()
   method System.Void Deconstruct(System.String& RefreshToken)
   prop System.String RefreshToken { get set }
+
+Domovoy.Contracts.Security.RiskClasses
+  const System.String Confirm = "confirm"
+  const System.String Free = "free"
+  const System.String Owner = "owner"
+  field System.Collections.Generic.IReadOnlyList<System.String> Grantable
+  method System.Boolean IsGrantable(System.String value)
 
 Domovoy.Contracts.Security.Role
   ctor ()
@@ -1287,4 +1662,69 @@ Domovoy.Contracts.Security.WellKnownPermissions
   const System.String UsersManage = "users.manage"
   const System.String ZonesManage = "zones.manage"
   field System.Collections.Generic.IReadOnlyList<System.String> All
+
+Domovoy.Contracts.Zigbee.ZigbeeBridgeCommandKind
+  const Domovoy.Contracts.Zigbee.ZigbeeBridgeCommandKind PermitJoin = 0
+  const Domovoy.Contracts.Zigbee.ZigbeeBridgeCommandKind RemoveDevice = 2
+  const Domovoy.Contracts.Zigbee.ZigbeeBridgeCommandKind RenameDevice = 1
+  method System.Boolean Equals(System.Object obj)
+  method System.Boolean HasFlag(System.Enum flag)
+  method System.Int32 CompareTo(System.Object target)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.String ToString(System.IFormatProvider provider)
+  method System.String ToString(System.String format)
+  method System.String ToString(System.String format, System.IFormatProvider provider)
+  method System.TypeCode GetTypeCode()
+
+Domovoy.Contracts.Zigbee.ZigbeeBridgeCommandV1
+  ctor (Domovoy.Contracts.Zigbee.ZigbeeBridgeCommandKind Command, System.Int32 PermitJoinSeconds, System.String Device, System.String NewName)
+  method Domovoy.Contracts.Zigbee.ZigbeeBridgeCommandV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Zigbee.ZigbeeBridgeCommandV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(Domovoy.Contracts.Zigbee.ZigbeeBridgeCommandKind& Command, System.Int32& PermitJoinSeconds, System.String& Device, System.String& NewName)
+  prop Domovoy.Contracts.Zigbee.ZigbeeBridgeCommandKind Command { get set }
+  prop System.Int32 PermitJoinSeconds { get set }
+  prop System.String Device { get set }
+  prop System.String NewName { get set }
+
+Domovoy.Contracts.Zigbee.ZigbeeBridgeInfoV1
+  ctor (System.String Version, System.String CoordinatorType, System.String CoordinatorAddress, System.Int32 Channel, System.Int32 PanId, System.Boolean PermitJoin, System.Int32 PermitJoinTimeout)
+  method Domovoy.Contracts.Zigbee.ZigbeeBridgeInfoV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Zigbee.ZigbeeBridgeInfoV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.String& Version, System.String& CoordinatorType, System.String& CoordinatorAddress, System.Int32& Channel, System.Int32& PanId, System.Boolean& PermitJoin, System.Int32& PermitJoinTimeout)
+  prop System.Boolean PermitJoin { get set }
+  prop System.Int32 Channel { get set }
+  prop System.Int32 PanId { get set }
+  prop System.Int32 PermitJoinTimeout { get set }
+  prop System.String CoordinatorAddress { get set }
+  prop System.String CoordinatorType { get set }
+  prop System.String Version { get set }
+
+Domovoy.Contracts.Zigbee.ZigbeeBridgeStateV1
+  ctor (System.Boolean Online)
+  method Domovoy.Contracts.Zigbee.ZigbeeBridgeStateV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Zigbee.ZigbeeBridgeStateV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.Boolean& Online)
+  prop System.Boolean Online { get set }
+
+Domovoy.Contracts.Zigbee.ZigbeeNetworkEventV1
+  ctor (System.String EventType, System.String FriendlyName, System.String IeeeAddress)
+  method Domovoy.Contracts.Zigbee.ZigbeeNetworkEventV1 <Clone>$()
+  method System.Boolean Equals(Domovoy.Contracts.Zigbee.ZigbeeNetworkEventV1 other)
+  method System.Boolean Equals(System.Object obj)
+  method System.Int32 GetHashCode()
+  method System.String ToString()
+  method System.Void Deconstruct(System.String& EventType, System.String& FriendlyName, System.String& IeeeAddress)
+  prop System.String EventType { get set }
+  prop System.String FriendlyName { get set }
+  prop System.String IeeeAddress { get set }
 

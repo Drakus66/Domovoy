@@ -2,6 +2,7 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+using Domovoy.Common.Versioning;
 using Domovoy.Updater.Model;
 
 namespace Domovoy.Updater.Services;
@@ -77,6 +78,9 @@ public sealed class DependencyResolver
 
         var reasons = target.Keys.ToDictionary(k => k, _ => "запрошено обновление");
 
+        // Запрошенное владельцем не подменяем более старой версией молча — только отказ с названной парой.
+        var requested = target.Keys.ToHashSet();
+
         for (var iteration = 0; ; iteration++)
         {
             if (iteration > MaxIterations)
@@ -85,7 +89,7 @@ public sealed class DependencyResolver
             var changed = false;
 
             // (a) requires компонентов плана должны быть удовлетворены.
-            var forward = SatisfyForward(target, reasons, ref changed);
+            var forward = SatisfyForward(target, reasons, requested, ref changed);
             if (forward is not null) return forward;
 
             // (b) установленные потребители, которых ломает новая версия провайдера, втягиваются в план.
@@ -93,7 +97,7 @@ public sealed class DependencyResolver
             if (backward is not null) return backward;
 
             // (c) версия шины: набор совместим, когда max(understands) <= min(speaks).
-            var bus = SatisfyBus(target, reasons, ref changed);
+            var bus = SatisfyBus(target, reasons, requested, ref changed);
             if (bus is not null) return bus;
 
             if (!changed) break;
@@ -107,10 +111,14 @@ public sealed class DependencyResolver
     private UpdatePlan? SatisfyForward(
         Dictionary<string, AvailableComponent> target,
         Dictionary<string, string> reasons,
+        IReadOnlySet<string> requested,
         ref bool changed)
     {
-        foreach (var (name, candidate) in target.ToList())
+        foreach (var name in target.Keys.ToList())
         {
+            // Версию компонента могли сменить (или убрать его из плана) раньше в этом же проходе.
+            if (!target.TryGetValue(name, out var candidate)) continue;
+
             foreach (var (iface, required) in candidate.Deps.Requires)
             {
                 var providerName = FindProvider(iface, target);
@@ -127,9 +135,18 @@ public sealed class DependencyResolver
                         $"'{providerName}', которая это даёт.",
                         name, providerName);
 
-                if (target.TryGetValue(providerName, out var already)
-                    && !SemVerComparer.IsNewer(fix.Version, already.Version))
+                if (target.ContainsKey(providerName)
+                    && !SemVerComparer.IsNewer(fix.Version, target[providerName].Version))
+                {
+                    // В плане уже более новая версия провайдера, и она это требование НЕ выполняет (поднят
+                    // minCompat). Раньше здесь стоял молчаливый continue — план с нерабочей парой уходил
+                    // в исполнение.
+                    var settled = SettleBelowPlanned(
+                        providerName, deps => Satisfies(deps, iface, required),
+                        name, $"{iface} ≥ {required}", target, reasons, requested, ref changed);
+                    if (settled is not null) return settled;
                     continue;
+                }
 
                 target[providerName] = fix;
                 reasons[providerName] = $"{name} требует {iface} ≥ {required}";
@@ -182,6 +199,7 @@ public sealed class DependencyResolver
     private UpdatePlan? SatisfyBus(
         Dictionary<string, AvailableComponent> target,
         Dictionary<string, string> reasons,
+        IReadOnlySet<string> requested,
         ref bool changed)
     {
         var onBus = _installed.Keys
@@ -207,7 +225,15 @@ public sealed class DependencyResolver
                     name);
 
             if (target.TryGetValue(name, out var already) && !SemVerComparer.IsNewer(fix.Version, already.Version))
+            {
+                // Та же ловушка, что в фазе (a): новейшая версия в плане говорит на старой шине, а говорящая
+                // на нужной — старее. Молча принять нельзя.
+                var settled = SettleBelowPlanned(
+                    name, deps => deps.Bus is not null && deps.Bus.Speaks >= maxUnderstands,
+                    name, $"шину ≥ {maxUnderstands}", target, reasons, requested, ref changed);
+                if (settled is not null) return settled;
                 continue;
+            }
 
             target[name] = fix;
             reasons[name] = $"ломающее изменение контрактов шины (требуется версия ≥ {maxUnderstands})";
@@ -216,6 +242,72 @@ public sealed class DependencyResolver
 
         return null;
     }
+
+    // ---------------------------------------------------------------- версия ниже уже выбранной
+
+    /// <summary>
+    /// The plan holds a version of <paramref name="component"/> that does not meet <paramref name="requirement"/>,
+    /// and only an older one does. A version the owner asked for is never swapped for an older one behind
+    /// their back — that is a refusal naming the pair. A version the resolver pulled in on its own goes down
+    /// to the newest one that meets the requirement and still serves every planned consumer; if the installed
+    /// version already does, the component simply leaves the plan.
+    /// </summary>
+    private UpdatePlan? SettleBelowPlanned(
+        string component,
+        Func<ComponentDeps, bool> requirement,
+        string consumer,
+        string need,
+        Dictionary<string, AvailableComponent> target,
+        Dictionary<string, string> reasons,
+        IReadOnlySet<string> requested,
+        ref bool changed)
+    {
+        var planned = target[component];
+
+        if (requested.Contains(component))
+            return UpdatePlan.Refuse(
+                $"'{consumer}' требует {need}, а запрошенная версия '{component}' {planned.Version} этого не даёт; " +
+                "совместимой пары версий в канале нет.",
+                Pair(consumer, component));
+
+        bool Fits(ComponentDeps deps) => requirement(deps) && ServesPlannedConsumers(component, deps, target);
+
+        _installed.TryGetValue(component, out var installed);
+        var fix = _available.Newest(component, c =>
+            Fits(c.Deps) && (installed is null || SemVerComparer.IsNewer(c.Version, installed.Version)));
+
+        if (fix is not null)
+        {
+            target[component] = fix;
+            reasons[component] = $"{consumer} требует {need}; новейшая версия '{component}' этого не даёт";
+            changed = true;
+            return null;
+        }
+
+        if (installed is not null && Fits(installed.Deps))
+        {
+            target.Remove(component);
+            reasons.Remove(component);
+            changed = true;
+            return null;
+        }
+
+        return UpdatePlan.Refuse(
+            $"'{consumer}' требует {need}, но ни одна версия '{component}' в канале не устраивает всех, " +
+            "кто от неё зависит в этом плане.",
+            Pair(consumer, component));
+    }
+
+    /// <summary>Every planned component that requires an interface these deps provide is satisfied by them.</summary>
+    private static bool ServesPlannedConsumers(
+        string component, ComponentDeps deps, IReadOnlyDictionary<string, AvailableComponent> target) =>
+        target
+            .Where(kv => kv.Key != component)
+            .SelectMany(kv => kv.Value.Deps.Requires)
+            .Where(r => deps.Provides.ContainsKey(r.Key))
+            .All(r => Satisfies(deps, r.Key, r.Value));
+
+    private static string[] Pair(string a, string b) => a == b ? new[] { a } : new[] { a, b };
 
     // ---------------------------------------------------------------- граф и группы
 
@@ -394,15 +486,10 @@ public sealed class DependencyResolver
         return null;
     }
 
-    private AvailableComponent? Newest(string name) =>
-        _available.TryGetValue(name, out var list) && list.Count > 0
-            ? list.OrderBy(v => v.Version, SemVerComparer.Instance).Last()
-            : null;
+    private AvailableComponent? Newest(string name) => _available.Newest(name);
 
     private AvailableComponent? NewestFor(string name, Func<AvailableComponent, bool> predicate) =>
-        _available.TryGetValue(name, out var list)
-            ? list.Where(predicate).OrderBy(v => v.Version, SemVerComparer.Instance).LastOrDefault()
-            : null;
+        _available.Newest(name, predicate);
 
     private AvailableComponent? NewestSatisfying(string name, string iface, int required) =>
         NewestFor(name, c => Satisfies(c.Deps, iface, required));

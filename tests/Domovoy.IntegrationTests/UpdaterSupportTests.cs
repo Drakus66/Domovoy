@@ -2,6 +2,7 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+using Domovoy.Common.Versioning;
 using Domovoy.DbGateway.Endpoints;
 using Domovoy.Updater.Model;
 using Domovoy.Updater.Services;
@@ -460,45 +461,81 @@ public class ReleaseTagFormatTests
 }
 
 /// <summary>
-/// A rollback must return every component of the last run, not just the last group (roadmap Epic 3K).
+/// A rollback must return every component of the run, not just the last group (roadmap Epic 3K).
 /// It once restored <c>pinned.prev.yml</c>, which a run rewrites before every group — so the live rollback
 /// of a seven-component update reverted the updater alone and left the other six on the new version.
+/// Runs now carry their own snapshot of the pins; the shared <c>pinned.rollback.yml</c> is read only for
+/// history left by the version that wrote it.
 /// </summary>
 public class RollbackPinsTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "domovoy-pins-" + Guid.NewGuid().ToString("N"));
 
-    [Fact]
-    public async Task Rollback_RestoresThePinsOfTheRunStart_NotOfTheLastGroup()
-    {
-        var compose = new ComposeRunner(
-            new Domovoy.Updater.Configuration.UpdaterOptions { InstallDirectory = _root },
-            NullLogger<ComposeRunner>.Instance);
+    private ComposeRunner Compose() => new(
+        new Domovoy.Updater.Configuration.UpdaterOptions { InstallDirectory = _root },
+        NullLogger<ComposeRunner>.Instance);
 
+    [Fact]
+    public async Task RestoringASnapshot_ReturnsEveryPin_AndKeepsTheReplacedStateAsPrevious()
+    {
+        var compose = Compose();
         await compose.WritePinsAsync(Pins("old", "old", "old"), CancellationToken.None);
 
-        compose.SnapshotForRollback();
+        var snapshot = new Dictionary<string, string>(compose.ReadPins());
         await compose.WritePinsAsync(Pins("new", "old", "old"), CancellationToken.None);
         await compose.WritePinsAsync(Pins("new", "new", "old"), CancellationToken.None);
         await compose.WritePinsAsync(Pins("new", "new", "new"), CancellationToken.None);
 
-        compose.RestoreRollbackPins();
+        await compose.RestorePinsAsync(snapshot, CancellationToken.None);
+
+        Assert.Equal(Pins("old", "old", "old"), compose.ReadPins());
+        Assert.Equal(Pins("new", "new", "new"), compose.ReadPreviousPins());
+    }
+
+    [Fact]
+    public async Task RestoringASnapshotWithoutAnOverlay_RemovesTheOverlay()
+    {
+        var compose = Compose();
+        await compose.WritePinsAsync(Pins("new", "new", "new"), CancellationToken.None);
+
+        await compose.RestorePinsAsync(null, CancellationToken.None);
+
+        Assert.Empty(compose.ReadPins());
+        Assert.False(File.Exists(Path.Combine(_root, "state", "pinned.yml")));
+    }
+
+    [Fact]
+    public async Task EmptyPins_StillMakeAValidOverlay()
+    {
+        var compose = Compose();
+        await compose.WritePinsAsync(new Dictionary<string, string>(), CancellationToken.None);
+
+        Assert.Contains("services: {}", File.ReadAllText(Path.Combine(_root, "state", "pinned.yml")));
+    }
+
+    [Fact]
+    public async Task LegacyRollback_PrefersTheRunStartFile_OverThePreviousWrite()
+    {
+        // История, оставленная версией без снимков: её откат читает pinned.rollback.yml.
+        var compose = Compose();
+        await compose.WritePinsAsync(Pins("old", "old", "old"), CancellationToken.None);
+        File.Copy(Path.Combine(_root, "state", "pinned.yml"), Path.Combine(_root, "state", "pinned.rollback.yml"));
+        await compose.WritePinsAsync(Pins("new", "new", "old"), CancellationToken.None);
+        await compose.WritePinsAsync(Pins("new", "new", "new"), CancellationToken.None);
+
+        compose.RestoreLegacyRollbackPins();
 
         Assert.Equal(Pins("old", "old", "old"), compose.ReadPins());
     }
 
     [Fact]
-    public async Task WithoutASnapshot_FallsBackToThePreviousWrite()
+    public async Task LegacyRollback_WithoutARunStartFile_FallsBackToThePreviousWrite()
     {
-        // Дом, обновлённый до появления снимка: лучшее, что есть, — состояние перед последней записью.
-        var compose = new ComposeRunner(
-            new Domovoy.Updater.Configuration.UpdaterOptions { InstallDirectory = _root },
-            NullLogger<ComposeRunner>.Instance);
-
+        var compose = Compose();
         await compose.WritePinsAsync(Pins("old", "old", "old"), CancellationToken.None);
         await compose.WritePinsAsync(Pins("new", "new", "new"), CancellationToken.None);
 
-        compose.RestoreRollbackPins();
+        compose.RestoreLegacyRollbackPins();
 
         Assert.Equal(Pins("old", "old", "old"), compose.ReadPins());
     }

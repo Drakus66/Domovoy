@@ -29,6 +29,12 @@ public class BackupManifest
     /// <summary>Plugin settings files (Epic 1C <c>.settings/{id}.json</c>) included in the bundle.</summary>
     public List<string> PluginSettings { get; set; } = new();
 
+    /// <summary>
+    /// ESPHome builder files under <c>esphome/</c>, as paths relative to its config directory. They include
+    /// <c>secrets.yaml</c> in the clear (Wi-Fi password, API and OTA keys) — the UI warns about it.
+    /// </summary>
+    public List<string> Esphome { get; set; } = new();
+
     /// <summary>Extra host directories archived under <c>extras/</c> (configs; restored to a staging dir).</summary>
     public List<string> Extras { get; set; } = new();
 

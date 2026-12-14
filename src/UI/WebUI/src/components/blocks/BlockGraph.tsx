@@ -22,6 +22,7 @@ import {
 } from './blockGraphModel';
 import { computeAutoLayout, LayoutNode, LayoutEdge } from './blockGraphLayout';
 import { historyReducer, initHistory, canUndo, canRedo, type History, type HistoryAction } from './history';
+import { deviceLabel } from '../devices/deviceNaming';
 
 /**
  * Interactive control-block flow editor (roadmap Epic 1E over Epic 1H). Blocks and the devices they wire to are
@@ -178,7 +179,7 @@ export default function BlockGraph({
       nodes.push({
         id: deviceNodeId(id), type: 'device',
         position: { x: 0, y: i * 170 },
-        data: { label: dev?.name ?? `${id.slice(0, 8)}…`, caps: (dev?.capabilities ?? []).map((c) => c.id) } satisfies DeviceNodeData,
+        data: { label: dev ? deviceLabel(dev) : `${id.slice(0, 8)}…`, caps: (dev?.capabilities ?? []).map((c) => c.id) } satisfies DeviceNodeData,
       });
     });
     draft.forEach((b, i) => {
@@ -339,7 +340,7 @@ export default function BlockGraph({
           {t('graph.autoArrange', 'Auto-arrange')}
         </Button>
         <Autocomplete
-          size="small" sx={{ width: 220 }} options={addableDevices} getOptionLabel={(d) => d.name}
+          size="small" sx={{ width: 220 }} options={addableDevices} getOptionLabel={(d) => deviceLabel(d)}
           value={null} blurOnSelect clearOnBlur
           onChange={(_, d) => d && setExtraDeviceIds((prev) => [...prev, d.id])}
           renderInput={(params) => <TextField {...params} label={t('graph.addDevice', 'Add device')} />}

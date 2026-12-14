@@ -91,6 +91,42 @@ public sealed class EndToEndTests
     }
 
     [Fact]
+    public async Task StatePath_KeepsAnObjectValue_AndLogsItOnlyWhenItChanges()
+    {
+        // A colour arrives over the bus as a JSON object. It used to be stored as "" (and so never logged).
+        var id = Guid.NewGuid();
+        async Task Report(double x) => await _fx.Bus.PublishAsync(BusTopology.StateExchange, BusTopology.DeviceStateUpdatedKey,
+            Envelope<DeviceStateReportV1>.Create(MessageTypes.DeviceState, "it",
+                new DeviceStateReportV1(id, new Dictionary<string, object?>
+                {
+                    ["color"] = new Dictionary<string, object?> { ["x"] = x, ["y"] = 0.4 },
+                }), id.ToString()));
+
+        await Report(0.3);
+        Assert.True(await WaitFor(async () =>
+        {
+            var d = await Devices.Find(x => x.Id == id.ToString()).FirstOrDefaultAsync();
+            return d is not null && d.State.ContainsKey("color");
+        }), "colour not merged into read-model");
+
+        var doc = await Devices.Find(x => x.Id == id.ToString()).FirstAsync();
+        var color = Assert.IsType<Dictionary<string, object?>>(doc.State["color"]);
+        Assert.Equal(0.3, Convert.ToDouble(color["x"]), 3);
+
+        var colorEvents = Builders<DeviceEventLog>.Filter.Eq(x => x.Meta.DeviceId, id.ToString())
+            & Builders<DeviceEventLog>.Filter.Eq(x => x.CapabilityId, "color");
+        Assert.True(await WaitFor(async () => await Events.CountDocumentsAsync(colorEvents) == 1), "colour change not logged");
+        var logged = await Events.Find(colorEvents).FirstAsync();
+        Assert.Equal(0.4, Convert.ToDouble(Assert.IsType<Dictionary<string, object?>>(logged.NewValue)["y"]), 3);
+
+        await Report(0.3); // the same colour again: not a change
+        await Report(0.5); // a new one
+        Assert.True(await WaitFor(async () => await Events.CountDocumentsAsync(colorEvents) == 2), "second colour not logged");
+        await Task.Delay(500);
+        Assert.Equal(2, await Events.CountDocumentsAsync(colorEvents));
+    }
+
+    [Fact]
     public async Task HomeMode_Change_RecordedInEventLog()
     {
         await _fx.Bus.PublishAsync(BusTopology.EventsExchange, BusTopology.HomeModeChangedKey,

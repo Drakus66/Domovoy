@@ -44,42 +44,44 @@ function App() {
   return (
     <CssVarsProvider theme={getTheme(themeId)} defaultMode="dark" modeStorageKey="domovoy-color-mode">
       <CssBaseline enableColorScheme />
-      {/* Suspense catches the async load of translation namespaces (http-backend). */}
-      <Suspense fallback={<Loading />}>
-        {/* AuthGate resolves the session before the routes mount; shows the login screen when auth is required. */}
-        <AuthGate>
-        {/* One persistent hub connection for LAN notification banners (2M.2), on any page. */}
-        <NotificationHubListener />
-        <BrowserRouter>
-          <Routes>
-            <Route path="/" element={<Layout />}>
-              <Route index element={<Devices />} />
-              {/* Deep link to a dashboard tab: sphere:<category> / dashboard id. */}
-              <Route path="t/:tabId" element={<Devices />} />
-              {/* The full inventory (registry) — the admin counterpart of the home screen. */}
-              <Route path="devices" element={<DeviceRegistry />} />
-              <Route path="zones" element={<Zones />} />
-              <Route path="modes" element={<Modes />} />
-              <Route path="automations" element={<Automations />} />
-              <Route path="scenes" element={<Scenes />} />
-              <Route path="variables" element={<Variables />} />
-              <Route path="blocks" element={<Blocks />} />
-              <Route path="models" element={<Models />} />
-              <Route path="proposals" element={<Proposals />} />
-              <Route path="users" element={<Users />} />
-              <Route path="presence" element={<Presence />} />
-              <Route path="plugins" element={<Plugins />} />
-              <Route path="logs" element={<Logs />} />
-              <Route path="status" element={<SystemStatus />} />
-              <Route path="zigbee" element={<ZigbeeDevices />} />
-              <Route path="settings" element={<Settings />} />
-              <Route path="*" element={<NotFound />} />
-            </Route>
-          </Routes>
-        </BrowserRouter>
-        </AuthGate>
-      </Suspense>
-      <NotificationContainer />
+      {/* Роутер снаружи всего: баннеры уведомлений переходят по кнопке «Открыть» через navigate, а не
+          перезагрузкой страницы, поэтому NotificationContainer должен жить внутри него. */}
+      <BrowserRouter>
+        {/* Suspense catches the async load of translation namespaces (http-backend). */}
+        <Suspense fallback={<Loading />}>
+          {/* AuthGate resolves the session before the routes mount; shows the login screen when auth is required. */}
+          <AuthGate>
+            {/* One persistent hub connection for LAN notification banners (2M.2), on any page. */}
+            <NotificationHubListener />
+            <Routes>
+              <Route path="/" element={<Layout />}>
+                <Route index element={<Devices />} />
+                {/* Deep link to a dashboard tab: sphere:<category> / dashboard id. */}
+                <Route path="t/:tabId" element={<Devices />} />
+                {/* The full inventory (registry) — the admin counterpart of the home screen. */}
+                <Route path="devices" element={<DeviceRegistry />} />
+                <Route path="zones" element={<Zones />} />
+                <Route path="modes" element={<Modes />} />
+                <Route path="automations" element={<Automations />} />
+                <Route path="scenes" element={<Scenes />} />
+                <Route path="variables" element={<Variables />} />
+                <Route path="blocks" element={<Blocks />} />
+                <Route path="models" element={<Models />} />
+                <Route path="proposals" element={<Proposals />} />
+                <Route path="users" element={<Users />} />
+                <Route path="presence" element={<Presence />} />
+                <Route path="plugins" element={<Plugins />} />
+                <Route path="logs" element={<Logs />} />
+                <Route path="status" element={<SystemStatus />} />
+                <Route path="zigbee" element={<ZigbeeDevices />} />
+                <Route path="settings" element={<Settings />} />
+                <Route path="*" element={<NotFound />} />
+              </Route>
+            </Routes>
+          </AuthGate>
+        </Suspense>
+        <NotificationContainer />
+      </BrowserRouter>
       <ConfirmDialog />
     </CssVarsProvider>
   );

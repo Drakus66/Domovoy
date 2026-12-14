@@ -2,7 +2,11 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+using System.Net.Http.Json;
+using System.Text.Json.Nodes;
+
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Primitives;
 
 namespace Domovoy.ApiGateway.Controllers;
 
@@ -74,34 +78,96 @@ public abstract class ProxyController : ControllerBase
                 "Content-Type", Request.ContentType ?? "application/json");
         }
 
-        var upstream = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        return await SendUpstreamAsync(http, request, ct);
+    }
+
+    /// <summary>
+    /// Отправляет готовый запрос наверх и отдаёт ответ потоком (<see cref="ProxyResult"/>). Сбой самого
+    /// вызова — не исключение для конвейера, а ответ клиенту: сервис не отвечает — 502, не уложился в
+    /// таймаут клиента — 504 (оба в виде ProblemDetails). Раньше такое исключение долетало до обработчика
+    /// с несуществующим маршрутом и превращалось в пустой 500 со стеком в журнале.
+    /// </summary>
+    protected async Task<IActionResult> SendUpstreamAsync(HttpClient http, HttpRequestMessage request, CancellationToken ct)
+    {
+        HttpResponseMessage upstream;
+        try
+        {
+            upstream = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        }
+        catch (HttpRequestException ex)
+        {
+            return UpstreamProblem(StatusCodes.Status502BadGateway, "Upstream service unavailable", request, ex.Message);
+        }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // Отмена без отмены запроса клиентом — это HttpClient.Timeout.
+            return UpstreamProblem(StatusCodes.Status504GatewayTimeout, "Upstream service timed out", request, null);
+        }
+
         HttpContext.Response.RegisterForDispose(upstream);
         return new ProxyResult(upstream);
+    }
+
+    private ObjectResult UpstreamProblem(int status, string title, HttpRequestMessage request, string? error)
+    {
+        var problem = new ProblemDetails
+        {
+            Status = status,
+            Title = title,
+            Detail = $"{request.Method} {request.RequestUri?.GetLeftPart(UriPartial.Path)}",
+        };
+        if (error is not null) problem.Extensions["error"] = error;
+        HttpContext.RequestServices.GetService<ILoggerFactory>()?.CreateLogger(GetType())
+            .LogWarning("Upstream {Method} {Uri} failed: {Status} {Error}", request.Method,
+                request.RequestUri?.GetLeftPart(UriPartial.Path), status, error ?? "timeout");
+        return new ObjectResult(problem) { StatusCode = status, ContentTypes = { "application/problem+json" } };
     }
 }
 
 /// <summary>
-/// Переливает ответ вышестоящего сервиса в выходной поток, не собирая его в памяти. Заголовки
-/// содержимого копируются — от этого зависит, например, скачивание бэкапа
-/// (<c>Content-Disposition</c> и <c>Content-Type: application/zip</c>).
+/// Переливает ответ вышестоящего сервиса в выходной поток, не собирая его в памяти. Копируются и
+/// заголовки содержимого (от них зависит, например, скачивание бэкапа — <c>Content-Disposition</c> и
+/// <c>Content-Type: application/zip</c>), и заголовки ответа (<c>Location</c>, <c>Retry-After</c>,
+/// <c>ETag</c>…) — кроме принадлежащих соединению (hop-by-hop, RFC 9110 §7.6.1) и CORS, который
+/// решает сам шлюз.
 /// </summary>
-internal sealed class ProxyResult : IActionResult
+public sealed class ProxyResult : IActionResult
 {
+    private static readonly HashSet<string> NotForwarded = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection",
+        "TE", "Trailer", "Transfer-Encoding", "Upgrade",
+        // Свои у Kestrel: дублировать чужие незачем.
+        "Date", "Server",
+    };
+
     private readonly HttpResponseMessage _upstream;
 
     public ProxyResult(HttpResponseMessage upstream) => _upstream = upstream;
+
+    /// <summary>Код ответа вышестоящего сервиса, который получит клиент.</summary>
+    public int StatusCode => (int)_upstream.StatusCode;
+
+    /// <summary>Тело ответа как JSON-объект — для действий, которые правят ответ перед выдачей (вместо потока).</summary>
+    public Task<JsonObject?> ReadJsonObjectAsync(CancellationToken ct) => _upstream.Content.ReadFromJsonAsync<JsonObject>(ct);
+
+    /// <summary>Заголовок ответа вышестоящего сервиса, который уходит клиенту.</summary>
+    public static bool IsForwarded(string header, IEnumerable<string>? connectionTokens = null) =>
+        !NotForwarded.Contains(header)
+        && !header.StartsWith("Access-Control-", StringComparison.OrdinalIgnoreCase)
+        && (connectionTokens is null || !connectionTokens.Contains(header, StringComparer.OrdinalIgnoreCase));
 
     public async Task ExecuteResultAsync(ActionContext context)
     {
         var response = context.HttpContext.Response;
         response.StatusCode = (int)_upstream.StatusCode;
 
-        foreach (var header in _upstream.Content.Headers)
+        // Connection может назвать ещё заголовки, принадлежащие соединению, — они тоже не уходят.
+        var connectionTokens = _upstream.Headers.Connection;
+        foreach (var header in _upstream.Headers.Concat(_upstream.Content.Headers))
         {
-            // Transfer-Encoding принадлежит соединению, а не сообщению: как отдавать тело клиенту,
-            // решает Kestrel, и скопированный заголовок здесь только всё сломает.
-            if (string.Equals(header.Key, "Transfer-Encoding", StringComparison.OrdinalIgnoreCase)) continue;
-            response.Headers[header.Key] = header.Value.ToArray();
+            if (!IsForwarded(header.Key, connectionTokens)) continue;
+            response.Headers[header.Key] = new StringValues(header.Value.ToArray());
         }
 
         var ct = context.HttpContext.RequestAborted;

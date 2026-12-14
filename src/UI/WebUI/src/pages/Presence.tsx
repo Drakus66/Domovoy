@@ -17,10 +17,13 @@ import PeopleAltRoundedIcon from '@mui/icons-material/PeopleAltRounded';
 import PersonPinCircleRoundedIcon from '@mui/icons-material/PersonPinCircleRounded';
 import HomeRoundedIcon from '@mui/icons-material/HomeRounded';
 import BatteryFullRoundedIcon from '@mui/icons-material/BatteryFullRounded';
-import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded';
 import { presenceApi, Resident, ResidentInput, PresenceSettings, PresenceStatus } from '../api/presence';
 import { securityApi, User } from '../api/security';
 import { confirmAction } from '../store/confirmStore';
+import { apiErrorMessage } from '../api/errors';
+import { useSubmit } from '../hooks/useSubmit';
+import { useCan } from '../store/permissions';
+import CopyButton from '../components/common/CopyButton';
 
 const EMPTY_RESIDENT: ResidentInput = { displayName: '', userId: null, ownTracksId: null, trackingEnabled: true };
 
@@ -36,6 +39,7 @@ export default function Presence() {
 
   const [draft, setDraft] = useState<ResidentInput | null>(null);
   const [editing, setEditing] = useState<Resident | null>(null);
+  const submit = useSubmit();
 
   const fetchAll = useCallback(async () => {
     setError(null);
@@ -48,12 +52,12 @@ export default function Presence() {
       setResidents(r);
       setUsers(u);
       setSettings(s);
-    } catch {
-      setError(t('errors.load'));
+    } catch (err) {
+      setError(apiErrorMessage(err, i18n.t('presence:errors.load')));
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => { fetchAll(); }, [fetchAll]);
 
@@ -74,8 +78,9 @@ export default function Presence() {
 
   const userName = useMemo(() => new Map(users.map((u) => [u.id, u.displayName])), [users]);
 
-  const openCreate = () => { setEditing(null); setDraft({ ...EMPTY_RESIDENT }); };
+  const openCreate = () => { submit.reset(); setEditing(null); setDraft({ ...EMPTY_RESIDENT }); };
   const openEdit = (r: Resident) => {
+    submit.reset();
     setEditing(r);
     setDraft({ displayName: r.displayName, userId: r.userId, ownTracksId: r.ownTracksId, trackingEnabled: r.trackingEnabled });
   };
@@ -88,17 +93,18 @@ export default function Presence() {
       ownTracksId: draft.ownTracksId?.trim() || null,
       trackingEnabled: draft.trackingEnabled,
     };
-    try {
-      if (editing) await presenceApi.updateResident(editing.id, body);
-      else await presenceApi.createResident(body);
-      close();
-      await fetchAll();
-      loadStatus();
-    } catch { setError(t('errors.save')); }
+    const ok = await submit.run(
+      () => (editing ? presenceApi.updateResident(editing.id, body) : presenceApi.createResident(body)),
+      t('errors.save'),
+    );
+    if (!ok) return;
+    close();
+    await fetchAll();
+    loadStatus();
   };
   const remove = async (r: Resident) => {
     if (!await confirmAction({ message: i18n.t('presence:deleteConfirm', { name: r.displayName }) })) return;
-    try { await presenceApi.deleteResident(r.id); await fetchAll(); loadStatus(); } catch { setError(t('errors.delete')); }
+    try { await presenceApi.deleteResident(r.id); await fetchAll(); loadStatus(); } catch (err) { setError(apiErrorMessage(err, t('errors.delete'))); }
   };
 
   const sorted = useMemo(
@@ -179,7 +185,7 @@ export default function Presence() {
           </Stack>
         )}
 
-        {settings && <PresenceSettingsCard settings={settings} onSaved={setSettings} onError={() => setError(t('errors.save'))} />}
+        {settings && <PresenceSettingsCard settings={settings} onSaved={setSettings} onError={(err) => setError(apiErrorMessage(err, t('errors.save')))} />}
       </Box>
 
       {/* Resident dialog */}
@@ -188,6 +194,7 @@ export default function Presence() {
         <DialogContent>
           {draft && (
             <Stack spacing={2} mt={1}>
+              {submit.error && <Alert severity="error">{submit.error}</Alert>}
               <TextField
                 label={t('dialog.displayName')} value={draft.displayName} autoFocus required fullWidth
                 onChange={(e) => setDraft({ ...draft, displayName: e.target.value })}
@@ -215,7 +222,7 @@ export default function Presence() {
         </DialogContent>
         <DialogActions>
           <Button onClick={close}>{t('actions.cancel')}</Button>
-          <Button variant="contained" onClick={save} disabled={!draft?.displayName.trim()}>{t('actions.save')}</Button>
+          <Button variant="contained" onClick={save} disabled={!draft?.displayName.trim() || submit.busy}>{t('actions.save')}</Button>
         </DialogActions>
       </Dialog>
     </Container>
@@ -231,9 +238,7 @@ function OwnTracksHint({ ownTracksId }: { ownTracksId: string }) {
       <Typography variant="caption" color="text.secondary" display="block" gutterBottom>{t('dialog.owntracksHint')}</Typography>
       <Stack direction="row" spacing={1} alignItems="center">
         <Typography component="code" variant="body2">{url}</Typography>
-        <Tooltip title={t('actions.copy')}>
-          <IconButton size="small" onClick={() => navigator.clipboard?.writeText(url)}><ContentCopyRoundedIcon fontSize="small" /></IconButton>
-        </Tooltip>
+        <CopyButton text={url} label={t('actions.copy')} />
       </Stack>
     </Alert>
   );
@@ -245,9 +250,13 @@ function PresenceSettingsCard({
 }: {
   settings: PresenceSettings;
   onSaved: (s: PresenceSettings) => void;
-  onError: () => void;
+  onError: (err: unknown) => void;
 }) {
   const { t } = useTranslation('presence');
+  // Настройки присутствия меняет только администратор (иначе шлюз ответит 403). Ему же шлюз отдаёт
+  // токен OwnTracks; остальным приходит null — это «скрыт», а не «не задан».
+  const canEdit = useCan('system.admin');
+  const tokenHidden = !canEdit && settings.ownTracksToken === null;
   const [radius, setRadius] = useState(String(settings.homeRadiusMeters));
   const [grace, setGrace] = useState(String(settings.awayGraceSeconds));
   const [token, setToken] = useState(settings.ownTracksToken ?? '');
@@ -262,7 +271,7 @@ function PresenceSettingsCard({
         ownTracksToken: token.trim() || null,
       });
       onSaved(saved);
-    } catch { onError(); } finally { setSaving(false); }
+    } catch (err) { onError(err); } finally { setSaving(false); }
   };
 
   return (
@@ -271,26 +280,29 @@ function PresenceSettingsCard({
         <Typography variant="h6" fontWeight={700} gutterBottom>{t('settings.title')}</Typography>
         <Typography variant="body2" color="text.secondary" mb={2}>{t('settings.hint')}</Typography>
         <Stack spacing={2} maxWidth={420}>
+          {!canEdit && <Alert severity="info">{t('settings.readOnly')}</Alert>}
           <TextField
-            label={t('settings.radius')} type="number" value={radius}
+            label={t('settings.radius')} type="number" value={radius} disabled={!canEdit}
             InputProps={{ endAdornment: <InputAdornment position="end">{t('settings.meters')}</InputAdornment> }}
             helperText={t('settings.radiusHelp')}
             onChange={(e) => setRadius(e.target.value)}
           />
           <TextField
-            label={t('settings.grace')} type="number" value={grace}
+            label={t('settings.grace')} type="number" value={grace} disabled={!canEdit}
             InputProps={{ endAdornment: <InputAdornment position="end">{t('settings.seconds')}</InputAdornment> }}
             helperText={t('settings.graceHelp')}
             onChange={(e) => setGrace(e.target.value)}
           />
           <Divider />
           <TextField
-            label={t('settings.token')} value={token} fullWidth
-            helperText={t('settings.tokenHelp')}
+            label={t('settings.token')} value={token} fullWidth disabled={!canEdit}
+            placeholder={tokenHidden ? t('settings.tokenHidden') : undefined}
+            InputLabelProps={tokenHidden ? { shrink: true } : undefined}
+            helperText={tokenHidden ? t('settings.tokenHiddenHelp') : t('settings.tokenHelp')}
             onChange={(e) => setToken(e.target.value)}
           />
           <Box>
-            <Button variant="contained" onClick={save} disabled={saving}>{t('actions.save')}</Button>
+            <Button variant="contained" onClick={save} disabled={saving || !canEdit}>{t('actions.save')}</Button>
           </Box>
         </Stack>
       </CardContent>

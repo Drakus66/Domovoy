@@ -10,6 +10,15 @@
   "subscriptions": ["domovoy.device.command.v1"],
   "commands": [],
   "permissions": ["publish:events"],
+  "access": {
+    "bus": {
+      "publish": ["domovoy.device.discovered.v1", "domovoy.device.state.v1"],
+      "subscribe": []
+    },
+    "mqtt": { "publish": [], "subscribe": [] },
+    "gateway": [],
+    "deviceSources": ["AnprCamera"]
+  },
   "resources": {
     "cpuCores": 2,
     "memoryMb": 1024,

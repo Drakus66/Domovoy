@@ -75,8 +75,7 @@ public static class SettingsEndpoints
                 UpdatedAt = DateTime.UtcNow,
             };
 
-            await Locations(db).ReplaceOneAsync(
-                x => x.Id == SiteLocation.SingletonId, location, new ReplaceOptions { IsUpsert = true });
+            await SingletonStore.SaveAsync(db, Collection, SiteLocation.SingletonId, location);
 
             return Results.Ok(location);
         });
@@ -110,8 +109,7 @@ public static class SettingsEndpoints
                 Holidays = holidays,
                 UpdatedAt = DateTime.UtcNow,
             };
-            await Calendars(db).ReplaceOneAsync(
-                x => x.Id == CalendarSettings.SingletonId, settings, new ReplaceOptions { IsUpsert = true });
+            await SingletonStore.SaveAsync(db, CalendarCollection, CalendarSettings.SingletonId, settings);
             return Results.Ok(settings);
         });
 
@@ -126,8 +124,7 @@ public static class SettingsEndpoints
             settings.Holidays = merged;
             settings.UpdatedAt = DateTime.UtcNow;
 
-            await Calendars(db).ReplaceOneAsync(
-                x => x.Id == CalendarSettings.SingletonId, settings, new ReplaceOptions { IsUpsert = true });
+            await SingletonStore.SaveAsync(db, CalendarCollection, CalendarSettings.SingletonId, settings);
             return Results.Ok(new { imported = imported.Count, settings });
         });
 
@@ -154,8 +151,7 @@ public static class SettingsEndpoints
                 }).ToList(),
                 UpdatedAt = DateTime.UtcNow,
             };
-            await Tariffs(db).ReplaceOneAsync(
-                x => x.Id == TariffSettings.SingletonId, settings, new ReplaceOptions { IsUpsert = true });
+            await SingletonStore.SaveAsync(db, TariffCollection, TariffSettings.SingletonId, settings);
             return Results.Ok(settings);
         });
 
@@ -195,8 +191,7 @@ public static class SettingsEndpoints
                 MinDwellSeconds = Math.Max(0, body.MinDwellSeconds ?? 120),
                 UpdatedAt = DateTime.UtcNow,
             };
-            await LoadManagements(db).ReplaceOneAsync(
-                x => x.Id == LoadManagementSettings.SingletonId, settings, new ReplaceOptions { IsUpsert = true });
+            await SingletonStore.SaveAsync(db, LoadManagementCollection, LoadManagementSettings.SingletonId, settings);
             return Results.Ok(settings);
         });
 
@@ -214,8 +209,7 @@ public static class SettingsEndpoints
                 MinHistoryDays = Math.Clamp(body.MinHistoryDays ?? 7, 0, 365),
                 UpdatedAt = DateTime.UtcNow,
             };
-            await MlSettingsColl(db).ReplaceOneAsync(
-                x => x.Id == MlSettings.SingletonId, settings, new ReplaceOptions { IsUpsert = true });
+            await SingletonStore.SaveAsync(db, MlCollection, MlSettings.SingletonId, settings);
             return Results.Ok(settings);
         });
 
@@ -234,8 +228,7 @@ public static class SettingsEndpoints
                 OwnTracksToken = string.IsNullOrWhiteSpace(body.OwnTracksToken) ? null : body.OwnTracksToken.Trim(),
                 UpdatedAt = DateTime.UtcNow,
             };
-            await Presences(db).ReplaceOneAsync(
-                x => x.Id == PresenceSettings.SingletonId, settings, new ReplaceOptions { IsUpsert = true });
+            await SingletonStore.SaveAsync(db, PresenceCollection, PresenceSettings.SingletonId, settings);
             return Results.Ok(settings);
         });
 
@@ -263,8 +256,7 @@ public static class SettingsEndpoints
                 SafetyFloorEnabled = body.SafetyFloorEnabled,
                 UpdatedAt = DateTime.UtcNow,
             };
-            await Notifications(db).ReplaceOneAsync(
-                x => x.Id == NotificationSettings.SingletonId, settings, new ReplaceOptions { IsUpsert = true });
+            await SingletonStore.SaveAsync(db, NotificationCollection, NotificationSettings.SingletonId, settings);
             return Results.Ok(settings);
         });
     }
@@ -273,71 +265,30 @@ public static class SettingsEndpoints
     private static string ResolveTimeZone(double lat, double lon) =>
         TimeZoneLookup.GetTimeZone(lat, lon).Result;
 
-    private static async Task<SiteLocation> GetOrDefault(IMongoDatabase db)
-    {
-        var location = await Locations(db).Find(x => x.Id == SiteLocation.SingletonId).FirstOrDefaultAsync();
-        return location ?? new SiteLocation { TimeZoneId = ResolveTimeZone(55.7558, 37.6173) };
-    }
+    private static Task<SiteLocation> GetOrDefault(IMongoDatabase db) =>
+        SingletonStore.GetOrDefaultAsync(db, Collection, SiteLocation.SingletonId,
+            () => new SiteLocation { TimeZoneId = ResolveTimeZone(55.7558, 37.6173) });
 
-    private static async Task<CalendarSettings> GetCalendarOrDefault(IMongoDatabase db)
-    {
-        var settings = await Calendars(db).Find(x => x.Id == CalendarSettings.SingletonId).FirstOrDefaultAsync();
-        return settings ?? new CalendarSettings();
-    }
+    private static Task<CalendarSettings> GetCalendarOrDefault(IMongoDatabase db) =>
+        SingletonStore.GetOrDefaultAsync<CalendarSettings>(db, CalendarCollection, CalendarSettings.SingletonId);
 
-    private static async Task<TariffSettings> GetTariffOrDefault(IMongoDatabase db)
-    {
-        var settings = await Tariffs(db).Find(x => x.Id == TariffSettings.SingletonId).FirstOrDefaultAsync();
-        return settings ?? new TariffSettings();
-    }
+    private static Task<TariffSettings> GetTariffOrDefault(IMongoDatabase db) =>
+        SingletonStore.GetOrDefaultAsync<TariffSettings>(db, TariffCollection, TariffSettings.SingletonId);
 
-    private static async Task<LoadManagementSettings> GetLoadManagementOrDefault(IMongoDatabase db)
-    {
-        var settings = await LoadManagements(db).Find(x => x.Id == LoadManagementSettings.SingletonId).FirstOrDefaultAsync();
-        return settings ?? new LoadManagementSettings();
-    }
+    private static Task<LoadManagementSettings> GetLoadManagementOrDefault(IMongoDatabase db) =>
+        SingletonStore.GetOrDefaultAsync<LoadManagementSettings>(db, LoadManagementCollection, LoadManagementSettings.SingletonId);
 
-    private static async Task<MlSettings> GetMlOrDefault(IMongoDatabase db)
-    {
-        var settings = await MlSettingsColl(db).Find(x => x.Id == MlSettings.SingletonId).FirstOrDefaultAsync();
-        return settings ?? new MlSettings();
-    }
+    private static Task<MlSettings> GetMlOrDefault(IMongoDatabase db) =>
+        SingletonStore.GetOrDefaultAsync<MlSettings>(db, MlCollection, MlSettings.SingletonId);
 
-    private static async Task<PresenceSettings> GetPresenceOrDefault(IMongoDatabase db)
-    {
-        var settings = await Presences(db).Find(x => x.Id == PresenceSettings.SingletonId).FirstOrDefaultAsync();
-        return settings ?? new PresenceSettings();
-    }
+    private static Task<PresenceSettings> GetPresenceOrDefault(IMongoDatabase db) =>
+        SingletonStore.GetOrDefaultAsync<PresenceSettings>(db, PresenceCollection, PresenceSettings.SingletonId);
 
-    private static async Task<NotificationSettings> GetNotificationOrDefault(IMongoDatabase db)
-    {
-        var settings = await Notifications(db).Find(x => x.Id == NotificationSettings.SingletonId).FirstOrDefaultAsync();
-        return settings ?? new NotificationSettings();
-    }
+    private static Task<NotificationSettings> GetNotificationOrDefault(IMongoDatabase db) =>
+        SingletonStore.GetOrDefaultAsync<NotificationSettings>(db, NotificationCollection, NotificationSettings.SingletonId);
 
     /// <summary>Strict <c>yyyy-MM-dd</c> check so a bad string can never poison the holiday list.</summary>
     private static bool IsIsoDate(string? s) =>
         DateOnly.TryParseExact(s, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
             System.Globalization.DateTimeStyles.None, out _);
-
-    private static IMongoCollection<SiteLocation> Locations(IMongoDatabase db) =>
-        db.GetCollection<SiteLocation>(Collection);
-
-    private static IMongoCollection<CalendarSettings> Calendars(IMongoDatabase db) =>
-        db.GetCollection<CalendarSettings>(CalendarCollection);
-
-    private static IMongoCollection<TariffSettings> Tariffs(IMongoDatabase db) =>
-        db.GetCollection<TariffSettings>(TariffCollection);
-
-    private static IMongoCollection<LoadManagementSettings> LoadManagements(IMongoDatabase db) =>
-        db.GetCollection<LoadManagementSettings>(LoadManagementCollection);
-
-    private static IMongoCollection<MlSettings> MlSettingsColl(IMongoDatabase db) =>
-        db.GetCollection<MlSettings>(MlCollection);
-
-    private static IMongoCollection<PresenceSettings> Presences(IMongoDatabase db) =>
-        db.GetCollection<PresenceSettings>(PresenceCollection);
-
-    private static IMongoCollection<NotificationSettings> Notifications(IMongoDatabase db) =>
-        db.GetCollection<NotificationSettings>(NotificationCollection);
 }

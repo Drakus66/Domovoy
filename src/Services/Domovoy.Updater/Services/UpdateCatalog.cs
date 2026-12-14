@@ -5,6 +5,7 @@
 using System.Net.Http.Json;
 using System.Text.Json.Serialization;
 
+using Domovoy.Common.Versioning;
 using Domovoy.Updater.Configuration;
 using Domovoy.Updater.Model;
 
@@ -30,10 +31,7 @@ public sealed record UpdateCatalogSnapshot(
         .Select(kv => kv.Key)
         .ToList();
 
-    public AvailableComponent? Newest(string component) =>
-        Available.TryGetValue(component, out var list) && list.Count > 0
-            ? list.OrderBy(v => v.Version, SemVerComparer.Instance).Last()
-            : null;
+    public AvailableComponent? Newest(string component) => Available.Newest(component);
 }
 
 /// <summary>

@@ -19,8 +19,10 @@ import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import EditRoundedIcon from '@mui/icons-material/EditRounded';
 import DataObjectRoundedIcon from '@mui/icons-material/DataObjectRounded';
 import { variablesApi, GlobalVariable, NewVariable, VariableType } from '../api/variables';
-import { fmt } from '../components/automations/ruleValues';
+import { formatValue as formatAnyValue } from '../i18n/format';
 import { confirmAction } from '../store/confirmStore';
+import { apiErrorMessage } from '../api/errors';
+import { useSubmit } from '../hooks/useSubmit';
 
 const VARIABLE_TYPES: VariableType[] = ['Number', 'Boolean', 'String', 'DateTime', 'List'];
 
@@ -31,6 +33,8 @@ interface VariableDraft {
   type: VariableType;
   description: string;
   value: unknown;
+  /** Значение на момент открытия диалога: отправляем значение, только если пользователь его изменил. */
+  initialValue?: unknown;
 }
 
 /** A sensible starting value for a freshly picked type. */
@@ -44,8 +48,10 @@ const defaultValueForType = (type: VariableType): unknown => {
 const emptyDraft = (): VariableDraft => ({ name: '', type: 'Number', description: '', value: 0 });
 
 const draftFromVariable = (v: GlobalVariable): VariableDraft => ({
-  id: v.id, name: v.name, type: v.type, description: v.description ?? '', value: v.value,
+  id: v.id, name: v.name, type: v.type, description: v.description ?? '', value: v.value, initialValue: v.value,
 });
+
+const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 const isDraftValid = (d: VariableDraft): boolean => !!d.name.trim();
 
@@ -55,6 +61,7 @@ export default function Variables() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<VariableDraft | null>(null);
+  const submit = useSubmit();
 
   const load = useCallback(async () => {
     setError(null);
@@ -72,36 +79,43 @@ export default function Variables() {
   const remove = async (v: GlobalVariable) => {
     if (!await confirmAction({ message: t('confirm.delete', { name: v.name }) })) return;
     try { await variablesApi.deleteVariable(v.id); await load(); }
-    catch { setError(t('errors.delete')); }
+    catch (err) { setError(apiErrorMessage(err, t('errors.delete'))); }
   };
 
   const save = async () => {
     if (!draft || !isDraftValid(draft)) return;
-    const payload: NewVariable = {
+    const meta = {
       name: draft.name.trim(),
       type: draft.type,
       description: draft.description.trim() || null,
-      value: draft.value,
     };
-    try {
+    const ok = await submit.run(async () => {
       if (draft.id) {
-        const existing = variables.find((v) => v.id === draft.id);
-        if (existing) await variablesApi.updateVariable(draft.id, { ...existing, ...payload });
+        const id = draft.id;
+        // Значение переменной меняют правила, пока диалог открыт. PUT заменяет документ целиком,
+        // поэтому метаданные уходят со СВЕЖИМ значением, перечитанным перед сохранением, а значение
+        // из диалога — отдельным value-only запросом и только если пользователь его менял.
+        // Иначе сохранение имени откатывало значение к тому, что было при открытии диалога.
+        const fresh = await variablesApi.getVariable(id);
+        await variablesApi.updateVariable(id, { ...fresh, ...meta });
+        if (!sameValue(draft.value, draft.initialValue)) await variablesApi.setValue(id, draft.value);
       } else {
+        const payload: NewVariable = { ...meta, value: draft.value };
         await variablesApi.createVariable(payload);
       }
-      setDraft(null);
-      await load();
-    } catch {
-      setError(draft.id ? t('errors.update') : t('errors.create'));
-    }
+    }, draft.id ? t('errors.update') : t('errors.create'));
+    if (!ok) return;
+    setDraft(null);
+    await load();
   };
+
+  const openDraft = (d: VariableDraft | null) => { submit.reset(); setDraft(d); };
 
   const sorted = useMemo(() => [...variables].sort((a, b) => a.name.localeCompare(b.name)), [variables]);
 
   const formatValue = (v: GlobalVariable): string => {
     if (v.value === null || v.value === undefined || v.value === '') return t('empty.noValue');
-    return fmt(v.value);
+    return formatAnyValue(v.value);
   };
 
   return (
@@ -112,7 +126,7 @@ export default function Variables() {
             <Typography variant="h4" component="h1" fontWeight={700}>{t('title')}</Typography>
             <Typography variant="caption" color="text.secondary">{t('subtitle')}</Typography>
           </Box>
-          <Button variant="contained" startIcon={<AddRoundedIcon />} onClick={() => setDraft(emptyDraft())}>
+          <Button variant="contained" startIcon={<AddRoundedIcon />} onClick={() => openDraft(emptyDraft())}>
             {t('actions.newVariable')}
           </Button>
         </Stack>
@@ -143,7 +157,7 @@ export default function Variables() {
                     </Box>
                     <Stack direction="row" alignItems="center" spacing={0.5}>
                       <Tooltip title={t('actions.edit')}>
-                        <IconButton onClick={() => setDraft(draftFromVariable(v))}><EditRoundedIcon /></IconButton>
+                        <IconButton onClick={() => openDraft(draftFromVariable(v))}><EditRoundedIcon /></IconButton>
                       </Tooltip>
                       <Tooltip title={t('actions.delete')}>
                         <IconButton onClick={() => remove(v)}><DeleteOutlineRoundedIcon /></IconButton>
@@ -157,19 +171,24 @@ export default function Variables() {
         )}
       </Box>
 
-      <VariableDialog draft={draft} onChange={setDraft} onClose={() => setDraft(null)} onSave={save} />
+      <VariableDialog
+        draft={draft} onChange={setDraft} onClose={() => openDraft(null)} onSave={save}
+        busy={submit.busy} error={submit.error}
+      />
     </Container>
   );
 }
 
 /** Create/edit dialog: name + type + optional description + a type-aware editor for the current value. */
 function VariableDialog({
-  draft, onChange, onClose, onSave,
+  draft, onChange, onClose, onSave, busy, error,
 }: {
   draft: VariableDraft | null;
   onChange: (d: VariableDraft) => void;
   onClose: () => void;
   onSave: () => void;
+  busy: boolean;
+  error: string | null;
 }) {
   const { t } = useTranslation('variables');
   const valid = draft ? isDraftValid(draft) : false;
@@ -181,6 +200,7 @@ function VariableDialog({
       <DialogContent>
         {draft && (
           <Stack spacing={2.5} mt={1}>
+            {error && <Alert severity="error">{error}</Alert>}
             <TextField label={t('dialog.name')} value={draft.name} autoFocus required fullWidth
               onChange={(e) => onChange({ ...draft, name: e.target.value })} />
             <TextField select label={t('dialog.type')} value={draft.type} fullWidth
@@ -198,7 +218,7 @@ function VariableDialog({
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose}>{t('actions.cancel')}</Button>
-        <Button variant="contained" onClick={onSave} disabled={!valid}>
+        <Button variant="contained" onClick={onSave} disabled={!valid || busy}>
           {editing ? t('actions.save') : t('actions.create')}
         </Button>
       </DialogActions>

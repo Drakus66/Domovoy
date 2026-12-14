@@ -16,9 +16,13 @@ import MemoryRoundedIcon from '@mui/icons-material/MemoryRounded';
 import UploadRoundedIcon from '@mui/icons-material/UploadRounded';
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded';
+import ReceiptLongRoundedIcon from '@mui/icons-material/ReceiptLongRounded';
 import { pluginsApi, Plugin, PluginStatus, HostResources } from '../api/plugins';
 import PluginSettingsDialog from '../components/plugins/PluginSettingsDialog';
+import PluginLogDialog from '../components/plugins/PluginLogDialog';
 import { confirmAction } from '../store/confirmStore';
+import { apiErrorMessage } from '../api/errors';
+import { useCan } from '../store/permissions';
 
 const STATUS_COLOR: Record<PluginStatus, 'success' | 'warning' | 'error' | 'info' | 'default'> = {
   Running: 'success', Starting: 'info', Blocked: 'warning', Failed: 'error',
@@ -34,45 +38,66 @@ const reqText = (r: Plugin['resources']): string => {
   return parts.length ? parts.join(' · ') : i18n.t('plugins:resources.none');
 };
 
+/** One line of what the plugin may touch — its credentials are issued from exactly this. */
+const accessText = (p: Plugin, t: (key: string, options?: Record<string, unknown>) => string): string => {
+  const a = p.access!;
+  const parts: string[] = [
+    t('access.bus', { publish: a.bus.publish.length, subscribe: a.bus.subscribe.length }),
+  ];
+  if (a.mqtt.publish.length || a.mqtt.subscribe.length)
+    parts.push(t('access.mqtt', { topics: [...a.mqtt.publish, ...a.mqtt.subscribe].length }));
+  if (a.gateway.length) parts.push(t('access.gateway', { scopes: a.gateway.join(', ') }));
+  if (a.deviceSources.length) parts.push(t('access.sources', { sources: a.deviceSources.join(', ') }));
+  parts.push(p.uid != null ? t('access.isolated', { uid: p.uid }) : t('access.shared'));
+  return parts.join(' · ');
+};
+
 export default function Plugins() {
   const { t } = useTranslation('plugins');
   const [plugins, setPlugins] = useState<Plugin[]>([]);
   const [host, setHost] = useState<HostResources | null>(null);
   const [loading, setLoading] = useState(true);
+  // Ошибка опроса и ошибка действия — раздельно: раньше каждый опрос (раз в 5 с) начинал с
+  // setError(null) и стирал «не удалось остановить плагин» раньше, чем его успевали прочитать.
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Установка, запуск, остановка и удаление — право plugins.manage (иначе шлюз ответит 403).
+  const canManage = useCan('plugins.manage');
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [installing, setInstalling] = useState(false);
   const [settingsFor, setSettingsFor] = useState<Plugin | null>(null);
+  const [logsFor, setLogsFor] = useState<Plugin | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
-    setError(null);
     try {
       const res = await pluginsApi.getPlugins();
       setPlugins(res.plugins);
       setHost(res.host);
-    } catch {
-      setError(t('errors.load'));
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(apiErrorMessage(err, i18n.t('plugins:errors.load')));
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => { load(); }, [load]);
-  // Status changes as processes start/stop/crash — refresh periodically.
+  // Status changes as processes start/stop/crash — refresh periodically (but not in a hidden tab).
   useEffect(() => {
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
+    const id = setInterval(() => { if (!document.hidden) load(); }, 5000);
+    return () => clearInterval(id);
   }, [load]);
 
   const act = async (p: Plugin, action: 'start' | 'stop') => {
     setBusy(p.id);
+    setError(null);
     try {
       await (action === 'start' ? pluginsApi.start(p.id) : pluginsApi.stop(p.id));
       await load();
-    } catch {
-      setError(t(action === 'start' ? 'errors.start' : 'errors.stop', { name: p.name }));
+    } catch (err) {
+      setError(apiErrorMessage(err, t(action === 'start' ? 'errors.start' : 'errors.stop', { name: p.name })));
     } finally {
       setBusy(null);
     }
@@ -95,7 +120,7 @@ export default function Plugins() {
     } catch (err: unknown) {
       const detail =
         (err as { response?: { data?: { result?: string } } })?.response?.data?.result;
-      setError(detail ? t('install.failedDetail', { detail }) : t('errors.install'));
+      setError(detail ? t('install.failedDetail', { detail }) : apiErrorMessage(err, t('errors.install')));
     } finally {
       setInstalling(false);
     }
@@ -109,8 +134,8 @@ export default function Plugins() {
       await pluginsApi.uninstall(p.id);
       setInfo(t('uninstall.success', { name: p.name }));
       await load();
-    } catch {
-      setError(t('errors.uninstall', { name: p.name }));
+    } catch (err) {
+      setError(apiErrorMessage(err, t('errors.uninstall', { name: p.name })));
     } finally {
       setBusy(null);
     }
@@ -133,7 +158,7 @@ export default function Plugins() {
             <span>
               <Button
                 variant="contained" startIcon={<UploadRoundedIcon />}
-                disabled={installing} onClick={onPickFile}
+                disabled={installing || !canManage} onClick={onPickFile}
               >
                 {installing ? t('install.installing') : t('install.button')}
               </Button>
@@ -158,6 +183,7 @@ export default function Plugins() {
         )}
 
         {(loading || installing) && <LinearProgress sx={{ mb: 2, borderRadius: 1 }} />}
+        {loadError && <Alert severity="warning" sx={{ mb: 2 }}>{loadError}</Alert>}
         {error && <Alert severity="warning" sx={{ mb: 2 }} onClose={() => setError(null)}>{error}</Alert>}
         {info && <Alert severity="success" sx={{ mb: 2 }} onClose={() => setInfo(null)}>{info}</Alert>}
 
@@ -179,6 +205,11 @@ export default function Plugins() {
                       <Typography fontWeight={700}>{p.name}</Typography>
                       <Typography variant="caption" color="text.secondary">{t('version', { version: p.version })}</Typography>
                       <Chip size="small" variant="outlined" color={STATUS_COLOR[p.status]} label={t(`status.${p.status}`)} />
+                      {p.access && !p.access.declared && (
+                        <Tooltip title={t('access.undeclaredHint')}>
+                          <Chip size="small" variant="outlined" color="warning" label={t('access.undeclared')} />
+                        </Tooltip>
+                      )}
                     </Stack>
                     {p.description && (
                       <Typography variant="body2" color="text.secondary">{p.description}</Typography>
@@ -188,11 +219,16 @@ export default function Plugins() {
                       {p.providedCapabilities.length > 0 && t('provides', { capabilities: p.providedCapabilities.join(', ') })}
                       {p.detail ? ` · ${p.detail}` : ''}
                     </Typography>
+                    {p.access && (
+                      <Typography variant="caption" color="text.secondary" component="div">
+                        {accessText(p, t)}
+                      </Typography>
+                    )}
                   </Box>
                   {canStart(p.status) && (
                     <Tooltip title={t('actions.start')}>
                       <span>
-                        <Button size="small" startIcon={<PlayArrowRoundedIcon />} disabled={busy === p.id}
+                        <Button size="small" startIcon={<PlayArrowRoundedIcon />} disabled={busy === p.id || !canManage}
                           onClick={() => act(p, 'start')}>{t('actions.start')}</Button>
                       </span>
                     </Tooltip>
@@ -200,11 +236,17 @@ export default function Plugins() {
                   {canStop(p.status) && (
                     <Tooltip title={t('actions.stop')}>
                       <span>
-                        <Button size="small" color="warning" startIcon={<StopRoundedIcon />} disabled={busy === p.id}
+                        <Button size="small" color="warning" startIcon={<StopRoundedIcon />} disabled={busy === p.id || !canManage}
                           onClick={() => act(p, 'stop')}>{t('actions.stop')}</Button>
                       </span>
                     </Tooltip>
                   )}
+                  <Tooltip title={t('logs.button')}>
+                    <span>
+                      <Button size="small" startIcon={<ReceiptLongRoundedIcon />}
+                        onClick={() => setLogsFor(p)}>{t('logs.button')}</Button>
+                    </span>
+                  </Tooltip>
                   {p.hasSettings && (
                     <Tooltip title={t('settings.button')}>
                       <span>
@@ -215,7 +257,7 @@ export default function Plugins() {
                   )}
                   <Tooltip title={t('actions.uninstall')}>
                     <span>
-                      <Button size="small" color="error" startIcon={<DeleteOutlineRoundedIcon />} disabled={busy === p.id}
+                      <Button size="small" color="error" startIcon={<DeleteOutlineRoundedIcon />} disabled={busy === p.id || !canManage}
                         onClick={() => uninstall(p)}>{t('actions.uninstall')}</Button>
                     </span>
                   </Tooltip>
@@ -225,6 +267,15 @@ export default function Plugins() {
           </Stack>
         )}
       </Box>
+
+      {logsFor && (
+        <PluginLogDialog
+          open={!!logsFor}
+          pluginId={logsFor.id}
+          pluginName={logsFor.name}
+          onClose={() => setLogsFor(null)}
+        />
+      )}
 
       {settingsFor && (
         <PluginSettingsDialog

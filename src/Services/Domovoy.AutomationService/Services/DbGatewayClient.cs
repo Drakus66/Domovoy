@@ -9,6 +9,7 @@ using System.Text.Json.Serialization;
 using Domovoy.Contracts.Automations;
 using Domovoy.Contracts.Blocks;
 using Domovoy.Contracts.Capabilities;
+using Domovoy.Contracts.Home;
 using Domovoy.Contracts.Ml;
 using Domovoy.Contracts.Proposals;
 using Domovoy.Contracts.Scenes;
@@ -19,6 +20,13 @@ namespace Domovoy.AutomationService.Services;
 /// Reads the DbGateway HTTP API: user automation rules and the device read-model (for zone + initial
 /// state). Kept tolerant — a transient gateway outage must not crash the engine, it just keeps the last
 /// good rule set (offline-first; safety-floor rules are local anyway).
+///
+/// <para>Every call goes through two helpers: <see cref="GetOrNullAsync{T}"/> (a read; null when the gateway is
+/// unreachable or answers with an error) and <see cref="SendAsync"/> (a write; <c>false</c> unless the gateway
+/// confirmed it with a success status — a write the gateway refused is a failure, not a silent success). Both
+/// dispose the response and let a <b>cancellation of the caller's token</b> through: only a shutdown or an aborted
+/// request should stop a caller, never be logged as "gateway unreachable". A client timeout is not the caller's
+/// cancellation and still reads as an outage.</para>
 /// </summary>
 public sealed class DbGatewayClient
 {
@@ -33,339 +41,195 @@ public sealed class DbGatewayClient
         _logger = logger;
     }
 
-    public async Task<List<AutomationRule>?> GetUserRulesAsync(CancellationToken ct)
+    // ===== Transport =====
+
+    /// <summary>GET <paramref name="url"/> as <typeparamref name="T"/>; null if the gateway is unreachable or refuses.</summary>
+    private async Task<T?> GetOrNullAsync<T>(string url, string what, CancellationToken ct, bool notFoundIsEmpty = false)
+        where T : class
     {
         try
         {
-            return await _http.GetFromJsonAsync<List<AutomationRule>>("api/automations", Json, ct);
+            using var response = await _http.GetAsync(url, ct);
+            if (notFoundIsEmpty && response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("Could not load {What} from DbGateway: {Status}", what, (int)response.StatusCode);
+                return null;
+            }
+            return await response.Content.ReadFromJsonAsync<T>(Json, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not load user rules from DbGateway");
+            _logger.LogWarning(ex, "Could not load {What} from DbGateway", what);
             return null;
         }
     }
 
-    /// <summary>Global variables (roadmap Epic 3E), or null if the gateway is unreachable.</summary>
-    public async Task<List<GlobalVariable>?> GetVariablesAsync(CancellationToken ct)
+    /// <summary>Send a write; true only when the gateway answered with a success status.</summary>
+    private async Task<bool> SendAsync(HttpMethod method, string url, object? body, string what, CancellationToken ct)
+    {
+        var (ok, _) = await SendCoreAsync<object>(method, url, body, what, readBody: false, ct);
+        return ok;
+    }
+
+    /// <summary>Send a write and read back what the gateway stored; null on any failure.</summary>
+    private async Task<T?> SendForAsync<T>(HttpMethod method, string url, object? body, string what, CancellationToken ct)
+        where T : class
+    {
+        var (ok, result) = await SendCoreAsync<T>(method, url, body, what, readBody: true, ct);
+        return ok ? result : null;
+    }
+
+    private async Task<(bool Ok, T? Body)> SendCoreAsync<T>(
+        HttpMethod method, string url, object? body, string what, bool readBody, CancellationToken ct) where T : class
     {
         try
         {
-            return await _http.GetFromJsonAsync<List<GlobalVariable>>("api/variables", Json, ct);
+            using var request = new HttpRequestMessage(method, url);
+            if (body is not null) request.Content = JsonContent.Create(body, body.GetType(), options: Json);
+
+            using var response = await _http.SendAsync(request, ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("DbGateway refused to {What}: {Status}", what, (int)response.StatusCode);
+                return (false, null);
+            }
+            return (true, readBody ? await response.Content.ReadFromJsonAsync<T>(Json, ct) : null);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not load global variables from DbGateway");
-            return null;
+            _logger.LogWarning(ex, "Could not {What} via DbGateway", what);
+            return (false, null);
         }
     }
+
+    private static string Esc(string value) => Uri.EscapeDataString(value);
+
+    // ===== Rules, variables, scenes, blocks =====
+
+    public Task<List<AutomationRule>?> GetUserRulesAsync(CancellationToken ct) =>
+        GetOrNullAsync<List<AutomationRule>>("api/automations", "user rules", ct);
+
+    /// <summary>Global variables (roadmap Epic 3E), or null if the gateway is unreachable.</summary>
+    public Task<List<GlobalVariable>?> GetVariablesAsync(CancellationToken ct) =>
+        GetOrNullAsync<List<GlobalVariable>>("api/variables", "global variables", ct);
 
     /// <summary>
     /// Persist a variable's value (Epic 3E) — durable, since (unlike the Power device's live signal) a
-    /// variable's whole point is surviving a restart. Best-effort: a failure just delays persistence,
-    /// matching <see cref="SaveBlockStateAsync"/>.
+    /// variable's whole point is surviving a restart. Returns false when the write did not land, so the caller
+    /// can keep the value pending and retry instead of having the next refresh revert it silently.
     /// </summary>
-    public async Task SetVariableValueAsync(string id, object? value, CancellationToken ct)
-    {
-        try
-        {
-            await _http.PutAsJsonAsync($"api/variables/{Uri.EscapeDataString(id)}/value",
-                new VariableValueUpdate(value), Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not persist value for variable {VariableId}", id);
-        }
-    }
+    public Task<bool> SetVariableValueAsync(string id, object? value, CancellationToken ct) =>
+        SendAsync(HttpMethod.Put, $"api/variables/{Esc(id)}/value", new VariableValueUpdate(value),
+            $"persist the value of variable {id}", ct);
 
     private sealed record VariableValueUpdate(object? Value);
 
     /// <summary>Stored scenes (Epic 3B) so the <c>scene</c> rule action can resolve targets; null if unreachable.</summary>
-    public async Task<List<Scene>?> GetScenesAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await _http.GetFromJsonAsync<List<Scene>>("api/scenes", Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load scenes from DbGateway");
-            return null;
-        }
-    }
+    public Task<List<Scene>?> GetScenesAsync(CancellationToken ct) =>
+        GetOrNullAsync<List<Scene>>("api/scenes", "scenes", ct);
 
     /// <summary>Control-block instance configs (Epic 1H), or null if the gateway is unreachable.</summary>
-    public async Task<List<ControlBlock>?> GetBlocksAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await _http.GetFromJsonAsync<List<ControlBlock>>("api/blocks", Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load control blocks from DbGateway");
-            return null;
-        }
-    }
+    public Task<List<ControlBlock>?> GetBlocksAsync(CancellationToken ct) =>
+        GetOrNullAsync<List<ControlBlock>>("api/blocks", "control blocks", ct);
 
     /// <summary>Persisted block runtime state (Epic 2Q, Phase 2), or null if the gateway is unreachable.</summary>
-    public async Task<List<BlockStateRecord>?> GetBlockStatesAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await _http.GetFromJsonAsync<List<BlockStateRecord>>("api/block-state", Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load block state from DbGateway");
-            return null;
-        }
-    }
+    public Task<List<BlockStateRecord>?> GetBlockStatesAsync(CancellationToken ct) =>
+        GetOrNullAsync<List<BlockStateRecord>>("api/block-state", "block state", ct);
 
-    /// <summary>Snapshot one block's state (Epic 2Q, Phase 2). Best-effort — a failure just delays persistence.</summary>
-    public async Task SaveBlockStateAsync(string blockId, string stateJson, CancellationToken ct)
-    {
-        try
-        {
-            await _http.PutAsJsonAsync($"api/block-state/{Uri.EscapeDataString(blockId)}",
-                new BlockStateRecord { Id = blockId, StateJson = stateJson }, Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not persist state for block {BlockId}", blockId);
-        }
-    }
+    /// <summary>Snapshot one block's state (Epic 2Q, Phase 2). False when the write did not land.</summary>
+    public Task<bool> SaveBlockStateAsync(string blockId, string stateJson, CancellationToken ct) =>
+        SendAsync(HttpMethod.Put, $"api/block-state/{Esc(blockId)}",
+            new BlockStateRecord { Id = blockId, StateJson = stateJson }, $"persist the state of block {blockId}", ct);
 
     /// <summary>Drop a removed block's persisted state (Epic 2Q, Phase 2).</summary>
-    public async Task DeleteBlockStateAsync(string blockId, CancellationToken ct)
-    {
-        try
-        {
-            await _http.DeleteAsync($"api/block-state/{Uri.EscapeDataString(blockId)}", ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Could not delete state for block {BlockId}", blockId);
-        }
-    }
+    public Task<bool> DeleteBlockStateAsync(string blockId, CancellationToken ct) =>
+        SendAsync(HttpMethod.Delete, $"api/block-state/{Esc(blockId)}", null, $"delete the state of block {blockId}", ct);
+
+    // ===== Home mode, site, settings =====
 
     /// <summary>Current home mode (1G), or null if the gateway is unreachable.</summary>
-    public async Task<string?> GetModeAsync(CancellationToken ct)
-    {
-        try
-        {
-            var state = await _http.GetFromJsonAsync<HomeStateDto>("api/mode", Json, ct);
-            return state?.Mode;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load home mode from DbGateway");
-            return null;
-        }
-    }
+    public async Task<string?> GetModeAsync(CancellationToken ct) =>
+        (await GetOrNullAsync<HomeModeView>("api/mode", "home mode", ct))?.Mode;
 
     /// <summary>
     /// Request a home-mode switch (1G). The DbGateway persists it and publishes the change on the bus,
     /// which <see cref="HomeModeMonitor"/> then mirrors into <see cref="HomeModeState"/>. Idempotent on
     /// the gateway side, so a no-op switch is harmless. Returns false if the gateway is unreachable.
     /// </summary>
-    public async Task<bool> SetModeAsync(string mode, string source, CancellationToken ct)
-    {
-        try
-        {
-            var response = await _http.PutAsJsonAsync("api/mode", new ModeUpdateDto(mode, source), Json, ct);
-            return response.IsSuccessStatusCode;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not set home mode {Mode} via DbGateway", mode);
-            return false;
-        }
-    }
-
-    private sealed record HomeStateDto(string Mode, string Source, DateTime UpdatedAt);
-    private sealed record ModeUpdateDto(string Mode, string Source);
+    public Task<bool> SetModeAsync(string mode, string source, CancellationToken ct) =>
+        SendAsync(HttpMethod.Put, "api/mode", new HomeModeUpdate(mode, source), $"set home mode {mode}", ct);
 
     /// <summary>
     /// Current site location (roadmap Epic 2K) for sunrise/sunset geometry. Null if the gateway is
     /// unreachable — the engine then keeps its last-known coordinates (offline-first).
     /// </summary>
-    public async Task<Domovoy.Contracts.Home.SiteLocation?> GetLocationAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await _http.GetFromJsonAsync<Domovoy.Contracts.Home.SiteLocation>("api/settings/location", Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load site location from DbGateway");
-            return null;
-        }
-    }
+    public Task<Domovoy.Contracts.Home.SiteLocation?> GetLocationAsync(CancellationToken ct) =>
+        GetOrNullAsync<Domovoy.Contracts.Home.SiteLocation>("api/settings/location", "site location", ct);
 
     /// <summary>Tracked residents (roadmap Epic 3D) so the presence layer can project one person device each;
     /// null if the gateway is unreachable (the layer keeps its last-known roster, offline-first).</summary>
-    public async Task<List<Domovoy.Contracts.Home.Resident>?> GetResidentsAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await _http.GetFromJsonAsync<List<Domovoy.Contracts.Home.Resident>>("api/residents", Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load residents from DbGateway");
-            return null;
-        }
-    }
+    public Task<List<Domovoy.Contracts.Home.Resident>?> GetResidentsAsync(CancellationToken ct) =>
+        GetOrNullAsync<List<Domovoy.Contracts.Home.Resident>>("api/residents", "residents", ct);
 
     /// <summary>Presence-layer settings (roadmap Epic 3D) — geofence radius + away-grace; null if unreachable.</summary>
-    public async Task<Domovoy.Contracts.Home.PresenceSettings?> GetPresenceSettingsAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await _http.GetFromJsonAsync<Domovoy.Contracts.Home.PresenceSettings>("api/settings/presence", Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load presence settings from DbGateway");
-            return null;
-        }
-    }
+    public Task<Domovoy.Contracts.Home.PresenceSettings?> GetPresenceSettingsAsync(CancellationToken ct) =>
+        GetOrNullAsync<Domovoy.Contracts.Home.PresenceSettings>("api/settings/presence", "presence settings", ct);
 
     /// <summary>Notification-discipline settings (roadmap Epic 3F) for the dispatcher — per-type routing, rate-limit,
     /// safety floor; null if unreachable (the dispatcher keeps its last-known settings, offline-first).</summary>
-    public async Task<Domovoy.Contracts.Notifications.NotificationSettings?> GetNotificationSettingsAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await _http.GetFromJsonAsync<Domovoy.Contracts.Notifications.NotificationSettings>("api/settings/notifications", Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load notification settings from DbGateway");
-            return null;
-        }
-    }
+    public Task<Domovoy.Contracts.Notifications.NotificationSettings?> GetNotificationSettingsAsync(CancellationToken ct) =>
+        GetOrNullAsync<Domovoy.Contracts.Notifications.NotificationSettings>("api/settings/notifications", "notification settings", ct);
 
     /// <summary>Calendar settings (roadmap Epic 2L) for the Calendar sensor; null if the gateway is unreachable.</summary>
-    public async Task<Domovoy.Contracts.Home.CalendarSettings?> GetCalendarSettingsAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await _http.GetFromJsonAsync<Domovoy.Contracts.Home.CalendarSettings>("api/settings/calendar", Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load calendar settings from DbGateway");
-            return null;
-        }
-    }
+    public Task<Domovoy.Contracts.Home.CalendarSettings?> GetCalendarSettingsAsync(CancellationToken ct) =>
+        GetOrNullAsync<Domovoy.Contracts.Home.CalendarSettings>("api/settings/calendar", "calendar settings", ct);
 
     /// <summary>Tariff settings (roadmap Epic 3C) for the tariff device / cheap-hours block; null if unreachable.</summary>
-    public async Task<Domovoy.Contracts.Home.TariffSettings?> GetTariffSettingsAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await _http.GetFromJsonAsync<Domovoy.Contracts.Home.TariffSettings>("api/settings/tariff", Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load tariff settings from DbGateway");
-            return null;
-        }
-    }
+    public Task<Domovoy.Contracts.Home.TariffSettings?> GetTariffSettingsAsync(CancellationToken ct) =>
+        GetOrNullAsync<Domovoy.Contracts.Home.TariffSettings>("api/settings/tariff", "tariff settings", ct);
 
     /// <summary>Load-management settings (roadmap Epic 3C-LM) for <see cref="LoadManager"/>; null if unreachable
     /// (the coordinator keeps its last-known config, offline-first).</summary>
-    public async Task<Domovoy.Contracts.Home.LoadManagementSettings?> GetLoadManagementSettingsAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await _http.GetFromJsonAsync<Domovoy.Contracts.Home.LoadManagementSettings>("api/settings/load-management", Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load load-management settings from DbGateway");
-            return null;
-        }
-    }
+    public Task<Domovoy.Contracts.Home.LoadManagementSettings?> GetLoadManagementSettingsAsync(CancellationToken ct) =>
+        GetOrNullAsync<Domovoy.Contracts.Home.LoadManagementSettings>("api/settings/load-management", "load-management settings", ct);
 
     /// <summary>Electrical topology (roadmap Epic 3C-D) — supplies/panels/circuits with phase + breaker
     /// rating, so LoadManager can budget per phase and per line. Null if unreachable (keep last-known).</summary>
-    public async Task<List<PowerNodeSnapshot>?> GetPowerTopologyAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await _http.GetFromJsonAsync<List<PowerNodeSnapshot>>("api/power-topology", Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load the power topology from DbGateway");
-            return null;
-        }
-    }
+    public Task<List<PowerNodeSnapshot>?> GetPowerTopologyAsync(CancellationToken ct) =>
+        GetOrNullAsync<List<PowerNodeSnapshot>>("api/power-topology", "the power topology", ct);
 
-    public async Task<List<DeviceSnapshot>?> GetDevicesAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await _http.GetFromJsonAsync<List<DeviceSnapshot>>("api/capability-devices", Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load device read-model from DbGateway");
-            return null;
-        }
-    }
+    public Task<List<DeviceSnapshot>?> GetDevicesAsync(CancellationToken ct) =>
+        GetOrNullAsync<List<DeviceSnapshot>>("api/capability-devices", "device read-model", ct);
 
     // ===== Intelligence layer settings + journal (Epic 3I) =====
 
     /// <summary>Live ML-layer switches (Epic 3I); null if the gateway is unreachable (keep last-known, offline-first).</summary>
-    public async Task<Domovoy.Contracts.Ml.MlSettings?> GetMlSettingsAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await _http.GetFromJsonAsync<Domovoy.Contracts.Ml.MlSettings>("api/settings/ml", Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load ML settings from DbGateway");
-            return null;
-        }
-    }
+    public Task<Domovoy.Contracts.Ml.MlSettings?> GetMlSettingsAsync(CancellationToken ct) =>
+        GetOrNullAsync<Domovoy.Contracts.Ml.MlSettings>("api/settings/ml", "ML settings", ct);
 
-    /// <summary>Append one entry to the ML-activity journal (Epic 3I). Best-effort — a failure just drops the entry.</summary>
-    public async Task WriteMlActivityAsync(Domovoy.Contracts.Ml.MlActivityEntry entry, CancellationToken ct)
-    {
-        try
-        {
-            await _http.PostAsJsonAsync("api/ml/activity", entry, Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Could not write ML-activity entry ({Source})", entry.Source);
-        }
-    }
+    /// <summary>Append one entry to the ML-activity journal (Epic 3I). False when the entry did not land.</summary>
+    public Task<bool> WriteMlActivityAsync(Domovoy.Contracts.Ml.MlActivityEntry entry, CancellationToken ct) =>
+        SendAsync(HttpMethod.Post, "api/ml/activity", entry, $"write an ML-activity entry ({entry.Source})", ct);
 
     /// <summary>
     /// Timestamp of the earliest recorded event (Epic 3I cold-start gate) — how old the history is. Null when the
     /// gateway is unreachable OR the log is empty (the caller treats both as "not mature yet").
     /// </summary>
-    public async Task<DateTime?> GetEarliestEventAsync(CancellationToken ct)
-    {
-        try
-        {
-            var dto = await _http.GetFromJsonAsync<EarliestDto>("api/events/earliest", Json, ct);
-            return dto?.Earliest;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load earliest event timestamp from DbGateway");
-            return null;
-        }
-    }
+    public async Task<DateTime?> GetEarliestEventAsync(CancellationToken ct) =>
+        (await GetOrNullAsync<EarliestDto>("api/events/earliest", "earliest event timestamp", ct))?.Earliest;
 
     private sealed record EarliestDto(DateTime? Earliest);
+
+    // ===== Event-log =====
 
     /// <summary>
     /// Fetch device-state deltas from the P0-5 event-log for replay/simulation (roadmap Epic 1F).
@@ -373,19 +237,10 @@ public sealed class DbGatewayClient
     /// </summary>
     public async Task<List<EventLogEntry>?> GetStateEventsAsync(DateTime fromUtc, DateTime toUtc, int limit, CancellationToken ct)
     {
-        try
-        {
-            var url = $"api/events?kind=state_change&from={fromUtc:o}&to={toUtc:o}&limit={limit}";
-            var events = await _http.GetFromJsonAsync<List<EventLogEntry>>(url, Json, ct);
-            // The endpoint returns newest-first; replay needs chronological order.
-            events?.Reverse();
-            return events;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load event-log for replay from DbGateway");
-            return null;
-        }
+        var url = $"api/events?kind=state_change&from={fromUtc:o}&to={toUtc:o}&limit={limit}";
+        var events = await GetOrNullAsync<List<EventLogEntry>>(url, "the event-log", ct);
+        events?.Reverse(); // the endpoint returns newest-first; replay needs chronological order
+        return events;
     }
 
     /// <summary>
@@ -396,21 +251,12 @@ public sealed class DbGatewayClient
     public async Task<List<EventLogEntry>?> GetCapabilityEventsAsync(
         string capabilityId, DateTime fromUtc, int limit, CancellationToken ct, string? zoneId = null, DateTime? toUtc = null)
     {
-        try
-        {
-            var url = $"api/events?kind=state_change&capabilityId={Uri.EscapeDataString(capabilityId)}"
-                + $"&from={fromUtc:o}&limit={limit}";
-            if (toUtc is not null) url += $"&to={toUtc:o}";
-            if (!string.IsNullOrEmpty(zoneId)) url += $"&zoneId={Uri.EscapeDataString(zoneId)}";
-            var events = await _http.GetFromJsonAsync<List<EventLogEntry>>(url, Json, ct);
-            events?.Reverse(); // endpoint returns newest-first; training needs chronological order
-            return events;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load events for {Capability}", capabilityId);
-            return null;
-        }
+        var url = $"api/events?kind=state_change&capabilityId={Esc(capabilityId)}&from={fromUtc:o}&limit={limit}";
+        if (toUtc is not null) url += $"&to={toUtc:o}";
+        if (!string.IsNullOrEmpty(zoneId)) url += $"&zoneId={Esc(zoneId)}";
+        var events = await GetOrNullAsync<List<EventLogEntry>>(url, $"events for {capabilityId}", ct);
+        events?.Reverse(); // endpoint returns newest-first; training needs chronological order
+        return events;
     }
 
     /// <summary>
@@ -420,76 +266,38 @@ public sealed class DbGatewayClient
     /// </summary>
     public async Task<List<(DateTime At, string Mode)>?> GetModeTimelineAsync(DateTime fromUtc, int limit, CancellationToken ct)
     {
-        try
-        {
-            var url = $"api/events?kind=mode_change&from={fromUtc:o}&limit={limit}";
-            var events = await _http.GetFromJsonAsync<List<EventLogEntry>>(url, Json, ct);
-            if (events is null) return null;
-            events.Reverse(); // newest-first → chronological
+        var events = await GetOrNullAsync<List<EventLogEntry>>(
+            $"api/events?kind=mode_change&from={fromUtc:o}&limit={limit}", "home-mode timeline", ct);
+        if (events is null) return null;
+        events.Reverse(); // newest-first → chronological
 
-            var timeline = new List<(DateTime, string)>();
-            foreach (var e in events)
-            {
-                var mode = e.NewValue is { ValueKind: JsonValueKind.String } v ? v.GetString() : e.NewValue?.ToString();
-                if (!string.IsNullOrWhiteSpace(mode)) timeline.Add((e.Timestamp, mode!));
-            }
-            return timeline;
-        }
-        catch (Exception ex)
+        var timeline = new List<(DateTime, string)>();
+        foreach (var e in events)
         {
-            _logger.LogWarning(ex, "Could not load home-mode timeline from DbGateway");
-            return null;
+            var mode = e.NewValue is { } v ? CapabilityValue.AsString(v) : null;
+            if (!string.IsNullOrWhiteSpace(mode)) timeline.Add((e.Timestamp, mode!));
         }
+        return timeline;
     }
 
     // ===== Approval queue (Epic 2C) =====
 
     /// <summary>Create a candidate automation rule (Proposed) and return it with its server-assigned id, or null.</summary>
-    public async Task<AutomationRule?> CreateRuleAsync(AutomationRule rule, CancellationToken ct)
-    {
-        try
-        {
-            var response = await _http.PostAsJsonAsync("api/automations", rule, Json, ct);
-            if (!response.IsSuccessStatusCode) return null;
-            return await response.Content.ReadFromJsonAsync<AutomationRule>(Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not create candidate rule {Name}", rule.Name);
-            return null;
-        }
-    }
+    public Task<AutomationRule?> CreateRuleAsync(AutomationRule rule, CancellationToken ct) =>
+        SendForAsync<AutomationRule>(HttpMethod.Post, "api/automations", rule, $"create candidate rule {rule.Name}", ct);
+
+    /// <summary>Delete a rule (an orphaned candidate whose proposal could not be queued). False if it did not land.</summary>
+    public Task<bool> DeleteRuleAsync(string ruleId, CancellationToken ct) =>
+        SendAsync(HttpMethod.Delete, $"api/automations/{Esc(ruleId)}", null, $"delete rule {ruleId}", ct);
 
     /// <summary>Queue a proposal for human approval (Epic 2C). Returns the stored proposal, or null on failure.</summary>
-    public async Task<Proposal?> CreateProposalAsync(Proposal proposal, CancellationToken ct)
-    {
-        try
-        {
-            var response = await _http.PostAsJsonAsync("api/proposals", proposal, Json, ct);
-            if (!response.IsSuccessStatusCode) return null;
-            return await response.Content.ReadFromJsonAsync<Proposal>(Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not create proposal {Title}", proposal.Title);
-            return null;
-        }
-    }
+    public Task<Proposal?> CreateProposalAsync(Proposal proposal, CancellationToken ct) =>
+        SendForAsync<Proposal>(HttpMethod.Post, "api/proposals", proposal, $"create proposal {proposal.Title}", ct);
 
     /// <summary>Existing proposals (optionally filtered by status), for de-duplication; null if unreachable.</summary>
-    public async Task<List<Proposal>?> GetProposalsAsync(CancellationToken ct, string? status = null)
-    {
-        try
-        {
-            var url = string.IsNullOrEmpty(status) ? "api/proposals" : $"api/proposals?status={Uri.EscapeDataString(status)}";
-            return await _http.GetFromJsonAsync<List<Proposal>>(url, Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load proposals from DbGateway");
-            return null;
-        }
-    }
+    public Task<List<Proposal>?> GetProposalsAsync(CancellationToken ct, string? status = null) =>
+        GetOrNullAsync<List<Proposal>>(
+            string.IsNullOrEmpty(status) ? "api/proposals" : $"api/proposals?status={Esc(status)}", "proposals", ct);
 
     // ===== ML substrate (Epic 2A) =====
 
@@ -497,199 +305,104 @@ public sealed class DbGatewayClient
     /// Numeric telemetry for training (Epic 2A). Optionally scoped to a zone (Epic 2I) so a zone- or
     /// zone-kind-scoped model trains only on its own readings. Null on failure.
     /// </summary>
-    public async Task<List<TelemetrySample>?> GetTelemetryAsync(
+    public Task<List<TelemetrySample>?> GetTelemetryAsync(
         string capabilityId, DateTime fromUtc, int limit, CancellationToken ct, string? zoneId = null, DateTime? toUtc = null)
     {
-        try
-        {
-            var url = $"api/telemetry?capabilityId={Uri.EscapeDataString(capabilityId)}&from={fromUtc:o}&limit={limit}";
-            if (toUtc is not null) url += $"&to={toUtc:o}";
-            if (!string.IsNullOrEmpty(zoneId)) url += $"&zoneId={Uri.EscapeDataString(zoneId)}";
-            return await _http.GetFromJsonAsync<List<TelemetrySample>>(url, Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load telemetry for {Capability}", capabilityId);
-            return null;
-        }
+        var url = $"api/telemetry?capabilityId={Esc(capabilityId)}&from={fromUtc:o}&limit={limit}";
+        if (toUtc is not null) url += $"&to={toUtc:o}";
+        if (!string.IsNullOrEmpty(zoneId)) url += $"&zoneId={Esc(zoneId)}";
+        return GetOrNullAsync<List<TelemetrySample>>(url, $"telemetry for {capabilityId}", ct);
     }
 
     /// <summary>Zones read-model (id, kind) for ML scope resolution (Epic 2I), or null if unreachable.</summary>
-    public async Task<List<ZoneSnapshot>?> GetZonesAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await _http.GetFromJsonAsync<List<ZoneSnapshot>>("api/zones", Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load zones from DbGateway");
-            return null;
-        }
-    }
+    public Task<List<ZoneView>?> GetZonesAsync(CancellationToken ct) =>
+        GetOrNullAsync<List<ZoneView>>("api/zones", "zones", ct);
 
     /// <summary>
     /// Register a freshly trained model (metadata + serialized artifact). <paramref name="keepLastVersions"/>
     /// &gt; 0 asks the gateway to prune the registered (kind, target, scope) line down to that many versions
     /// (Epic 2P retention). Returns the stored metadata.
     /// </summary>
-    public async Task<MlModel?> RegisterModelAsync(MlModel model, byte[] artifact, int keepLastVersions, CancellationToken ct)
+    public Task<MlModel?> RegisterModelAsync(MlModel model, byte[] artifact, int keepLastVersions, CancellationToken ct)
     {
-        try
-        {
-            var body = new { model, artifactBase64 = Convert.ToBase64String(artifact) };
-            var url = keepLastVersions > 0 ? $"api/ml/models?keepLast={keepLastVersions}" : "api/ml/models";
-            var response = await _http.PostAsJsonAsync(url, body, Json, ct);
-            if (!response.IsSuccessStatusCode) return null;
-            return await response.Content.ReadFromJsonAsync<MlModel>(Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not register ML model {Name}", model.Name);
-            return null;
-        }
+        var body = new { model, artifactBase64 = Convert.ToBase64String(artifact) };
+        var url = keepLastVersions > 0 ? $"api/ml/models?keepLast={keepLastVersions}" : "api/ml/models";
+        return SendForAsync<MlModel>(HttpMethod.Post, url, body, $"register ML model {model.Name}", ct);
     }
 
     // ===== ML tasks (Epic 2P) =====
 
     /// <summary>All ML training tasks, or null if the gateway is unreachable.</summary>
-    public async Task<List<MlTask>?> GetMlTasksAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await _http.GetFromJsonAsync<List<MlTask>>("api/ml/tasks", Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load ML tasks from DbGateway");
-            return null;
-        }
-    }
+    public Task<List<MlTask>?> GetMlTasksAsync(CancellationToken ct) =>
+        GetOrNullAsync<List<MlTask>>("api/ml/tasks", "ML tasks", ct);
 
     /// <summary>
     /// First-run seed of the options-derived default task (Epic 2P). Idempotent on the gateway side — it
     /// inserts only while the ml_tasks collection has never been written, so user deletions stick.
     /// </summary>
-    public async Task<bool> SeedDefaultMlTaskAsync(MlTask task, CancellationToken ct)
-    {
-        try
-        {
-            var response = await _http.PostAsJsonAsync("api/ml/tasks/seed", task, Json, ct);
-            return response.IsSuccessStatusCode;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not seed the default ML task");
-            return false;
-        }
-    }
+    public Task<bool> SeedDefaultMlTaskAsync(MlTask task, CancellationToken ct) =>
+        SendAsync(HttpMethod.Post, "api/ml/tasks/seed", task, "seed the default ML task", ct);
 
-    /// <summary>Record the outcome of a training attempt on its task (trainer-owned status subdocument).</summary>
-    public async Task UpdateMlTaskStatusAsync(string taskId, MlTaskStatus status, CancellationToken ct)
-    {
-        try
-        {
-            await _http.PutAsJsonAsync($"api/ml/tasks/{Uri.EscapeDataString(taskId)}/status", status, Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not update ML task status for {TaskId}", taskId);
-        }
-    }
+    /// <summary>Record the outcome of a training attempt on its task (trainer-owned status subdocument).
+    /// False when the write did not land.</summary>
+    public Task<bool> UpdateMlTaskStatusAsync(string taskId, MlTaskStatus status, CancellationToken ct) =>
+        SendAsync(HttpMethod.Put, $"api/ml/tasks/{Esc(taskId)}/status", status, $"update ML task status for {taskId}", ct);
 
     /// <summary>Telemetry sample count in a window (Epic 2P data-sufficiency check), or null if unreachable.</summary>
-    public async Task<long?> CountTelemetryAsync(string capabilityId, DateTime fromUtc, CancellationToken ct, string? zoneId = null)
+    public Task<long?> CountTelemetryAsync(string capabilityId, DateTime fromUtc, CancellationToken ct, string? zoneId = null)
     {
-        var url = $"api/telemetry/count?capabilityId={Uri.EscapeDataString(capabilityId)}&from={fromUtc:o}";
-        if (!string.IsNullOrEmpty(zoneId)) url += $"&zoneId={Uri.EscapeDataString(zoneId)}";
-        return await CountAsync(url, ct);
+        var url = $"api/telemetry/count?capabilityId={Esc(capabilityId)}&from={fromUtc:o}";
+        if (!string.IsNullOrEmpty(zoneId)) url += $"&zoneId={Esc(zoneId)}";
+        return CountAsync(url, ct);
     }
 
     /// <summary>Per-zone telemetry sample counts in a window (one aggregation round-trip), or null.</summary>
     public Task<IReadOnlyDictionary<string, long>?> CountTelemetryByZoneAsync(string capabilityId, DateTime fromUtc, CancellationToken ct) =>
-        CountByZoneAsync($"api/telemetry/count-by-zone?capabilityId={Uri.EscapeDataString(capabilityId)}&from={fromUtc:o}", ct);
+        CountByZoneAsync($"api/telemetry/count-by-zone?capabilityId={Esc(capabilityId)}&from={fromUtc:o}", ct);
 
     /// <summary>State-change event count for one capability in a window, or null if unreachable.</summary>
-    public async Task<long?> CountCapabilityEventsAsync(string capabilityId, DateTime fromUtc, CancellationToken ct, string? zoneId = null)
+    public Task<long?> CountCapabilityEventsAsync(string capabilityId, DateTime fromUtc, CancellationToken ct, string? zoneId = null)
     {
-        var url = $"api/events/count?capabilityId={Uri.EscapeDataString(capabilityId)}&from={fromUtc:o}";
-        if (!string.IsNullOrEmpty(zoneId)) url += $"&zoneId={Uri.EscapeDataString(zoneId)}";
-        return await CountAsync(url, ct);
+        var url = $"api/events/count?capabilityId={Esc(capabilityId)}&from={fromUtc:o}";
+        if (!string.IsNullOrEmpty(zoneId)) url += $"&zoneId={Esc(zoneId)}";
+        return CountAsync(url, ct);
     }
 
     /// <summary>Per-zone state-change event counts for one capability in a window, or null.</summary>
     public Task<IReadOnlyDictionary<string, long>?> CountCapabilityEventsByZoneAsync(string capabilityId, DateTime fromUtc, CancellationToken ct) =>
-        CountByZoneAsync($"api/events/count-by-zone?capabilityId={Uri.EscapeDataString(capabilityId)}&from={fromUtc:o}", ct);
+        CountByZoneAsync($"api/events/count-by-zone?capabilityId={Esc(capabilityId)}&from={fromUtc:o}", ct);
 
-    private async Task<long?> CountAsync(string url, CancellationToken ct)
-    {
-        try
-        {
-            var dto = await _http.GetFromJsonAsync<CountDto>(url, Json, ct);
-            return dto?.Count;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load count from {Url}", url);
-            return null;
-        }
-    }
+    private async Task<long?> CountAsync(string url, CancellationToken ct) =>
+        (await GetOrNullAsync<CountDto>(url, $"count from {url}", ct))?.Count;
 
-    private async Task<IReadOnlyDictionary<string, long>?> CountByZoneAsync(string url, CancellationToken ct)
-    {
-        try
-        {
-            var rows = await _http.GetFromJsonAsync<List<ZoneCountDto>>(url, Json, ct);
-            return rows?.ToDictionary(r => r.ZoneId, r => r.Count, StringComparer.Ordinal);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load per-zone counts from {Url}", url);
-            return null;
-        }
-    }
+    private async Task<IReadOnlyDictionary<string, long>?> CountByZoneAsync(string url, CancellationToken ct) =>
+        (await GetOrNullAsync<List<ZoneCountDto>>(url, $"per-zone counts from {url}", ct))
+            ?.ToDictionary(r => r.ZoneId, r => r.Count, StringComparer.Ordinal);
 
     private sealed record CountDto(long Count);
     private sealed record ZoneCountDto(string ZoneId, long Count);
 
     /// <summary>All registered model metadata (artifact projected out), newest first, or null (Epic 2I).</summary>
-    public async Task<List<MlModel>?> GetModelsAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await _http.GetFromJsonAsync<List<MlModel>>("api/ml/models", Json, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load ML model list");
-            return null;
-        }
-    }
+    public Task<List<MlModel>?> GetModelsAsync(CancellationToken ct) =>
+        GetOrNullAsync<List<MlModel>>("api/ml/models", "ML model list", ct);
 
     /// <summary>Latest registered model metadata for a (kind, target, scope), or null (Epic 2A/2I).</summary>
-    public async Task<MlModel?> GetLatestModelAsync(string kind, string target, ModelScope scope, CancellationToken ct)
-    {
-        try
-        {
-            var url = $"api/ml/models/latest?kind={Uri.EscapeDataString(kind)}&target={Uri.EscapeDataString(target)}"
-                + $"&level={Uri.EscapeDataString(scope.Level)}&key={Uri.EscapeDataString(scope.Key)}";
-            var response = await _http.GetAsync(url, ct);
-            return response.IsSuccessStatusCode ? await response.Content.ReadFromJsonAsync<MlModel>(Json, ct) : null;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not load latest ML model");
-            return null;
-        }
-    }
+    public Task<MlModel?> GetLatestModelAsync(string kind, string target, ModelScope scope, CancellationToken ct) =>
+        GetOrNullAsync<MlModel>(
+            $"api/ml/models/latest?kind={Esc(kind)}&target={Esc(target)}&level={Esc(scope.Level)}&key={Esc(scope.Key)}",
+            "latest ML model", ct, notFoundIsEmpty: true);
 
     /// <summary>Download a model's serialized artifact, or null.</summary>
     public async Task<byte[]?> GetModelArtifactAsync(string id, CancellationToken ct)
     {
         try
         {
-            var response = await _http.GetAsync($"api/ml/models/{Uri.EscapeDataString(id)}/artifact", ct);
+            using var response = await _http.GetAsync($"api/ml/models/{Esc(id)}/artifact", ct);
             return response.IsSuccessStatusCode ? await response.Content.ReadAsByteArrayAsync(ct) : null;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -704,13 +417,6 @@ public sealed class DbGatewayClient
         public DateTime Timestamp { get; set; }
         public string CapabilityId { get; set; } = string.Empty;
         public double Value { get; set; }
-    }
-
-    /// <summary>Subset of the zones read-model for ML scope resolution (Epic 2I): id + kind.</summary>
-    public sealed class ZoneSnapshot
-    {
-        public string Id { get; set; } = string.Empty;
-        public string? Kind { get; set; }
     }
 
     /// <summary>Subset of the capability-device read-model the engine needs (zone + state + archetype/caps, 2D).</summary>

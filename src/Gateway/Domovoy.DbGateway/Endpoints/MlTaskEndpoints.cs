@@ -21,8 +21,6 @@ public static class MlTaskEndpoints
 {
     public const string Collection = "ml_tasks";
 
-    private static bool _indexEnsured;
-
     public static void MapMlTaskEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/ml/tasks").WithTags("ML tasks").WithOpenApi();
@@ -40,7 +38,7 @@ public static class MlTaskEndpoints
             return doc is null ? Results.NotFound() : Results.Ok(ToTask(doc));
         });
 
-        group.MapPost("/", async (MlTask body, IMongoDatabase db) =>
+        group.MapPost("/", async (MlTask body, IMongoDatabase db, ILoggerFactory loggers) =>
         {
             if (Validate(body) is { } error) return Results.BadRequest(new { error });
 
@@ -52,8 +50,8 @@ public static class MlTaskEndpoints
             if (await TargetTaken(db, doc.TargetKey, excludeId: null))
                 return Results.Conflict(new { error = $"a task for '{doc.TargetCapability}' already exists" });
 
-            await EnsureIndexAsync(db);
             await Tasks(db).InsertOneAsync(doc);
+            await EnsureIndexAsync(db, loggers);
             return Results.Created($"/api/ml/tasks/{doc.Id}", ToTask(doc));
         });
 
@@ -97,7 +95,7 @@ public static class MlTaskEndpoints
         // Idempotent first-run seed (called by the AutomationService on startup with its options-derived
         // default task). Inserts ONLY when the ml_tasks collection does not exist yet — once anything has been
         // written the collection exists forever, so a user who deleted all tasks never gets the default back.
-        group.MapPost("/seed", async (MlTask body, IMongoDatabase db) =>
+        group.MapPost("/seed", async (MlTask body, IMongoDatabase db, ILoggerFactory loggers) =>
         {
             if (Validate(body) is { } error) return Results.BadRequest(new { error });
 
@@ -110,7 +108,7 @@ public static class MlTaskEndpoints
             doc.Status = null;
 
             await Tasks(db).InsertOneAsync(doc);
-            await EnsureIndexAsync(db);
+            await EnsureIndexAsync(db, loggers);
             return Results.Created($"/api/ml/tasks/{doc.Id}", ToTask(doc));
         });
     }
@@ -137,16 +135,11 @@ public static class MlTaskEndpoints
     }
 
     // Belt-and-braces uniqueness under concurrent writes; the app-level TargetTaken check supplies the
-    // friendly 409. Created lazily on the write path only — an index build would create the collection,
-    // which must not happen before the seed's "does the collection exist" probe.
-    private static async Task EnsureIndexAsync(IMongoDatabase db)
-    {
-        if (_indexEnsured) return;
-        await Tasks(db).Indexes.CreateOneAsync(new CreateIndexModel<MlTaskDocument>(
-            Builders<MlTaskDocument>.IndexKeys.Ascending(x => x.TargetKey),
-            new CreateIndexOptions { Unique = true }));
-        _indexEnsured = true;
-    }
+    // friendly 409. The index is in IndexInitializer's list but built there only on an existing collection —
+    // an index build would create the collection, which must not happen before the seed's "does the
+    // collection exist" probe — so the write paths that may have just created it ask for it here.
+    internal static Task EnsureIndexAsync(IMongoDatabase db, ILoggerFactory loggers) =>
+        Services.IndexInitializer.EnsureCollectionAsync(db, Collection, loggers.CreateLogger(nameof(MlTaskEndpoints)));
 
     private static MlTaskDocument ToDocument(MlTask t) => new()
     {

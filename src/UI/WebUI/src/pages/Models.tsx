@@ -12,8 +12,9 @@ import ModelTrainingRoundedIcon from '@mui/icons-material/ModelTrainingRounded';
 import PsychologyRoundedIcon from '@mui/icons-material/PsychologyRounded';
 import { mlApi, MlModel, MlTask } from '../api/ml';
 import { blocksApi, BlockCatalogEntry, ControlBlock } from '../api/blocks';
-import { capabilityDevicesApi, CapabilityDevice } from '../api/capabilityDevices';
-import { zonesApi, Zone } from '../api/zones';
+import { capabilityDevices, zones as zonesResource } from '../store/liveData';
+import { apiErrorMessage } from '../api/errors';
+import i18n from 'i18next';
 import { consumerBlocksFor, governorTypesFor } from '../components/ml/mlHub';
 import MlTaskCard from '../components/ml/MlTaskCard';
 import MlTaskWizard from '../components/ml/MlTaskWizard';
@@ -34,8 +35,11 @@ export default function Models() {
   const [models, setModels] = useState<MlModel[]>([]);
   const [catalog, setCatalog] = useState<BlockCatalogEntry[]>([]);
   const [blocks, setBlocks] = useState<ControlBlock[]>([]);
-  const [devices, setDevices] = useState<CapabilityDevice[]>([]);
-  const [zones, setZones] = useState<Zone[]>([]);
+  // Устройства и зоны — общие ресурсы (живой реестр), а не отдельная загрузка на каждое открытие.
+  const devicesData = capabilityDevices.use().data;
+  const zonesData = zonesResource.use().data;
+  const devices = useMemo(() => devicesData ?? [], [devicesData]);
+  const zones = useMemo(() => zonesData ?? [], [zonesData]);
   const [loading, setLoading] = useState(true);
   const [training, setTraining] = useState<string | null>(null); // task id | '*' while a train call runs
   const [error, setError] = useState<string | null>(null);
@@ -48,17 +52,16 @@ export default function Models() {
   const load = useCallback(async () => {
     setError(null);
     try {
-      const [ts, ms, cat, bs, ds, zs] = await Promise.all([
+      const [ts, ms, cat, bs] = await Promise.all([
         mlApi.getTasks(), mlApi.getModels(), blocksApi.getCatalog(), blocksApi.getBlocks(),
-        capabilityDevicesApi.getDevices(), zonesApi.getZones().catch(() => [] as Zone[]),
       ]);
-      setTasks(ts); setModels(ms); setCatalog(cat); setBlocks(bs); setDevices(ds); setZones(zs);
-    } catch {
-      setError(t('errors.load'));
+      setTasks(ts); setModels(ms); setCatalog(cat); setBlocks(bs);
+    } catch (err) {
+      setError(apiErrorMessage(err, i18n.t('models:errors.load')));
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => { load(); }, [load]);
 

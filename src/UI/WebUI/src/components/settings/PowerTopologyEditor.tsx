@@ -4,6 +4,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import i18n from 'i18next';
 import {
   Alert, Box, Button, IconButton, InputAdornment, MenuItem, Stack, TextField, Typography,
 } from '@mui/material';
@@ -13,8 +14,11 @@ import {
   powerTopologyApi, orderedTree, nodeDepth,
   POWER_NODE_KINDS, POWER_PHASES, type PowerNode,
 } from '../../api/powerTopology';
-import { capabilityDevicesApi, type CapabilityDevice } from '../../api/capabilityDevices';
 import { deviceLabel } from '../devices/deviceNaming';
+import { apiErrorMessage } from '../../api/errors';
+import { capabilityDevices } from '../../store/liveData';
+import { useCan } from '../../store/permissions';
+import { subtreeIds } from '../../utils/tree';
 
 /**
  * Electrical-topology editor (roadmap Epic 3C-D) — a self-contained Settings section (like TariffEditor).
@@ -25,15 +29,22 @@ import { deviceLabel } from '../devices/deviceNaming';
 export default function PowerTopologyEditor() {
   const { t } = useTranslation('settings');
   const [nodes, setNodes] = useState<PowerNode[]>([]);
-  const [meters, setMeters] = useState<CapabilityDevice[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // Схему электросети меняет только администратор (шлюз отвечает 403 остальным): остальным она видна
+  // для чтения, поля и кнопки выключены.
+  const canEdit = useCan('system.admin');
+  // Счётчики — из общего реестра устройств, а не отдельной загрузкой всего списка.
+  const allDevices = capabilityDevices.use().data;
+  const meters = useMemo(
+    () => (allDevices ?? []).filter((d) => d.capabilities.some((c) => c.id === 'power' || c.id === 'energy')),
+    [allDevices],
+  );
 
   useEffect(() => {
-    powerTopologyApi.getNodes().then(setNodes).catch(() => setError(t('powerTopology.loadError')));
-    capabilityDevicesApi.getDevices()
-      .then((all) => setMeters(all.filter((d) => d.capabilities.some((c) => c.id === 'power' || c.id === 'energy'))))
-      .catch(() => { /* the meter picker just stays empty */ });
-  }, [t]);
+    // Язык не в зависимостях: его смена не должна перечитывать схему.
+    powerTopologyApi.getNodes().then(setNodes)
+      .catch((err) => setError(apiErrorMessage(err, i18n.t('settings:powerTopology.loadError'))));
+  }, []);
 
   const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const ordered = useMemo(() => orderedTree(nodes), [nodes]);
@@ -53,8 +64,8 @@ export default function PowerTopologyEditor() {
         order: nodes.length,
       });
       setNodes((cur) => [...cur, created]);
-    } catch {
-      setError(t('powerTopology.saveError'));
+    } catch (err) {
+      setError(apiErrorMessage(err, t('powerTopology.saveError')));
     }
   };
 
@@ -66,8 +77,8 @@ export default function PowerTopologyEditor() {
       // The id travels in the route, not the body.
       const body = { ...next, id: undefined } as unknown as Parameters<typeof powerTopologyApi.updateNode>[1];
       await powerTopologyApi.updateNode(node.id, body);
-    } catch {
-      setError(t('powerTopology.saveError'));
+    } catch (err) {
+      setError(apiErrorMessage(err, t('powerTopology.saveError')));
     }
   };
 
@@ -77,20 +88,22 @@ export default function PowerTopologyEditor() {
       await powerTopologyApi.deleteNode(node.id);
       // The server reparents the children, so re-read rather than guessing the new shape.
       setNodes(await powerTopologyApi.getNodes());
-    } catch {
-      setError(t('powerTopology.saveError'));
+    } catch (err) {
+      setError(apiErrorMessage(err, t('powerTopology.saveError')));
     }
   };
 
   return (
     <Stack spacing={2}>
+      {!canEdit && <Alert severity="info">{t('errors.readOnly')}</Alert>}
       {error && <Alert severity="warning" onClose={() => setError(null)}>{error}</Alert>}
       <Typography variant="caption" color="text.secondary">{t('powerTopology.hint')}</Typography>
 
       {ordered.map((node) => {
         const depth = nodeDepth(node, byId);
-        // A node may hang off any other node except itself (a cycle would break the tree walk).
-        const parents = nodes.filter((n) => n.id !== node.id);
+        // Узел нельзя повесить на самого себя или на своего потомка (цикл; db-api отвечает 400).
+        const excluded = subtreeIds(nodes, node.id, (n) => n.parentId);
+        const parents = nodes.filter((n) => !excluded.has(n.id));
         return (
           <Box
             key={node.id}
@@ -100,11 +113,13 @@ export default function PowerTopologyEditor() {
               <TextField
                 size="small" label={t('powerTopology.name')} value={node.name}
                 onChange={(e) => patch(node, { name: e.target.value })}
+                disabled={!canEdit}
                 sx={{ minWidth: 180 }}
               />
               <TextField
                 select size="small" label={t('powerTopology.kind')} value={node.kind}
                 onChange={(e) => patch(node, { kind: e.target.value })}
+                disabled={!canEdit}
                 sx={{ minWidth: 130 }}
               >
                 {POWER_NODE_KINDS.map((k) => (
@@ -114,6 +129,7 @@ export default function PowerTopologyEditor() {
               <TextField
                 select size="small" label={t('powerTopology.parent')} value={node.parentId ?? ''}
                 onChange={(e) => patch(node, { parentId: e.target.value || null })}
+                disabled={!canEdit}
                 sx={{ minWidth: 160 }}
               >
                 <MenuItem value=""><em>{t('powerTopology.noParent')}</em></MenuItem>
@@ -124,6 +140,7 @@ export default function PowerTopologyEditor() {
               <TextField
                 select size="small" label={t('powerTopology.phase')} value={node.phase ?? ''}
                 onChange={(e) => patch(node, { phase: e.target.value || null })}
+                disabled={!canEdit}
                 sx={{ minWidth: 140 }}
               >
                 <MenuItem value=""><em>{t('powerTopology.phaseInherit')}</em></MenuItem>
@@ -135,11 +152,13 @@ export default function PowerTopologyEditor() {
                 type="number" size="small" label={t('powerTopology.breaker')} value={node.breakerAmps ?? ''}
                 onChange={(e) => patch(node, { breakerAmps: e.target.value === '' ? null : Number(e.target.value) })}
                 InputProps={{ endAdornment: <InputAdornment position="end">A</InputAdornment> }}
+                disabled={!canEdit}
                 sx={{ width: 130 }}
               />
               <TextField
                 select size="small" label={t('powerTopology.meter')} value={node.meterDeviceId ?? ''}
                 onChange={(e) => patch(node, { meterDeviceId: e.target.value || null })}
+                disabled={!canEdit}
                 sx={{ minWidth: 180 }}
               >
                 <MenuItem value=""><em>{t('powerTopology.noMeter')}</em></MenuItem>
@@ -147,7 +166,7 @@ export default function PowerTopologyEditor() {
                   <MenuItem key={d.id} value={d.id}>{deviceLabel(d)}</MenuItem>
                 ))}
               </TextField>
-              <IconButton size="small" onClick={() => remove(node)} aria-label={t('powerTopology.delete')}>
+              <IconButton size="small" onClick={() => remove(node)} aria-label={t('powerTopology.delete')} disabled={!canEdit}>
                 <DeleteOutlineRoundedIcon fontSize="small" />
               </IconButton>
             </Stack>
@@ -157,7 +176,7 @@ export default function PowerTopologyEditor() {
 
       <Stack direction="row" spacing={1}>
         {POWER_NODE_KINDS.map((k) => (
-          <Button key={k} size="small" startIcon={<AddRoundedIcon />} onClick={() => add(k)}>
+          <Button key={k} size="small" startIcon={<AddRoundedIcon />} onClick={() => add(k)} disabled={!canEdit}>
             {t(`powerTopology.add.${k}`)}
           </Button>
         ))}

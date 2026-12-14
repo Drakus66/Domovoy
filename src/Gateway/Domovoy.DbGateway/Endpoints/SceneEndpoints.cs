@@ -4,6 +4,7 @@
 
 using System.Text.Json;
 
+using Domovoy.Contracts.Capabilities;
 using Domovoy.Contracts.Scenes;
 
 using MongoDB.Driver;
@@ -74,9 +75,10 @@ public static class SceneEndpoints
 
     /// <summary>
     /// HTTP binding leaves the <c>object</c>-typed target values as <see cref="JsonElement"/>, which the
-    /// Mongo <c>ObjectSerializer</c> (deliberately) refuses to persist. Flatten them to BCL primitives at
-    /// the boundary so scenes store as plain BSON regardless of who posted them (WebUI Re-Capture, manual
-    /// edit, assistant). Public so tests can exercise the exact endpoint logic. Mirrors
+    /// Mongo <c>ObjectSerializer</c> (deliberately) refuses to persist. Flatten them to plain values
+    /// (<see cref="CapabilityValue.Normalize"/>) at the boundary so scenes store as plain BSON regardless of who
+    /// posted them (WebUI Re-Capture, manual edit, assistant). Public so tests can exercise the exact endpoint
+    /// logic. Mirrors
     /// <see cref="AutomationEndpoints.NormalizeJsonValues"/>.
     /// </summary>
     public static void NormalizeJsonValues(Scene scene)
@@ -84,24 +86,9 @@ public static class SceneEndpoints
         foreach (var target in scene.Targets)
         {
             if (target.Set is null) continue;
-            foreach (var key in target.Set.Keys.ToList()) target.Set[key] = ToPlain(target.Set[key]);
+            foreach (var key in target.Set.Keys.ToList()) target.Set[key] = CapabilityValue.Normalize(target.Set[key]);
         }
     }
-
-    private static object? ToPlain(object? value) => value switch
-    {
-        JsonElement e => e.ValueKind switch
-        {
-            JsonValueKind.True => true,
-            JsonValueKind.False => false,
-            JsonValueKind.Number => e.TryGetInt64(out var l) ? l : e.GetDouble(),
-            JsonValueKind.String => e.GetString(),
-            JsonValueKind.Array => e.EnumerateArray().Select(x => ToPlain(x)).ToList(),
-            JsonValueKind.Object => e.EnumerateObject().ToDictionary(p => p.Name, p => ToPlain(p.Value)),
-            _ => null,
-        },
-        _ => value,
-    };
 
     private static IMongoCollection<Scene> Scenes(IMongoDatabase db) =>
         db.GetCollection<Scene>(Collection);

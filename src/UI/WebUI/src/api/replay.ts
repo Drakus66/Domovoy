@@ -25,6 +25,7 @@ export const replayApi = {
    * Dry-run a rule over the last `days` of history — "when would this have fired?" — without executing
    * anything. The trust bridge before activating a new (or ML-proposed) rule (roadmap Epic 1F).
    */
-  run: (rule: AutomationRule, days = 7): Promise<ReplayResult> =>
-    apiClient.post<ReplayResult>('/api/replay', { rule, days }).then((r) => r.data),
+  run: (rule: AutomationRule, days = 7, signal?: AbortSignal): Promise<ReplayResult> =>
+    // A replay walks days of history — no client timeout (scans run long, see proposals.discover).
+    apiClient.post<ReplayResult>('/api/replay', { rule, days }, { timeout: 0, signal }).then((r) => r.data),
 };

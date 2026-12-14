@@ -12,19 +12,31 @@ namespace Domovoy.AutomationService.Services;
 /// Pure evaluation of triggers and conditions against the <see cref="DeviceRegistry"/>, clock and sun
 /// state. Triggers fire on a state change (device-state) or a clock tick (time/sun); conditions are
 /// AND-combined guards. Zone-scoped device checks match <i>any</i> device in the zone.
+///
+/// <para><b>Wall-clock conditions are read at the site</b> (<see cref="SiteContext.TimeZone"/>), the same clock cron
+/// triggers are matched against (<see cref="AutomationScheduler"/>): "between 22:00 and 06:00" means where the house
+/// is, whatever offset the caller's <c>now</c> carries — the container runs in UTC.</para>
 /// </summary>
 public sealed class RuleEvaluator
 {
     private readonly DeviceRegistry _registry;
     private readonly SunCalculator _sun;
+    private readonly SiteContext _site;
 
-    public RuleEvaluator(DeviceRegistry registry, SunCalculator sun)
+    public RuleEvaluator(DeviceRegistry registry, SunCalculator sun, SiteContext? site = null)
     {
         _registry = registry;
         _sun = sun;
+        _site = site ?? new SiteContext();
     }
 
-    /// <summary>Does a device-state trigger match this specific capability change?</summary>
+    /// <summary>
+    /// Does a device-state trigger match this specific capability change? Comparison operators fire on the
+    /// <b>edge</b> — when the value crosses into the comparison (it held for <paramref name="newValue"/> and not for
+    /// <paramref name="oldValue"/>), as <see cref="RuleTrigger"/> promises — so a sensor re-reporting the same
+    /// reading, or drifting further past a threshold, does not fire the rule again. An unknown previous value
+    /// (<c>null</c>) counts as "did not hold". <c>changed</c> fires on any change.
+    /// </summary>
     public bool DeviceTriggerMatches(RuleTrigger t, Guid deviceId, string capabilityId, object? newValue, object? oldValue)
     {
         if (t.Type != TriggerType.DeviceState) return false;
@@ -35,7 +47,8 @@ public sealed class RuleEvaluator
         if (string.Equals(t.Operator, "changed", StringComparison.OrdinalIgnoreCase))
             return !ValueOps.ValuesEqual(oldValue, newValue);
 
-        return ValueOps.Compare(newValue, t.Operator, t.Value);
+        return ValueOps.Compare(newValue, t.Operator, t.Value)
+               && (oldValue is null || !ValueOps.Compare(oldValue, t.Operator, t.Value));
     }
 
     /// <summary>Are all conditions satisfied right now?</summary>
@@ -53,7 +66,7 @@ public sealed class RuleEvaluator
     {
         ConditionType.DeviceState => DeviceConditionHolds(c),
         ConditionType.TimeOfDay => TimeWindowHolds(c, now),
-        ConditionType.Sun => _sun.IsDark(now.ToUniversalTime()) == (c.Dark ?? true),
+        ConditionType.Sun => _sun.IsDark(now) == (c.Dark ?? true),
         ConditionType.Mode => !string.IsNullOrEmpty(mode) && string.Equals(mode, c.Mode, StringComparison.OrdinalIgnoreCase),
         _ => true
     };
@@ -72,10 +85,10 @@ public sealed class RuleEvaluator
         return false;
     }
 
-    private static bool TimeWindowHolds(RuleCondition c, DateTimeOffset now)
+    private bool TimeWindowHolds(RuleCondition c, DateTimeOffset now)
     {
         if (!TryParseTime(c.FromTime, out var from) || !TryParseTime(c.ToTime, out var to)) return true;
-        var t = now.TimeOfDay;
+        var t = TimeZoneInfo.ConvertTime(now, _site.TimeZone).TimeOfDay;
         return from <= to ? t >= from && t <= to : t >= from || t <= to; // wraps midnight
     }
 

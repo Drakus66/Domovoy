@@ -168,8 +168,9 @@ public sealed class DashboardTests
         var chart = section.Items[0];
         Assert.Equal("chart", chart.Type);
         Assert.NotNull(chart.Params);
-        // JsonElement 24 → BSON Int32 → int; "hour" → BSON String → string (JsonObjectDictionarySerializer).
-        Assert.Equal(24, Assert.IsType<int>(chart.Params!["hours"]));
+        // JsonElement 24 → a plain number (every number a double, CapabilityValue) → BSON Double → double;
+        // "hour" → BSON String → string (JsonObjectDictionarySerializer).
+        Assert.Equal(24, Assert.IsType<double>(chart.Params!["hours"]));
         Assert.Equal("hour", Assert.IsType<string>(chart.Params["bucket"]));
 
         Assert.Null(section.Items[1].Params);

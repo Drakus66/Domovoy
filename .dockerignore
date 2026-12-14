@@ -29,3 +29,11 @@ README.md
 !.git/config
 !.git/packed-refs
 !.git/refs/heads/**
+# Runtime host data bind-mounted into containers (backup bundles, Zigbee2MQTT, the ESPHome builder with the
+# boards' secrets): no image needs it, and `COPY . .` would carry it into the build stage.
+data
+# Delivery-service host state when the installation root is the repository (Epic 3K in development),
+# as in .gitignore. The `current` link points into /opt/domovoy and breaks the build context on Windows.
+current
+releases
+state

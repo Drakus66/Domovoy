@@ -7,6 +7,7 @@ using Domovoy.Contracts.Narrative;
 using Domovoy.DbGateway.Endpoints;
 using Domovoy.Narrative;
 
+using MongoDB.Bson;
 using MongoDB.Driver;
 
 namespace Domovoy.DbGateway.Services;
@@ -15,7 +16,8 @@ namespace Domovoy.DbGateway.Services;
 /// Background builder that materializes the House Diary (roadmap Epic 2N, Phase 2). Once per cycle it mines
 /// each not-yet-built recent day's events into beats (<see cref="DiaryMiner"/>), coalesces them into causal
 /// scenes (<see cref="SceneBuilder"/>), scores significance (<see cref="SignificanceScorer"/>), consolidates
-/// the day (<see cref="DayConsolidator"/> — silent days are skipped), renders the prose through the resolved
+/// the day (<see cref="DayConsolidator"/> — silent days are skipped and remembered as quiet, so the hourly
+/// cycle does not mine them again), renders the prose through the resolved
 /// deterministic renderer and upserts a <see cref="HomeStoryEntry"/>. Significance is computed once and
 /// stored. Days are built in date order so the deterministic synonym rotation (<see cref="NarrativeState"/>)
 /// advances correctly and never resets. A tier sweep prunes low-significance days older than a week — the
@@ -26,6 +28,9 @@ public sealed class HouseDiaryBuilder : BackgroundService
 {
     private const string Locale = "ru";
     private const string StateCollection = "narrative_state";
+
+    /// <summary>Days that were built and had nothing to narrate — remembered so they are not mined again every hour.</summary>
+    public const string QuietDaysCollection = "home_story_quiet";
     private static readonly TimeSpan BuildInterval = TimeSpan.FromHours(1);
     private static readonly TimeSpan GraceDelay = TimeSpan.FromSeconds(30);
     private const int LookbackDays = 7;
@@ -51,13 +56,13 @@ public sealed class HouseDiaryBuilder : BackgroundService
     }
 
     private IMongoCollection<HomeStoryEntry> Stories => _db.GetCollection<HomeStoryEntry>(HomeStoryEndpoints.Collection);
+    private IMongoCollection<BsonDocument> QuietDays => _db.GetCollection<BsonDocument>(QuietDaysCollection);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try { await Task.Delay(GraceDelay, stoppingToken); }
         catch (OperationCanceledException) { return; }
 
-        await EnsureIndexAsync(stoppingToken);
         _logger.LogInformation("House Diary builder started (build every {H}h, lookback {D}d)", BuildInterval.TotalHours, LookbackDays);
 
         using var timer = new PeriodicTimer(BuildInterval);
@@ -77,25 +82,36 @@ public sealed class HouseDiaryBuilder : BackgroundService
         while (await SafeWaitAsync(timer, stoppingToken));
     }
 
-    /// <summary>Build every recent day that has no diary entry yet (in date order so rotation advances).</summary>
-    private async Task BuildPendingAsync(CancellationToken ct)
+    /// <summary>
+    /// Build every recent day that has no diary entry yet and is not known to be quiet (in date order so rotation
+    /// advances). The month-long baseline is counted only when there is such a day — most hours there is none.
+    /// </summary>
+    public async Task BuildPendingAsync(CancellationToken ct)
     {
         var tz = await ResolveTimeZoneAsync(ct);
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTime.UtcNow, tz));
 
-        var counts = await BaselinePatternCountsAsync(today, tz, ct);
+        var days = Enumerable.Range(1, LookbackDays).Select(offset => today.AddDays(-offset)).OrderBy(d => d).ToList();
+        var ids = days.Select(IdFor).ToList();
+        var built = await Stories.Find(Builders<HomeStoryEntry>.Filter.In(x => x.Id, ids))
+            .Project(x => x.Id).ToListAsync(ct);
+        var quiet = await QuietDays.Find(Builders<BsonDocument>.Filter.In("_id", ids))
+            .Project(Builders<BsonDocument>.Projection.Include("_id")).ToListAsync(ct);
+        var done = built.Concat(quiet.Select(d => d["_id"].AsString)).ToHashSet(StringComparer.Ordinal);
+        var pending = days.Where(d => !done.Contains(IdFor(d))).ToList();
+        if (pending.Count == 0) return;
+
+        var (from, to) = BaselineWindow(today, tz);
+        var counts = await _miner.PatternCountsAsync(from, to, ct);
         var state = await LoadStateAsync(ct);
         var changed = false;
 
-        for (var offset = LookbackDays; offset >= 1; offset--)
+        foreach (var day in pending)
         {
-            var day = today.AddDays(-offset);
-            var id = IdFor(day);
-            var exists = await Stories.Find(x => x.Id == id).AnyAsync(ct);
-            if (exists) continue;
-
             if (await BuildDayEntryAsync(day, tz, counts, state, ct) is not null)
                 changed = true;
+            else
+                await MarkQuietAsync(day, tz, ct);
         }
 
         if (changed) await SaveStateAsync(state, ct);
@@ -105,11 +121,14 @@ public sealed class HouseDiaryBuilder : BackgroundService
     public async Task<HomeStoryEntry?> RebuildDayAsync(DateOnly day, CancellationToken ct = default)
     {
         var tz = await ResolveTimeZoneAsync(ct);
-        var counts = await BaselinePatternCountsAsync(day.AddDays(1), tz, ct);
+        var (from, to) = BaselineWindow(day.AddDays(1), tz);
+        var counts = await _miner.PatternCountsAsync(from, to, ct);
         var state = await LoadStateAsync(ct);
 
         await Stories.DeleteOneAsync(x => x.Id == IdFor(day), ct);
+        await QuietDays.DeleteOneAsync(Builders<BsonDocument>.Filter.Eq("_id", IdFor(day)), ct);
         var built = await BuildDayEntryAsync(day, tz, counts, state, ct);
+        if (built is null) await MarkQuietAsync(day, tz, ct);
         await SaveStateAsync(state, ct);
         return built;
     }
@@ -162,21 +181,26 @@ public sealed class HouseDiaryBuilder : BackgroundService
             b.And(b.Lt(x => x.Date, cutoff), b.Lt(x => x.DayScore, DeepScoreThreshold)), ct);
         if (result.DeletedCount > 0)
             _logger.LogInformation("Diary: pruned {N} low-significance day(s) older than {D}d", result.DeletedCount, DeepTierDays);
+
+        // Quiet-day marks are needed only inside the lookback window.
+        await QuietDays.DeleteManyAsync(
+            Builders<BsonDocument>.Filter.Lt("Date", DateTime.UtcNow.Date.AddDays(-(LookbackDays + 2))), ct);
     }
 
-    /// <summary>Baseline occurrence counts of each archetype.capability.Transition over the trailing window.</summary>
-    private async Task<IReadOnlyDictionary<string, int>> BaselinePatternCountsAsync(DateOnly upto, TimeZoneInfo tz, CancellationToken ct)
+    /// <summary>The trailing window of the baseline occurrence counts (archetype.capability.Transition), up to
+    /// the end of <paramref name="upto"/>.</summary>
+    private static (DateTime From, DateTime To) BaselineWindow(DateOnly upto, TimeZoneInfo tz)
     {
         var (_, toUtc) = DayBoundsUtc(upto, tz);
-        var fromUtc = toUtc.AddDays(-BaselineDays);
-        var beats = await _miner.MineAsync(fromUtc, toUtc, ct);
-        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        foreach (var beat in beats)
-        {
-            var key = $"{beat.ArchetypeKey}.{beat.CapabilityId}.{beat.Transition}";
-            counts[key] = counts.TryGetValue(key, out var c) ? c + 1 : 1;
-        }
-        return counts;
+        return (toUtc.AddDays(-BaselineDays), toUtc);
+    }
+
+    private async Task MarkQuietAsync(DateOnly day, TimeZoneInfo tz, CancellationToken ct)
+    {
+        var id = IdFor(day);
+        var mark = new BsonDocument { { "_id", id }, { "Date", DayBoundsUtc(day, tz).fromUtc }, { "MarkedAt", DateTime.UtcNow } };
+        await QuietDays.ReplaceOneAsync(
+            Builders<BsonDocument>.Filter.Eq("_id", id), mark, new ReplaceOptions { IsUpsert = true }, ct);
     }
 
     private async Task<TimeZoneInfo> ResolveTimeZoneAsync(CancellationToken ct)
@@ -207,20 +231,6 @@ public sealed class HouseDiaryBuilder : BackgroundService
         state.UpdatedAt = DateTime.UtcNow;
         await _db.GetCollection<NarrativeState>(StateCollection)
             .ReplaceOneAsync(x => x.Id == state.Id, state, new ReplaceOptions { IsUpsert = true }, ct);
-    }
-
-    private async Task EnsureIndexAsync(CancellationToken ct)
-    {
-        try
-        {
-            await Stories.Indexes.CreateOneAsync(
-                new CreateIndexModel<HomeStoryEntry>(Builders<HomeStoryEntry>.IndexKeys.Descending(x => x.Date)),
-                cancellationToken: ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not ensure home_story index");
-        }
     }
 
     private static (DateTime fromUtc, DateTime toUtc) DayBoundsUtc(DateOnly day, TimeZoneInfo tz)

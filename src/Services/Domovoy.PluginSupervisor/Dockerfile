@@ -28,6 +28,10 @@ RUN dotnet publish "./Domovoy.PluginSupervisor.csproj" -c $BUILD_CONFIGURATION -
 RUN dotnet publish "/src/src/Plugins/Domovoy.CommutePlugin/Domovoy.CommutePlugin.csproj" \
     -c $BUILD_CONFIGURATION -o /app/builtin-plugins/commute-planner \
     /p:UseAppHost=false /p:Version=$VERSION /p:InformationalVersion=$INFORMATIONAL_VERSION
+# Shelly Gen2+ (Программа ESP32, Ш4 / Эпик 4R).
+RUN dotnet publish "/src/src/Plugins/Domovoy.ShellyPlugin/Domovoy.ShellyPlugin.csproj" \
+    -c $BUILD_CONFIGURATION -o /app/builtin-plugins/shelly \
+    /p:UseAppHost=false /p:Version=$VERSION /p:InformationalVersion=$INFORMATIONAL_VERSION
 
 FROM base AS final
 WORKDIR /app

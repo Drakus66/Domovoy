@@ -3,6 +3,7 @@
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
 using Domovoy.DbGateway.Models;
+using Domovoy.DbGateway.Services;
 
 using MongoDB.Driver;
 
@@ -67,8 +68,7 @@ public static class DashboardEndpoints
                     .Where(SphereCategories.Contains).Distinct(StringComparer.Ordinal).ToList(),
                 UpdatedAt = DateTime.UtcNow,
             };
-            await Prefs(db).ReplaceOneAsync(
-                x => x.Id == DashboardPrefs.SingletonId, prefs, new ReplaceOptions { IsUpsert = true });
+            await SingletonStore.SaveAsync(db, PrefsCollection, DashboardPrefs.SingletonId, prefs);
             return Results.Ok(prefs);
         });
 
@@ -168,15 +168,9 @@ public static class DashboardEndpoints
         }, null);
     }
 
-    private static async Task<DashboardPrefs> GetPrefsOrDefault(IMongoDatabase db)
-    {
-        var prefs = await Prefs(db).Find(x => x.Id == DashboardPrefs.SingletonId).FirstOrDefaultAsync();
-        return prefs ?? new DashboardPrefs();
-    }
+    private static Task<DashboardPrefs> GetPrefsOrDefault(IMongoDatabase db) =>
+        SingletonStore.GetOrDefaultAsync<DashboardPrefs>(db, PrefsCollection, DashboardPrefs.SingletonId);
 
     private static IMongoCollection<DashboardDocument> Dashboards(IMongoDatabase db) =>
         db.GetCollection<DashboardDocument>(Collection);
-
-    private static IMongoCollection<DashboardPrefs> Prefs(IMongoDatabase db) =>
-        db.GetCollection<DashboardPrefs>(PrefsCollection);
 }

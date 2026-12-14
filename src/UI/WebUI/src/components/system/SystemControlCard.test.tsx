@@ -13,7 +13,6 @@ vi.mock('../../api/system', () => ({
     getServices: vi.fn(),
     restartAll: vi.fn(() => Promise.resolve()),
     restartService: vi.fn(() => Promise.resolve()),
-    containerAction: vi.fn(() => Promise.resolve()),
   },
 }));
 

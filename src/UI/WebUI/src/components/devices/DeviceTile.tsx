@@ -2,6 +2,7 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+import { memo } from 'react';
 import { Box, Button, Card, CardActionArea, CardContent, Chip, Stack, Switch, Typography, LinearProgress, Tooltip, useTheme } from '@mui/material';
 import { useTranslation } from 'react-i18next';
 import CircleIcon from '@mui/icons-material/Circle';
@@ -19,19 +20,26 @@ import { useInViewport } from '../../hooks/useInViewport';
 import { fmtRelativeShort } from '../../i18n/format';
 import { zones as zonesResource } from '../../store/liveData';
 import FlipCard from '../common/FlipCard';
+import { useOfflineReason } from './useOfflineReason';
 
 /**
  * Homey-style device tile: an icon badge that glows when the device is "on", a headline state line, and a
  * quick on/off toggle for switchable devices. Enriched (roadmap dashboard fill, block C) with a lazy
  * sparkline of its primary numeric trend and a "last changed by …" chip. Tapping the body opens the drawer.
  */
-export default function DeviceTile({
+/**
+ * Мемоизирована: страница перерисовывается на каждое живое событие SignalR, а меняется при этом одно
+ * устройство. Реестр обновляет запись только изменившегося устройства (остальные объекты те же), так
+ * что при стабильных onOpen/onCommand перерисовывается одна плитка, а не вся сетка со спарклайнами.
+ */
+const DeviceTile = memo(function DeviceTile({
   device, onOpen, onCommand,
 }: { device: CapabilityDevice; onOpen: (d: CapabilityDevice) => void; onCommand: CommandFn }) {
   const { t } = useTranslation('devices');
   const theme = useTheme();
   const { accent, Icon, isActive, primary, secondary } = describeDevice(device);
   const offline = !device.isOnline;
+  const offlineReason = useOfflineReason(device);
 
   const prim = primaryCapability(device);
   const quickToggle = prim?.id === 'on_off' && prim.writable;
@@ -89,7 +97,7 @@ export default function DeviceTile({
                 />
               </Box>
             ) : (
-              <Tooltip title={offline ? t('status.offline') : t('status.online')}>
+              <Tooltip title={offline ? (offlineReason ?? t('status.offline')) : t('status.online')}>
                 <CircleIcon sx={{ fontSize: 10, mt: 1, color: offline ? 'text.disabled' : 'success.main' }} />
               </Tooltip>
             )}
@@ -99,8 +107,13 @@ export default function DeviceTile({
             <Typography variant="subtitle1" fontWeight={700} noWrap title={deviceLabel(device)}>
               {deviceLabel(device)}
             </Typography>
-            <Typography variant="caption" color="text.secondary" noWrap display="block">
-              {secondary}
+            <Typography
+              variant="caption"
+              color={offlineReason ? 'warning.main' : 'text.secondary'}
+              noWrap
+              display="block"
+            >
+              {offlineReason ?? secondary}
             </Typography>
           </Box>
 
@@ -162,7 +175,9 @@ export default function DeviceTile({
       lazyBack
     />
   );
-}
+});
+
+export default DeviceTile;
 
 /** Flip side of a device tile: the passport rows the face has no room for. */
 function DeviceBack({

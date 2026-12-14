@@ -33,4 +33,27 @@ public class RabbitMqConfig
 
     /// <summary>AMQP port (default: 5672).</summary>
     public int Port { get; set; } = 5672;
+
+    /// <summary>
+    /// Whether this connection declares the exchanges it uses (and the dead-letter exchange). A plugin runs with
+    /// <c>false</c> (plan «учётки плагинов» Ф0): declaring needs the <c>configure</c> permission, which is also the
+    /// right to delete — so a plugin only checks that the core's exchanges exist and waits for them if the core is
+    /// not up yet. Its own queues it still declares.
+    /// </summary>
+    public bool DeclareTopology { get; set; } = true;
+
+    /// <summary>
+    /// Overlays the values <paramref name="section"/> holds (keys named as the properties, any case); the rest keep
+    /// their defaults — as the configuration binder would, without dragging it into every plugin.
+    /// </summary>
+    public RabbitMqConfig ReadFrom(Microsoft.Extensions.Configuration.IConfiguration section)
+    {
+        HostName = section[nameof(HostName)] ?? HostName;
+        UserName = section[nameof(UserName)] ?? UserName;
+        Password = section[nameof(Password)] ?? Password;
+        VirtualHost = section[nameof(VirtualHost)] ?? VirtualHost;
+        if (int.TryParse(section[nameof(Port)], out var port)) Port = port;
+        if (bool.TryParse(section[nameof(DeclareTopology)], out var declare)) DeclareTopology = declare;
+        return this;
+    }
 }
