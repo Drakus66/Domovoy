@@ -48,6 +48,9 @@ public static class ReleaseSource
     /// </summary>
     public static readonly IReadOnlyList<string> Components = new[]
     {
+        // Zigbee2MQTT с запускателем (топология 13): производитель данных, как connectivity, — в начале.
+        // На доме с топологией до 13 контейнер либо из чужого образа, либо его нет (профиль zigbee).
+        "zigbee2mqtt",
         "connectivity-service",
         "db-gateway",
         "automation-service",

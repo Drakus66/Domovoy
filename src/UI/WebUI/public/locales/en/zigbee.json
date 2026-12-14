@@ -60,5 +60,59 @@
   },
   "commandError": "Command failed",
   "commandNotMapped": "Device “{{name}}” is not in the device registry yet, so the command has nowhere to go. Refresh in a minute.",
-  "brightnessLabel": "Brightness"
+  "brightnessLabel": "Brightness",
+  "adapter": {
+    "title": "Coordinator",
+    "checking": "Checking the coordinator…",
+    "unavailable": "Coordinator status is not available: the zigbee2mqtt container is an older version or stopped. After a system update (topology 13) the stick is detected on its own.",
+    "absent": "No Zigbee stick connected. Plug it into a USB port of the server — it is detected on its own. A network coordinator can be set with the button below.",
+    "unplugged": "Stick “{{label}}” is unplugged. Zigbee devices are unavailable until it is plugged back in.",
+    "running": "Coordinator: {{label}}",
+    "starting": "Starting Zigbee2MQTT: {{label}} ({{port}})…",
+    "failed": "Zigbee2MQTT failed to start on “{{label}}”",
+    "failedHint": "It retries on its own. If the adapter type is wrong, pick another one and press “Use”.",
+    "retryAt": "Next attempt at {{time}}",
+    "candidate": {
+      "confirm": "A device on a common USB-UART chip is plugged in — the same chips are used by Zigbee sticks and ESP32 boards alike. If it is a stick, pick the adapter type and press “Use”.",
+      "several": "Several Zigbee coordinators are plugged in — choose which one to use.",
+      "other-adapter": "Stick “{{label}}” is chosen, but a different adapter is plugged in. Same type — the network is restored from backup; another type — devices have to be paired again.",
+      "needs-adapter": "The adapter type of stick “{{label}}” could not be determined — pick it."
+    },
+    "candidates": {
+      "title": "Connected devices",
+      "none": "Nothing that looks like a Zigbee stick.",
+      "showOther": "Show other ports ({{count}})",
+      "hideOther": "Hide other ports"
+    },
+    "match": {
+      "known": "Zigbee stick",
+      "generic": "USB-UART chip",
+      "unknown": "Other"
+    },
+    "type": "Adapter type",
+    "typeDetected": "Detected from the stick model",
+    "types": {
+      "ember": "EmberZNet — Silicon Labs (Sonoff ZBDongle-E, SkyConnect, SLZB-07)",
+      "zstack": "Z-Stack — Texas Instruments (Sonoff ZBDongle-P, SLZB-06, CC2652)",
+      "deconz": "deCONZ — ConBee, RaspBee",
+      "zigate": "ZiGate",
+      "zboss": "ZBOSS — Nordic nRF"
+    },
+    "use": "Use",
+    "useAgain": "Use again",
+    "restart": "Restart",
+    "forget": "Forget stick",
+    "ownerOnly": "Only the system owner can choose the coordinator.",
+    "actionError": "Coordinator action failed",
+    "actionErrorWith": "The coordinator refused: {{reason}}",
+    "network": {
+      "open": "Network coordinator…",
+      "title": "Network coordinator",
+      "hint": "A coordinator on the local network (SLZB-06, TubesZB and the like): address, port (usually 6638) and adapter type — see the device's description.",
+      "host": "Address",
+      "port": "Port",
+      "cancel": "Cancel",
+      "connect": "Connect"
+    }
+  }
 }

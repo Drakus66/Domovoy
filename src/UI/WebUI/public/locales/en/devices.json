@@ -28,7 +28,12 @@
     "online": "Online",
     "offline": "Offline",
     "on": "on",
-    "off": "off"
+    "off": "off",
+    "offlineReason": {
+      "stickUnplugged": "Zigbee stick unplugged",
+      "bridgeFailed": "Zigbee2MQTT is not running",
+      "bridgeStarting": "Zigbee2MQTT is starting"
+    }
   },
   "errors": {
     "loadDevices": "Failed to load devices. Check ApiGateway / DbGateway connection.",

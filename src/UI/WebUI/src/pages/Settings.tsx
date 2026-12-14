@@ -36,6 +36,8 @@ import PowerTopologyEditor from '../components/settings/PowerTopologyEditor';
 import UpdatesEditor from '../components/settings/UpdatesEditor';
 import AssistantTokensEditor from '../components/settings/AssistantTokensEditor';
 import EsphomeBuilderCard from '../components/settings/EsphomeBuilderCard';
+import ZigbeeAdapterCard from '../components/zigbee/ZigbeeAdapterCard';
+import UsbRoundedIcon from '@mui/icons-material/UsbRounded';
 import FirmwareInventoryTable from '../components/settings/FirmwareInventoryTable';
 import ColorModeToggle from '../components/theme/ColorModeToggle';
 import ThemePicker from '../components/theme/ThemePicker';
@@ -169,6 +171,18 @@ export default function Settings() {
           <FirmwareInventoryTable />
           <Typography variant="subtitle2" mt={3} mb={1}>{t('esphome.builderTitle')}</Typography>
           <EsphomeBuilderCard />
+        </Section>
+
+        {/* ── Zigbee coordinator: the way in when no stick has ever been plugged in — a network coordinator is
+             set here too (stick plug-and-play, topology 13) ── */}
+        <Section
+          id="zigbee"
+          lazy
+          icon={<UsbRoundedIcon color="primary" />}
+          title={t('zigbee.title')}
+          caption={t('zigbee.caption')}
+        >
+          <ZigbeeAdapterCard />
         </Section>
 
         {/* ── Tariff (Epic 3C) ─────────────────────────────────────── */}

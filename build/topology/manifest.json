@@ -20,6 +20,23 @@
   ],
 
   "_versionComment": [
+    "v14 (2026-12-14): сборщик ESPHome (профиль esphome) 2026.10.2 → 2026.11.3 — критическое обновление",
+    "  безопасности Device Builder (уязвимости orjson, бюллетень ESPHome 2026-12-11); прошивки плат не затронуты.",
+    "  Только тег образа: тома, env и вход через сокет не менялись, хуков нет. Платы, собранные 2026.10.2,",
+    "  сборщик покажет как «есть обновление» — перепрошивать их ради этой уязвимости не нужно.",
+    "",
+    "v13 (2026-12-13): Zigbee-стик plug-and-play (memory-bank/zigbee/plugAndPlayPlan.md).",
+    "  • zigbee2mqtt — образ domovoy-zigbee2mqtt (Zigbee2MQTT 2.7.1 + запускатель Домового, компонент zigbee2mqtt)",
+    "    вместо koenkk/zigbee2mqtt; профиль zigbee снят — контейнер идёт всегда и без стика просто ждёт.",
+    "  • devices: ZIGBEE_DEVICE_PATH снят: вместо него device_cgroup_rules c 188:* и c 166:* (ttyUSB, ttyACM), узлы",
+    "    запускатель делает сам по sysfs (mknod), хостовый /dev не монтируется. Стик, вставленный на ходу, виден без",
+    "    пересоздания контейнера; вынутый — Z2M останавливается, контейнер не перезапускается.",
+    "  • ZIGBEE_DEVICE_PATH необязателен: если задан и выбора ещё нет, это подтверждение владельцем этого порта",
+    "    (/dev/ttyUSBn, /dev/serial/by-id/…, tcp://…). ZIGBEE2MQTT_CONFIG_SERIAL_PORT из compose убран — порт и тип",
+    "    адаптера задаёт запускатель. Выбор хранится в data/zigbee2mqtt/domovoy-adapter.json.",
+    "  • API запускателя на 8099 — только внутри domovoy-network (шлюз, rest-api 10: /api/zigbee/adapter).",
+    "  Дому на v12 с профилем zigbee: лишнее zigbee в COMPOSE_PROFILES безвредно. Хуков нет.",
+    "",
     "v12 (2026-12-13): закрытие находок ревью по compose.",
     "  • Своя MQTT-учётка устройств. Новый одноразовый сервис rabbitmq-device-user (curlimages/curl:8.17.0) через API",
     "    управления RabbitMQ создаёт пользователя MQTT_DEVICE_USER с паролем MQTT_DEVICE_PASSWORD: без тегов управления,",
@@ -135,7 +152,7 @@
     "дефолтными учётными данными брокера, поэтому он объявляет requires.topology: 2."
   ],
 
-  "version": 12,
+  "version": 14,
   "minCompat": 1,
 
   "_assetsComment": [

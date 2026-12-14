@@ -12,6 +12,7 @@ import { capabilityDevicesApi, CapabilityDevice } from '../api/capabilityDevices
 import { modeApi, HomeState } from '../api/mode';
 import { Proposal, proposalsApi } from '../api/proposals';
 import { zonesApi, Zone } from '../api/zones';
+import { zigbeeAdapterApi, ZigbeeAdapterState } from '../api/zigbee';
 import { deviceLabel } from '../components/devices/deviceNaming';
 import { createSharedResource } from './sharedResource';
 import { useUIStore } from './uiStore';
@@ -192,3 +193,10 @@ export function patchDevice(deviceId: string, patch: Partial<CapabilityDevice>):
 export function patchAliases(updates: Record<string, string>): void {
   capabilityDevices.set((prev) => prev?.map((d) => (d.id in updates ? { ...d, alias: updates[d.id] } : d)));
 }
+
+/**
+ * Zigbee-координатор (стик plug-and-play): меню «Zigbee», карточка адаптера и причина «стик отключён» у
+ * устройств. Живое изменение приходит по SignalR (`ZigbeeAdapterStateChanged`, см. useDeviceCollection), опрос —
+ * для экранов без хаба: вставленный стик появляется в меню за десять секунд.
+ */
+export const zigbeeAdapter = createSharedResource<ZigbeeAdapterState>(() => zigbeeAdapterApi.get(), 10_000);

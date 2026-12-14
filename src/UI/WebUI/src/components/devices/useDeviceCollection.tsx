@@ -10,9 +10,11 @@ import {
   capabilityDevicesApi, CapabilityDevice, isUnassignedZone,
 } from '../../api/capabilityDevices';
 import { Zone } from '../../api/zones';
+import type { ZigbeeAdapterState } from '../../api/zigbee';
 import { buildDeviceHubConnection, startDeviceHub } from '../../api/deviceHub';
 import {
-  applyDeviceCommand, applyDeviceState, capabilityDevices, patchAliases, patchDevice, zones as zonesResource,
+  applyDeviceCommand, applyDeviceState, capabilityDevices, patchAliases, patchDevice, zigbeeAdapter,
+  zones as zonesResource,
 } from '../../store/liveData';
 import type { CommandFn } from './CapabilityControls';
 import { deviceLabel, proposeZoneName } from './deviceNaming';
@@ -61,6 +63,8 @@ function openHub(): HubLease {
   });
   // Новое устройство в доме — перечитываем список: описания capability по хабу не приходят.
   conn.on('DeviceDiscovered', () => { capabilityDevices.refresh(); });
+  // Координатор Zigbee: стик вставили или вынули — меню, карточка адаптера и пометки устройств.
+  conn.on('ZigbeeAdapterStateChanged', (state: ZigbeeAdapterState) => { zigbeeAdapter.set(() => state); });
   // Без обработчика SignalR пишет предупреждение на каждое такое событие.
   IGNORED_HUB_EVENTS.forEach((name) => conn.on(name, () => undefined));
   conn.onclose(() => { if (!isCancelled()) startDeviceHub(conn, isCancelled); });

@@ -28,7 +28,12 @@
     "online": "В сети",
     "offline": "Не в сети",
     "on": "вкл",
-    "off": "выкл"
+    "off": "выкл",
+    "offlineReason": {
+      "stickUnplugged": "Zigbee-стик отключён",
+      "bridgeFailed": "Zigbee2MQTT не работает",
+      "bridgeStarting": "Zigbee2MQTT запускается"
+    }
   },
   "errors": {
     "loadDevices": "Не удалось загрузить устройства. Проверьте соединение с ApiGateway / DbGateway.",

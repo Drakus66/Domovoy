@@ -272,6 +272,10 @@
     "recheck": "Check again",
     "builderTitle": "ESPHome builder"
   },
+  "zigbee": {
+    "title": "Zigbee",
+    "caption": "Zigbee network coordinator: a USB stick is detected on its own, a network one is set here"
+  },
   "firmware": {
     "empty": "No board has reported its firmware yet. ESPHome boards with MQTT, Domovoy boards and Zigbee devices show up here by themselves.",
     "loadError": "Could not load the firmware list.",

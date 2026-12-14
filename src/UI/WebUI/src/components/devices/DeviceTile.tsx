@@ -20,6 +20,7 @@ import { useInViewport } from '../../hooks/useInViewport';
 import { fmtRelativeShort } from '../../i18n/format';
 import { zones as zonesResource } from '../../store/liveData';
 import FlipCard from '../common/FlipCard';
+import { useOfflineReason } from './useOfflineReason';
 
 /**
  * Homey-style device tile: an icon badge that glows when the device is "on", a headline state line, and a
@@ -38,6 +39,7 @@ const DeviceTile = memo(function DeviceTile({
   const theme = useTheme();
   const { accent, Icon, isActive, primary, secondary } = describeDevice(device);
   const offline = !device.isOnline;
+  const offlineReason = useOfflineReason(device);
 
   const prim = primaryCapability(device);
   const quickToggle = prim?.id === 'on_off' && prim.writable;
@@ -95,7 +97,7 @@ const DeviceTile = memo(function DeviceTile({
                 />
               </Box>
             ) : (
-              <Tooltip title={offline ? t('status.offline') : t('status.online')}>
+              <Tooltip title={offline ? (offlineReason ?? t('status.offline')) : t('status.online')}>
                 <CircleIcon sx={{ fontSize: 10, mt: 1, color: offline ? 'text.disabled' : 'success.main' }} />
               </Tooltip>
             )}
@@ -105,8 +107,13 @@ const DeviceTile = memo(function DeviceTile({
             <Typography variant="subtitle1" fontWeight={700} noWrap title={deviceLabel(device)}>
               {deviceLabel(device)}
             </Typography>
-            <Typography variant="caption" color="text.secondary" noWrap display="block">
-              {secondary}
+            <Typography
+              variant="caption"
+              color={offlineReason ? 'warning.main' : 'text.secondary'}
+              noWrap
+              display="block"
+            >
+              {offlineReason ?? secondary}
             </Typography>
           </Box>
 

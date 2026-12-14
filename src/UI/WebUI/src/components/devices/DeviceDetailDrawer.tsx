@@ -35,6 +35,7 @@ import TriggerChip from '../common/TriggerChip';
 import { automationRules, deviceArchetypes } from '../../store/liveData';
 import { useDeviceNames } from './useDeviceNames';
 import { useCan } from '../../store/permissions';
+import { useOfflineReason } from './useOfflineReason';
 
 const fmtValue = (v: unknown): string => formatValue(v);
 
@@ -87,6 +88,7 @@ function DrawerBody({
   const { t } = useTranslation('devices');
   const { accent, Icon } = describeDevice(device);
   const offline = !device.isOnline;
+  const offlineReason = useOfflineReason(device);
   const currentZone = isUnassignedZone(device.zoneId) ? '' : device.zoneId;
 
   // Словарь типов приходит с сервера (общий ресурс, редкий опрос): локальная копия успела отстать
@@ -238,7 +240,7 @@ function DrawerBody({
             <Stack direction="row" spacing={0.5} alignItems="center">
               <CircleIcon sx={{ fontSize: 9, color: offline ? 'text.disabled' : 'success.main' }} />
               <Typography variant="caption" color="text.secondary">
-                {offline ? t('status.offline') : t('status.online')}
+                {offline ? (offlineReason ?? t('status.offline')) : t('status.online')}
               </Typography>
             </Stack>
           </Stack>

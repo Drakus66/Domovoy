@@ -634,22 +634,35 @@ services:
     mem_limit: ${DOMOVOY_MEM_PROMETHEUS:-1g}
     restart: unless-stopped
 
+  # Zigbee bridge (topology v13): Zigbee2MQTT behind Domovoy's launcher, image domovoy-zigbee2mqtt
+  # (src/Bridges/Zigbee2Mqtt). Always running: without a coordinator it just waits — no profile, no restart loop.
+  # The launcher reads the host's USB serial ports from sysfs, makes their nodes in its own /dev and starts
+  # Zigbee2MQTT once a coordinator is found (a fingerprinted stick on its own, a generic USB-UART chip after the
+  # owner confirms it on /zigbee), stops it when the stick is pulled. A network coordinator (tcp://host:port) is
+  # chosen on /zigbee as well. The choice lives in data/zigbee2mqtt/domovoy-adapter.json.
+  # Access: no `privileged`, no `devices:` — only USB serial device classes (ttyUSB 188, ttyACM 166) are allowed,
+  # and the host's /dev is not mounted. ZIGBEE_DEVICE_PATH is optional now: when set and nothing is chosen yet, it
+  # counts as the owner's confirmation of that port. The launcher's API (8099) is reachable from domovoy-network
+  # only. The frontend has no login of its own, so it is published on the host's loopback only
+  # (DOMOVOY_INTERNAL_BIND=0.0.0.0 reopens it, as for the other internal ports). Broker address and account come
+  # from here and override data/zigbee2mqtt/configuration.yaml.
   zigbee2mqtt:
     container_name: zigbee2mqtt
-    # Topology v12: pinned image; profile `zigbee` — Docker creates no container for a missing device, and a
-    # house without a stick must come up. Narrow device pass-through instead of `privileged`.
-    image: koenkk/zigbee2mqtt:2.7.1
-    profiles: ["zigbee"]
+    image: ${DOCKER_REGISTRY-}domovoy-zigbee2mqtt
+    build:
+      context: src/Bridges/Zigbee2Mqtt
+      dockerfile: Dockerfile
     volumes:
       - ./data/zigbee2mqtt:/app/data
       - /run/udev:/run/udev:ro
-    devices:
-      - "${ZIGBEE_DEVICE_PATH:-/dev/serial/by-id/change-me}:/dev/ttyUSB0"
+    device_cgroup_rules:
+      - "c 188:* rmw"
+      - "c 166:* rmw"
     ports:
       - "${DOMOVOY_INTERNAL_BIND:-127.0.0.1}:8081:8080"
     environment:
       - TZ=UTC
-      - ZIGBEE2MQTT_CONFIG_SERIAL_PORT=/dev/ttyUSB0
+      - ZIGBEE_DEVICE_PATH=${ZIGBEE_DEVICE_PATH:-}
       - ZIGBEE2MQTT_CONFIG_MQTT_SERVER=mqtt://rabbitmq:1883
       - ZIGBEE2MQTT_CONFIG_MQTT_USER=${MQTT_DEVICE_USER:-${RABBITMQ_DEFAULT_USER}}
       - ZIGBEE2MQTT_CONFIG_MQTT_PASSWORD=${MQTT_DEVICE_PASSWORD:-${RABBITMQ_DEFAULT_PASS}}
@@ -680,7 +693,7 @@ services:
   # Runs as uid 1654 like the .NET images, so db-gateway can read and restore every file it writes.
   # The tag is pinned here and raised by a topology release, never `latest`.
   esphome:
-    image: ghcr.io/esphome/esphome:2026.10.2
+    image: ghcr.io/esphome/esphome:2026.11.3
     container_name: esphome
     profiles: ["esphome"]
     network_mode: host

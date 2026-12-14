@@ -18,16 +18,71 @@ public class ZigbeeController : ControllerBase
 {
     private readonly ZigbeeBridgeStateCache _cache;
     private readonly IMessageBus _messageBus;
+    private readonly ZigbeeAdapterMonitor _adapter;
+    private readonly ZigbeeLauncherClient _launcher;
     private readonly ILogger<ZigbeeController> _logger;
 
     public ZigbeeController(
         ZigbeeBridgeStateCache cache,
         IMessageBus messageBus,
+        ZigbeeAdapterMonitor adapter,
+        ZigbeeLauncherClient launcher,
         ILogger<ZigbeeController> logger)
     {
         _cache = cache;
         _messageBus = messageBus;
+        _adapter = adapter;
+        _launcher = launcher;
         _logger = logger;
+    }
+
+    /// <summary>
+    /// The coordinator: plugged in or not, which one is chosen, what else is plugged in (rest-api 10). From the
+    /// launcher in the zigbee2mqtt container; <c>state = unavailable</c> when it does not answer.
+    /// </summary>
+    [HttpGet("adapter")]
+    public IActionResult GetAdapter() => Ok(_adapter.Current);
+
+    /// <summary>Use a plugged-in USB port (<c>kind=usb, ident, adapter?</c>) or a network coordinator
+    /// (<c>kind=tcp, host, port, adapter</c>). The choice is remembered by the launcher.</summary>
+    [HttpPost("adapter/select")]
+    [Authorize(Policy = WellKnownPermissions.SystemAdmin)]
+    public async Task<IActionResult> SelectAdapter([FromBody] SelectAdapterRequest request, CancellationToken ct)
+    {
+        var body = request.Kind == "tcp"
+            ? (object)new { kind = "tcp", host = request.Host, port = request.Port, adapter = request.Adapter }
+            : new { kind = request.Kind, ident = request.Ident, adapter = request.Adapter };
+        _logger.LogInformation("Zigbee adapter selected: {Kind} {Target} ({Adapter})",
+            request.Kind, request.Kind == "tcp" ? $"{request.Host}:{request.Port}" : request.Ident, request.Adapter ?? "auto");
+        return await Relay(await _launcher.SelectAsync(body, ct), ct);
+    }
+
+    /// <summary>Forget the chosen coordinator: Zigbee2MQTT stops, the next plugged-in stick is detected afresh.</summary>
+    [HttpPost("adapter/forget")]
+    [Authorize(Policy = WellKnownPermissions.SystemAdmin)]
+    public async Task<IActionResult> ForgetAdapter(CancellationToken ct)
+    {
+        _logger.LogInformation("Zigbee adapter selection forgotten");
+        return await Relay(await _launcher.ForgetAsync(ct), ct);
+    }
+
+    /// <summary>Restart Zigbee2MQTT now instead of waiting out the retry pause after a failure.</summary>
+    [HttpPost("adapter/restart")]
+    [Authorize(Policy = WellKnownPermissions.SystemAdmin)]
+    public async Task<IActionResult> RestartAdapter(CancellationToken ct)
+    {
+        _logger.LogInformation("Zigbee adapter restart requested");
+        return await Relay(await _launcher.RestartAsync(ct), ct);
+    }
+
+    private async Task<IActionResult> Relay(ZigbeeLauncherResult result, CancellationToken ct)
+    {
+        if (result.State is { } state)
+        {
+            await _adapter.PublishAsync(state, ct);
+            return Ok(state);
+        }
+        return StatusCode(result.StatusCode, new { error = result.Error ?? "Zigbee launcher error" });
     }
 
     [HttpGet("bridge")]
@@ -124,4 +179,5 @@ public class ZigbeeController : ControllerBase
 }
 
 public record PermitJoinRequest(int Duration = 254);
+public record SelectAdapterRequest(string Kind, string? Ident, string? Host, int? Port, string? Adapter);
 public record RenameDeviceRequest(string NewName);

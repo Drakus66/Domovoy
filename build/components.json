@@ -52,7 +52,7 @@
   "topology": {
     "image": "topology",
     "_comment": "Держать в согласии с build/topology/manifest.json — там же и обоснование версии.",
-    "version": 12,
+    "version": 14,
     "minCompat": 1,
     "_pathsComment": [
       "Инструменты сборки бандла входят сюда наравне с его содержимым: они определяют не только",
@@ -135,6 +135,7 @@
       "version": "1.4",
       "bus": { "speaks": 7, "understands": 3 },
       "_comment": [
+        "1.3: следит за образом zigbee2mqtt (ReleaseSource.Components) — иначе канал его не обновляет.",
         "1.4 / updater-api 2 (ревью 2026-12, добавочно, minCompat 1): apply и rollback отвечают 409 {status:busy},",
         "rollback — ещё 409 {status:nothing-to-rollback} и rollbackOf в 202; у прогонов поля snapshot и rollbackOf.",
         "Релизы топологии раскладываются в releases/topology-<версия>, откат — к снимку прогона."
@@ -162,6 +163,9 @@
         "access и uid плагина. Токен проверяется у супервизора (plugin-api 2: /internal/plugin-tokens/introspect).",
         "Супервизор — через Unix-сокет из тома plugin_supervisor_api, если он есть (топология 11), иначе по TCP:",
         "requires.topology не поднят.",
+        "rest-api 10 (Zigbee-стик plug-and-play): GET /api/zigbee/adapter, POST /api/zigbee/adapter/{select,forget,",
+        "restart} и SignalR ZigbeeAdapterStateChanged — из API запускателя (zigbee-launcher-api 1). requires на него",
+        "не объявлен намеренно: без запускателя (топология до 13) шлюз отдаёт state=unavailable, а не ломается.",
         "1.7 / rest-api 11 (ревью 2026-12): права проверяются на каждом изменяющем эндпоинте (403), управление",
         "устройством, сценой и device_command из уведомления — ещё и по AccessPolicy: 403 {error,reason,deviceId,zoneId},",
         "503 {reason:unavailable}, если данных доступа нет; ownTracksToken без system.admin — null; прокси отвечают",
@@ -211,7 +215,7 @@
       "dockerfile": "Dockerfile",
       "context": "src/UI/WebUI",
       "runtime": "node",
-      "version": "1.5",
+      "version": "1.6",
       "bus": null,
       "_comment": [
         "rest-api 6 + topology 9: /esphome/ проксируется на сокет сборщика (том esphome_socket) за auth_request",
@@ -219,10 +223,12 @@
         "rest-api 7: окно «Журнал» в карточке плагина читает GET /api/plugins/{id}/logs (логи плагинов Л1).",
         "rest-api 8: фильтр «Плагины» на /logs (source=plugin; логи плагинов Л3).",
         "rest-api 9: карточка плагина показывает его права (access) и uid (учётки плагинов). Поле необязательное:",
-        "со старым шлюзом строки прав просто нет."
+        "со старым шлюзом строки прав просто нет.",
+        "rest-api 10: карточка Zigbee-адаптера, пункт меню «Zigbee» по наличию координатора, причина «стик отключён»",
+        "у Zigbee-устройств. Со старым шлюзом адаптер «недоступен» и меню ведёт себя как раньше."
       ],
       "provides": {},
-      "requires": { "rest-api": 9, "topology": 9 },
+      "requires": { "rest-api": 10, "topology": 9 },
       "paths": ["src/UI/WebUI/**"]
     },
     {
@@ -244,6 +250,24 @@
       "provides": { "assistant-api": { "version": 1, "minCompat": 1 } },
       "requires": { "db-api": 6, "topology": 12 },
       "paths": ["src/Services/Domovoy.AssistantService/**"]
+    },
+    {
+      "name": "zigbee2mqtt",
+      "container": "zigbee2mqtt",
+      "dockerfile": "Dockerfile",
+      "context": "src/Bridges/Zigbee2Mqtt",
+      "runtime": "node",
+      "version": "1.0",
+      "bus": null,
+      "_comment": [
+        "Zigbee2MQTT 2.7.1 + запускатель Домового: сам находит координатор (USB по sysfs и отпечаткам herdsman или",
+        "tcp://), стартует и останавливает Z2M (memory-bank/zigbee/plugAndPlayPlan.md). Версия Z2M — в Dockerfile.",
+        "zigbee-launcher-api 1 — HTTP на 8099 внутри domovoy-network: /state, /select, /forget, /restart.",
+        "topology 13: device_cgroup_rules вместо devices: — без них запускатель не откроет созданный им узел."
+      ],
+      "provides": { "zigbee-launcher-api": { "version": 1, "minCompat": 1 } },
+      "requires": { "topology": 13 },
+      "paths": ["src/Bridges/Zigbee2Mqtt/**"]
     }
   ]
 }

@@ -142,6 +142,18 @@ internal static class Program
         builder.Services.AddSingleton<Services.ZigbeeBridgeStateCache>();
         builder.Services.AddHostedService<Services.ZigbeeBridgeCacheUpdater>();
 
+        // Zigbee coordinator launcher in the zigbee2mqtt container (topology 13): state polling + commands.
+        // Selecting or forgetting stops Zigbee2MQTT first (up to ~20 s), hence the long timeout.
+        var zigbeeLauncherUrl = builder.Configuration["Zigbee:LauncherUrl"] ?? "http://zigbee2mqtt:8099/";
+        builder.Services.AddHttpClient(Services.ZigbeeLauncherClient.HttpClientName, client =>
+        {
+            client.BaseAddress = new Uri(zigbeeLauncherUrl.EndsWith('/') ? zigbeeLauncherUrl : zigbeeLauncherUrl + "/");
+            client.Timeout = TimeSpan.FromSeconds(45);
+        });
+        builder.Services.AddSingleton<Services.ZigbeeLauncherClient>();
+        builder.Services.AddSingleton<Services.ZigbeeAdapterMonitor>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<Services.ZigbeeAdapterMonitor>());
+
         // CORS: when Cors:AllowedOrigins is configured (the exposed compose/production posture), restrict to
         // that allowlist so a hostile page can't ride a logged-in session's credentials. With no list (dev),
         // fall back to reflecting any origin — the previous permissive behaviour, but only in dev.

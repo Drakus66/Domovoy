@@ -75,7 +75,11 @@ internal sealed class GatewayTestHost : IAsyncDisposable
         builder.Services.AddSingleton<DeviceAccessGuard>();
         builder.Services.AddSingleton<PresenceIngestToken>();
         builder.Services.AddSingleton<ZigbeeBridgeStateCache>();
+        // ZigbeeController also takes the coordinator launcher (topology 13); the monitor is not hosted here,
+        // so nothing polls the launcher — the adapter state stays "unavailable".
         builder.Services.AddSignalR();
+        builder.Services.AddSingleton<ZigbeeLauncherClient>();
+        builder.Services.AddSingleton<ZigbeeAdapterMonitor>();
 
         var app = builder.Build();
         app.UseForwardedHeaders();

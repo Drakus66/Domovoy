@@ -32,6 +32,7 @@ import { useCan } from '../store/permissions';
 import { apiErrorMessage } from '../api/errors';
 import { acquireHub } from '../components/devices/useDeviceCollection';
 import { capabilityDevices } from '../store/liveData';
+import ZigbeeAdapterCard from '../components/zigbee/ZigbeeAdapterCard';
 
 const PERMIT_JOIN_DURATIONS = [30, 60, 120, 254];
 const REFRESH_INTERVAL_MS = 30_000;
@@ -393,6 +394,14 @@ export default function ZigbeeDevices() {
             {notification.text}
           </Alert>
         )}
+
+        {/* Coordinator: plugged in or not, chosen, Zigbee2MQTT running (stick plug-and-play) */}
+        <Card variant="outlined" sx={{ mb: 2 }}>
+          <CardContent>
+            <Typography variant="subtitle1" fontWeight={600} mb={1.5}>{t('adapter.title')}</Typography>
+            <ZigbeeAdapterCard />
+          </CardContent>
+        </Card>
 
         {/* Bridge info card */}
         <Card variant="outlined" sx={{ mb: 3 }}>

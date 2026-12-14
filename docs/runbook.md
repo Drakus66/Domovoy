@@ -7,7 +7,7 @@
 ## Предусловия
 - Docker Desktop с Compose v2.
 - .NET 9 SDK — для локального запуска **эмулятора устройств** (он намеренно не в docker, это инструмент разработчика).
-- Опционально: Zigbee USB-стик + `data/zigbee2mqtt/configuration.yaml`. Без них контейнер `zigbee2mqtt` будет рестартиться, остальное работает.
+- Опционально: Zigbee USB-стик или сетевой координатор. Без него контейнер `zigbee2mqtt` просто ждёт координатор (топология 13), остальное работает.
 
 ## 1. `.env`
 В корне репозитория:
@@ -15,9 +15,12 @@
 ```env
 RABBITMQ_DEFAULT_USER=user
 RABBITMQ_DEFAULT_PASS=user
-# Опционально — путь стика для будущего проброса через `devices:` в compose; сейчас контейнер
-# zigbee2mqtt запускается с privileged: true и видит /dev/ttyUSB0 после usbipd-attach (см. §2b).
-ZIGBEE_DEVICE_PATH=/dev/serial/by-id/usb-Itead_Sonoff_Zigbee_3.0_USB_Dongle_Plus_V2_<id>-if00-port0
+# Учётка MQTT для устройств (см. §1a). Пусто — устройства ходят под учёткой шины выше.
+MQTT_DEVICE_USER=domovoy-devices
+MQTT_DEVICE_PASSWORD=<длинный случайный пароль>
+# Zigbee настраивать не нужно (см. §2b): стик определяется сам. Необязательно — путь, который считается уже
+# подтверждённым, пока на странице «Zigbee» ничего не выбрано.
+# ZIGBEE_DEVICE_PATH=/dev/serial/by-id/usb-...
 ```
 
 Адрес брокера и учётку Zigbee2MQTT берёт из compose (переменные `ZIGBEE2MQTT_CONFIG_MQTT_*`), они
@@ -69,9 +72,24 @@ docker compose logs -f connectivity-service db-gateway api-gateway
 
 ## 2b. Запуск с Zigbee USB-стиком (Windows + WSL2)
 
-Docker Desktop на Windows не видит USB-устройства хоста напрямую — стик нужно пробросить в WSL2 через
-[**usbipd-win**](https://github.com/dorssel/usbipd-win/releases). После этого `zigbee2mqtt` (с `privileged: true`
-в compose) увидит `/dev/ttyUSB0`.
+Контейнер `zigbee2mqtt` (образ `domovoy-zigbee2mqtt`, топология 13) идёт всегда, без профиля: внутри —
+запускатель, который раз в 2 с смотрит последовательные USB-порты хоста (sysfs), сам заводит их узлы в `/dev`
+контейнера и запускает Zigbee2MQTT, когда найден координатор:
+
+- стик, опознанный по отпечатку (ConBee, Sonoff ZBDongle-E/P, SkyConnect, SLZB и т.п.), запускается сам;
+- стик на распространённом USB-UART чипе (CP210x, CH340/CH9102, FTDI) — после подтверждения на странице «Zigbee»
+  (там же выбирается тип адаптера): такие же чипы стоят на платах ESP32;
+- сетевой координатор (`tcp://адрес:порт`) — кнопкой «Сетевой координатор…» на «Zigbee» или в «Настройках».
+
+Выбор запоминается в `data/zigbee2mqtt/domovoy-adapter.json` (по модели и серийному номеру, не по `ttyUSBn`).
+Вынули стик — Zigbee2MQTT останавливается, устройства помечаются «Zigbee-стик отключён»; вставили обратно —
+запускается снова, пересоздавать контейнер не нужно. Пункт меню «Zigbee» появляется, когда координатор найден или
+выбран. Контейнер не `privileged` и без `devices:`: разрешены только классы ttyUSB/ttyACM
+(`device_cgroup_rules`). Состояние запускателя — в `docker compose logs zigbee2mqtt` (строки `[launcher]`).
+
+На Windows Docker Desktop не видит USB-устройства хоста напрямую — стик нужно пробросить в WSL2 через
+[**usbipd-win**](https://github.com/dorssel/usbipd-win/releases). После `usbipd attach` стик появляется в
+контейнере за пару секунд, порядок «сначала attach, потом up» больше не важен.
 
 ### Один раз
 1. Установите `usbipd-win` (релиз с GitHub или `winget install usbipd`).
@@ -108,8 +126,10 @@ docker compose up -d
 ```
 
 ### Z2M-конфиг ([`data/zigbee2mqtt/configuration.yaml`](../data/zigbee2mqtt/configuration.yaml))
-- `serial.port: /dev/ttyUSB0` — после usbipd-attach стик появляется именно тут.
-- `mqtt.server: mqtt://rabbitmq:1883` + `user/user` — должно совпадать с `.env`.
+- `serial.port` и `serial.adapter` задаёт запускатель (выбранный порт и тип адаптера), `mqtt.server`, `mqtt.user`,
+  `mqtt.password` — compose (`ZIGBEE2MQTT_CONFIG_*`): брокер — `mqtt://rabbitmq:1883`, учётка —
+  `MQTT_DEVICE_USER`/`MQTT_DEVICE_PASSWORD` (или учётка шины, пока они пусты). Zigbee2MQTT записывает эти значения
+  в файл при старте — правка руками будет перезаписана.
 - При смене `channel` / `pan_id` / `network_key` существующие Zigbee-устройства придётся перепаривать.
 
 Z2M frontend: http://localhost:8081 — только с самого хоста (своего входа у фронтенда нет). С другой машины —
