@@ -2,11 +2,13 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Box, Button, FormControlLabel, Stack, Switch, TextField, Typography } from '@mui/material';
+import { Box, Button, FormControlLabel, Stack, Switch, TextField, Typography } from '@mui/material';
 import SaveRoundedIcon from '@mui/icons-material/SaveRounded';
 import { mlApi } from '../../api/ml';
+import { useSettingsDocument } from './useSettingsDocument';
+import SettingsDocumentAlerts from './SettingsDocumentAlerts';
 
 /**
  * Intelligence-layer switches (roadmap Epic 3I). Mirrors LoadManagementEditor: self-contained GET/PUT of the
@@ -19,35 +21,18 @@ export default function IntelligenceEditor() {
   const [enabled, setEnabled] = useState(true);
   const [proposalsEnabled, setProposalsEnabled] = useState(true);
   const [minHistoryDays, setMinHistoryDays] = useState(7);
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    mlApi.getSettings()
-      .then((s) => { setEnabled(s.enabled); setProposalsEnabled(s.proposalsEnabled); setMinHistoryDays(s.minHistoryDays); })
-      .catch(() => { /* keep defaults; a save creates the document */ });
-  }, []);
-
-  const touched = () => setSaved(false);
-
-  const save = async () => {
-    setSaving(true); setError(null); setSaved(false);
-    try {
-      const s = await mlApi.saveSettings({ enabled, proposalsEnabled, minHistoryDays });
-      setEnabled(s.enabled); setProposalsEnabled(s.proposalsEnabled); setMinHistoryDays(s.minHistoryDays);
-      setSaved(true);
-    } catch {
-      setError(t('errors.save'));
-    } finally {
-      setSaving(false);
-    }
-  };
+  const doc = useSettingsDocument(
+    mlApi.getSettings,
+    () => mlApi.saveSettings({ enabled, proposalsEnabled, minHistoryDays }),
+    (s) => { setEnabled(s.enabled); setProposalsEnabled(s.proposalsEnabled); setMinHistoryDays(s.minHistoryDays); },
+    { permission: 'models.manage' },
+  );
+  const { touched } = doc;
 
   return (
     <Stack spacing={2}>
-      {saved && <Alert severity="success" onClose={() => setSaved(false)}>{t('intelligence.saved')}</Alert>}
-      {error && <Alert severity="warning" onClose={() => setError(null)}>{error}</Alert>}
+      <SettingsDocumentAlerts doc={doc} savedText={t('intelligence.saved')} />
 
       <FormControlLabel
         control={<Switch checked={enabled} onChange={(e) => { setEnabled(e.target.checked); touched(); }} />}
@@ -88,7 +73,7 @@ export default function IntelligenceEditor() {
       </Box>
 
       <Box>
-        <Button variant="contained" startIcon={<SaveRoundedIcon />} onClick={save} disabled={saving}>
+        <Button variant="contained" startIcon={<SaveRoundedIcon />} onClick={doc.save} disabled={doc.saving || !doc.canSave}>
           {t('intelligence.save')}
         </Button>
       </Box>

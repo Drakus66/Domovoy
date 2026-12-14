@@ -81,8 +81,9 @@ describe('Scenes page', () => {
     fireEvent.click(await screen.findByText('Лампа'));
     fireEvent.click(screen.getByText('Добавить (1)'));
 
-    // Name the scene and create it.
+    // Name the scene and create it (capture re-reads the live state first, so wait for the target).
     fireEvent.change(screen.getByLabelText(/Название/), { target: { value: 'Ночь' } });
+    await waitFor(() => expect(screen.getByText('Создать').closest('button')).toBeEnabled());
     fireEvent.click(screen.getByText('Создать'));
 
     await waitFor(() => expect(mockedScenes.createScene).toHaveBeenCalled());
@@ -92,4 +93,27 @@ describe('Scenes page', () => {
     // temperature (read-only) is excluded; only writable capabilities are snapshotted.
     expect(payload.targets[0].set).toEqual({ on_off: true, brightness: 40 });
   });
+
+  it('захват берёт состояние на момент нажатия, а не на момент открытия страницы', async () => {
+    mockedScenes.getScenes.mockResolvedValue([]);
+    mockedScenes.createScene.mockResolvedValue({ ...scene, id: 's3' });
+    render(<Scenes />);
+    await screen.findByText(/Сцен пока нет/);
+
+    // Пока пользователь собирал сцену, лампу прибавили до 80 %.
+    mockedDevices.getDevices.mockResolvedValue([{ ...lamp, state: { ...lamp.state, brightness: 80 } }]);
+
+    fireEvent.click(screen.getByText('Новая сцена'));
+    fireEvent.click(screen.getByText('Снять с устройств'));
+    fireEvent.click(await screen.findByText('Лампа'));
+    fireEvent.click(screen.getByText('Добавить (1)'));
+
+    fireEvent.change(screen.getByLabelText(/Название/), { target: { value: 'Ярко' } });
+    await waitFor(() => expect(screen.getByText('Создать').closest('button')).toBeEnabled());
+    fireEvent.click(screen.getByText('Создать'));
+
+    await waitFor(() => expect(mockedScenes.createScene).toHaveBeenCalled());
+    expect(mockedScenes.createScene.mock.calls[0][0].targets[0].set).toEqual({ on_off: true, brightness: 80 });
+  });
 });
+

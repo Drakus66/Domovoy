@@ -34,8 +34,4 @@ export const systemApi = {
     apiClient
       .post(`/api/system/services/${encodeURIComponent(name)}/restart${container ? '?container=true' : ''}`)
       .then(() => undefined),
-
-  /** Container lifecycle action (Docker path only). */
-  containerAction: (name: string, action: 'restart' | 'stop' | 'start'): Promise<void> =>
-    apiClient.post(`/api/system/containers/${encodeURIComponent(name)}/${action}`).then(() => undefined),
 };

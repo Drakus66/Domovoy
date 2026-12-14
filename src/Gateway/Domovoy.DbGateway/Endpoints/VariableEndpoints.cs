@@ -3,6 +3,7 @@
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
 using Domovoy.Contracts.Automations;
+using Domovoy.Contracts.Capabilities;
 
 using MongoDB.Driver;
 
@@ -43,7 +44,7 @@ public static class VariableEndpoints
                 return Results.BadRequest(new { error = "variable name is required" });
 
             variable.Id = Guid.NewGuid().ToString();
-            variable.Value = AutomationEndpoints.ToPlain(variable.Value);
+            variable.Value = CapabilityValue.Normalize(variable.Value);
             variable.CreatedAt = variable.UpdatedAt = DateTime.UtcNow;
             await Variables(db).InsertOneAsync(variable);
             return Results.Created($"/api/variables/{variable.Id}", variable);
@@ -57,12 +58,8 @@ public static class VariableEndpoints
             var existing = await Variables(db).Find(x => x.Id == id).FirstOrDefaultAsync();
             if (existing is null) return Results.NotFound();
 
-            variable.Id = id;
-            variable.Value = AutomationEndpoints.ToPlain(variable.Value);
-            variable.CreatedAt = existing.CreatedAt;
-            variable.UpdatedAt = DateTime.UtcNow;
-            await Variables(db).ReplaceOneAsync(x => x.Id == id, variable);
-            return Results.NoContent();
+            var result = await Variables(db).UpdateOneAsync(x => x.Id == id, DefinitionUpdate(existing, variable));
+            return result.MatchedCount == 0 ? Results.NotFound() : Results.NoContent();
         });
 
         // Value-only update: the AutomationService writes here when a variable's virtual device is
@@ -70,7 +67,7 @@ public static class VariableEndpoints
         group.MapPut("/{id}/value", async (string id, ValueUpdate body, IMongoDatabase db) =>
         {
             var update = Builders<GlobalVariable>.Update
-                .Set(x => x.Value, AutomationEndpoints.ToPlain(body.Value))
+                .Set(x => x.Value, CapabilityValue.Normalize(body.Value))
                 .Set(x => x.UpdatedAt, DateTime.UtcNow);
             var result = await Variables(db).UpdateOneAsync(x => x.Id == id, update);
             return result.MatchedCount == 0 ? Results.NotFound() : Results.NoContent();
@@ -85,4 +82,22 @@ public static class VariableEndpoints
 
     private static IMongoCollection<GlobalVariable> Variables(IMongoDatabase db) =>
         db.GetCollection<GlobalVariable>(Collection);
+
+    /// <summary>
+    /// The update a <c>PUT /{id}</c> applies: the definition (name, type, description) only. The live value
+    /// belongs to <c>PUT /{id}/value</c>, which the AutomationService writes whenever the variable is commanded;
+    /// replacing the whole document would roll that value back to whatever copy the editor loaded. The value
+    /// from the body is taken only when the type changes, because the old value no longer fits the new type.
+    /// </summary>
+    public static UpdateDefinition<GlobalVariable> DefinitionUpdate(GlobalVariable existing, GlobalVariable incoming)
+    {
+        var update = Builders<GlobalVariable>.Update
+            .Set(x => x.Name, incoming.Name)
+            .Set(x => x.Type, incoming.Type)
+            .Set(x => x.Description, incoming.Description)
+            .Set(x => x.UpdatedAt, DateTime.UtcNow);
+        return incoming.Type == existing.Type
+            ? update
+            : update.Set(x => x.Value, CapabilityValue.Normalize(incoming.Value));
+    }
 }

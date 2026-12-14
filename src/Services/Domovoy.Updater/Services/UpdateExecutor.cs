@@ -3,7 +3,6 @@
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
 using System.Net.Http.Json;
-using System.Text.Json;
 
 using Docker.DotNet;
 using Docker.DotNet.Models;
@@ -26,6 +25,14 @@ namespace Domovoy.Updater.Services;
 /// <para>Progress is written to <c>state/current-run.json</c> on the host, not held in memory,
 /// because the api-gateway and the WebUI are recreated near the end — the browser <i>will</i> lose
 /// its connection mid-flight, and must be able to pick the story back up on reconnect.</para>
+///
+/// <para>One operation at a time: an update and a rollback share one gate, and a second request while it is
+/// held is refused before anything starts — two compose processes rewriting one house is not a scenario
+/// worth supporting.</para>
+///
+/// <para>Every run carries its own snapshot (pins + topology, taken at preflight). Rolling back a run returns
+/// to that run's snapshot, and a run that fails half-way restores it by itself, so a failure never leaves
+/// the new topology and half the groups recreated behind.</para>
 /// </summary>
 public sealed class UpdateExecutor
 {
@@ -36,7 +43,8 @@ public sealed class UpdateExecutor
     /// </summary>
     public const string BackupRunPath = "/api/backup/run";
 
-    private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+    /// <summary>What the owner hears when an update or a rollback is already in progress.</summary>
+    public const string BusyMessage = "Обновление или откат уже выполняется.";
 
     /// <summary>The updater's own container — also its compose service and pin key.</summary>
     private static readonly string SelfContainer = ReleaseSource.ContainerOf(ReleaseSource.SelfComponent);
@@ -47,6 +55,8 @@ public sealed class UpdateExecutor
     private readonly ComposeRunner _compose;
     private readonly IReleaseTrustPolicy _trust;
     private readonly IHttpClientFactory _httpFactory;
+    private readonly IDockerClient _docker;
+    private readonly UpdateRunStore _runs;
     private readonly ILogger<UpdateExecutor> _logger;
 
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -58,6 +68,8 @@ public sealed class UpdateExecutor
         ComposeRunner compose,
         IReleaseTrustPolicy trust,
         IHttpClientFactory httpFactory,
+        IDockerClient docker,
+        UpdateRunStore runs,
         ILogger<UpdateExecutor> logger)
     {
         _options = options;
@@ -66,60 +78,61 @@ public sealed class UpdateExecutor
         _compose = compose;
         _trust = trust;
         _httpFactory = httpFactory;
+        _docker = docker;
+        _runs = runs;
         _logger = logger;
     }
 
     /// <summary>Last known run state — what the UI polls while it reconnects.</summary>
-    public UpdateRunState? GetCurrentRun()
-    {
-        try
-        {
-            if (!File.Exists(_options.CurrentRunFile)) return null;
-            return JsonSerializer.Deserialize<UpdateRunState>(File.ReadAllText(_options.CurrentRunFile));
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Не удалось прочитать состояние прогона");
-            return null;
-        }
-    }
+    public UpdateRunState? GetCurrentRun() => _runs.GetCurrent();
 
-    public IReadOnlyList<UpdateRunState> GetHistory()
-    {
-        try
-        {
-            if (!File.Exists(_options.HistoryFile)) return Array.Empty<UpdateRunState>();
-            return JsonSerializer.Deserialize<List<UpdateRunState>>(File.ReadAllText(_options.HistoryFile))
-                   ?? new List<UpdateRunState>();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Не удалось прочитать историю обновлений");
-            return Array.Empty<UpdateRunState>();
-        }
-    }
+    public IReadOnlyList<UpdateRunState> GetHistory() => _runs.GetHistory();
+
+    /// <summary>An update or a rollback holds the gate right now.</summary>
+    public bool IsBusy => _gate.CurrentCount == 0;
 
     /// <summary>
-    /// Applies a plan. Refuses to start a second run concurrently — two updates at once on one house
-    /// is not a scenario worth supporting.
+    /// Starts applying a plan in the background and returns its task, or null when another operation holds
+    /// the gate. The gate is taken here, synchronously — so the caller knows the answer before it replies.
     /// </summary>
-    public async Task<UpdateRunState> ApplyAsync(
-        UpdatePlan plan,
-        UpdateCatalogSnapshot catalog,
-        bool backupFirst,
-        CancellationToken ct)
-    {
-        if (!await _gate.WaitAsync(0, ct))
-            throw new InvalidOperationException("Обновление уже выполняется.");
+    public Task<UpdateRunState>? TryStartApply(UpdatePlan plan, UpdateCatalogSnapshot catalog, bool backupFirst) =>
+        TryStart(() => RunAsync(plan, catalog, backupFirst, CancellationToken.None));
 
-        try
+    /// <summary>Starts rolling back <paramref name="target"/>; null when another operation holds the gate.</summary>
+    public Task<UpdateRunState>? TryStartRollback(UpdateRunState target) =>
+        TryStart(() => RollbackCoreAsync(target, CancellationToken.None));
+
+    /// <summary>Applies a plan and waits for it. Throws <see cref="UpdateBusyException"/> when busy.</summary>
+    public Task<UpdateRunState> ApplyAsync(
+        UpdatePlan plan, UpdateCatalogSnapshot catalog, bool backupFirst, CancellationToken ct) =>
+        TryStart(() => RunAsync(plan, catalog, backupFirst, ct)) ?? throw new UpdateBusyException();
+
+    /// <summary>Rolls back the last successful run and waits for it.</summary>
+    public Task<UpdateRunState> RollbackAsync(CancellationToken ct)
+    {
+        var target = FindRollbackTarget()
+            ?? throw new InvalidOperationException("Нет успешного обновления, к которому можно откатиться.");
+        return TryStart(() => RollbackCoreAsync(target, ct)) ?? throw new UpdateBusyException();
+    }
+
+    /// <summary>The run a rollback undoes: the last successful one, or null when there is none.</summary>
+    public UpdateRunState? FindRollbackTarget() => GetHistory().LastOrDefault(r => r.Status == "ok");
+
+    private Task<UpdateRunState>? TryStart(Func<Task<UpdateRunState>> operation)
+    {
+        if (!_gate.Wait(0)) return null;
+
+        return Task.Run(async () =>
         {
-            return await RunAsync(plan, catalog, backupFirst, ct);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+            try
+            {
+                return await operation();
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        });
     }
 
     private async Task<UpdateRunState> RunAsync(
@@ -127,7 +140,7 @@ public sealed class UpdateExecutor
     {
         var run = new UpdateRunState
         {
-            Id = Guid.NewGuid().ToString("N")[..12],
+            Id = NewRunId(),
             StartedAt = DateTimeOffset.UtcNow,
             Channel = catalog.Channel,
             Status = "running",
@@ -135,6 +148,11 @@ public sealed class UpdateExecutor
             Previous = plan.All.ToDictionary(p => p.Component, p => p.FromVersion),
         };
         Persist(run);
+
+        // Что прогон уже успел изменить — от этого зависит, что восстанавливать при сбое.
+        var pinsTouched = false;
+        var topologyTouched = false;
+        var recreated = new List<string>();
 
         try
         {
@@ -155,7 +173,7 @@ public sealed class UpdateExecutor
                 throw new InvalidOperationException("Docker недоступен — обновление невозможно.");
 
             EnsureDiskSpace();
-            _compose.SnapshotForRollback();
+            run = run with { Snapshot = TakeSnapshot() };
             run = Step(run, "preflight", "ok");
 
             // --- бэкап -----------------------------------------------------------------
@@ -177,18 +195,16 @@ public sealed class UpdateExecutor
             {
                 run = Step(run, "topology", "running", $"{topologyMove.FromVersion} → {topologyMove.ToVersion}");
 
-                // Прежнюю версию читаем ДО применения: после него `current` уже указывает на новую,
-                // и откат вернул бы систему ровно туда, откуда её пытаются откатить.
-                var previousTopology = _topology.GetApplied()?.Version;
-
                 var version = ParseMajor(topologyMove.ToVersion);
-                var staged = await _topology.StageAsync(topologyMove.Digest, version, ct);
+                var staged = await _topology.StageAsync(topologyMove.Digest, topologyMove.ToVersion, ct);
+
+                topologyTouched = true;
                 var addedKeys = await _topology.ApplyAsync(
                     staged, version, topologyMove.Digest, topologyMove.ToVersion, ct);
 
                 run = run with
                 {
-                    TopologyFrom = previousTopology,
+                    TopologyFrom = run.Snapshot!.Topology?.State?.Version,
                     TopologyTo = version,
                     EnvKeysAdded = addedKeys.ToList(),
                 };
@@ -225,22 +241,18 @@ public sealed class UpdateExecutor
                 foreach (var m in members)
                     pins[m.Container] = $"{ReleaseSource.Registry}/{m.Repository}@{m.Digest}";
 
+                pinsTouched = true;
                 await _compose.WritePinsAsync(pins, ct);
 
-                try
-                {
-                    // Атомарная группа поднимается одной командой: compose пересоздаёт её разом. После смены
-                    // топологии — вместе с зависимостями: новая инфраструктура и init-шаги идут первыми.
-                    await _compose.UpAsync(
-                        members.Select(m => m.Container).ToList(), ct, withDependencies: topologyMove is not null);
-                }
-                catch (ComposeException ex)
-                {
-                    _logger.LogError(ex, "Пересоздание группы '{Group}' не удалось — откатываем пины", label);
-                    _compose.RestorePreviousPins();
-                    await SafeUpAsync(members.Select(m => m.Container).ToList(), ct);
-                    throw;
-                }
+                // Атомарная группа поднимается одной командой: compose пересоздаёт её разом. После смены
+                // топологии — вместе с зависимостями: новая инфраструктура и init-шаги идут первыми.
+                var containers = members.Select(m => m.Container).ToList();
+                recreated.AddRange(containers);
+                await _compose.UpAsync(containers, ct, withDependencies: topologyMove is not null);
+
+                // `up -d` возвращается, едва контейнер стартовал; упавший на первой секунде сервис компоуз
+                // не заметит. Группа считается обновлённой, только когда её контейнеры работают.
+                await WaitRunningAsync(containers, ct);
 
                 run = Step(run, $"recreate:{label}", "ok");
             }
@@ -253,10 +265,14 @@ public sealed class UpdateExecutor
                 run = Step(run, "converge", "ok");
             }
 
+            // Прогон удался: путь назад — каталог из снимка, всё старее него больше не нужно.
+            _topology.PruneReleases(run.Snapshot!.Topology?.Directory);
+
             // --- самообновление ---------------------------------------------------------
             if (selfMove is not null)
             {
                 pins[selfMove.Container] = $"{ReleaseSource.Registry}/{selfMove.Repository}@{selfMove.Digest}";
+                pinsTouched = true;
                 await _compose.WritePinsAsync(pins, ct);
 
                 run = Step(run, "self-update", "running", "запуск одноразового агента");
@@ -265,7 +281,12 @@ public sealed class UpdateExecutor
                 Archive(run);
 
                 await LaunchSelfReplaceAgentAsync(
-                    selfMove.Container, pins[selfMove.Container], selfMove.ToVersion, ct);
+                    selfMove.Container,
+                    pins[selfMove.Container],
+                    run.Snapshot!.Pins?.GetValueOrDefault(selfMove.Container),
+                    run.Id,
+                    selfMove.ToVersion,
+                    ct);
                 return run;
             }
 
@@ -277,12 +298,16 @@ public sealed class UpdateExecutor
         catch (Exception ex)
         {
             _logger.LogError(ex, "Обновление прервано");
-            run = run with
+            run = FailRunningSteps(run) with
             {
                 Status = "error",
                 Error = ex is ComposeException compose ? compose.Output : ex.Message,
-                FinishedAt = DateTimeOffset.UtcNow,
             };
+
+            if (run.Snapshot is { } snapshot && (pinsTouched || topologyTouched))
+                run = await RestoreSnapshotAsync(run, snapshot, topologyTouched, recreated);
+
+            run = run with { FinishedAt = DateTimeOffset.UtcNow };
             Persist(run);
             Archive(run);
             return run;
@@ -290,21 +315,50 @@ public sealed class UpdateExecutor
     }
 
     /// <summary>
-    /// Rolls back to the versions recorded before the last successful run: restore the pin overlay,
-    /// point <c>current</c> at the previous topology, converge. The images are still on disk, so this
-    /// downloads nothing.
+    /// Undoes a failed run: its pins and topology go back to the snapshot and what it recreated is brought
+    /// back on the previous images (which are still on disk). Best effort — a failure here is recorded in the
+    /// run, not thrown: the run has already failed, and the owner needs to see both facts.
     /// </summary>
-    public async Task<UpdateRunState> RollbackAsync(CancellationToken ct)
+    private async Task<UpdateRunState> RestoreSnapshotAsync(
+        UpdateRunState run, RunSnapshot snapshot, bool topologyTouched, IReadOnlyCollection<string> recreated)
     {
-        var last = GetHistory().LastOrDefault(r => r.Status == "ok")
-            ?? throw new InvalidOperationException("Нет успешного обновления, к которому можно откатиться.");
+        run = Step(run, "restore", "running", "возврат к состоянию до прогона");
+        try
+        {
+            await _compose.RestorePinsAsync(snapshot.Pins, CancellationToken.None);
 
+            var topologyNote = "";
+            if (topologyTouched && snapshot.Topology is { } topology && !_topology.Restore(topology))
+                topologyNote = "; каталог прежней топологии не найден — топология осталась новой";
+
+            if (topologyTouched)
+                await _compose.UpAllExceptAsync(SelfContainer, CancellationToken.None);
+            else if (recreated.Count > 0)
+                await _compose.UpAsync(recreated, CancellationToken.None);
+
+            return Step(run, "restore", "ok", "возвращено состояние до прогона" + topologyNote);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Не удалось вернуть дом к состоянию до прогона");
+            return Step(run, "restore", "error",
+                ex is ComposeException compose ? compose.Output : ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Returns the house to the snapshot of <paramref name="target"/>: its pins, its topology, converge. The
+    /// images are still on disk, so this downloads nothing.
+    /// </summary>
+    private async Task<UpdateRunState> RollbackCoreAsync(UpdateRunState target, CancellationToken ct)
+    {
         var run = new UpdateRunState
         {
-            Id = Guid.NewGuid().ToString("N")[..12],
+            Id = NewRunId(),
             StartedAt = DateTimeOffset.UtcNow,
-            Channel = last.Channel,
+            Channel = target.Channel,
             Status = "running",
+            RollbackOf = target.Id,
         };
         Persist(run);
 
@@ -312,12 +366,26 @@ public sealed class UpdateExecutor
         {
             run = Step(run, "rollback:pins", "running");
             var selfPinBefore = _compose.ReadPins().GetValueOrDefault(SelfContainer);
-            _compose.RestoreRollbackPins();
+
+            if (target.Snapshot is { } snapshot)
+                await _compose.RestorePinsAsync(snapshot.Pins, ct);
+            else
+                _compose.RestoreLegacyRollbackPins(); // прогон записан версией без снимков
+
             var selfPinAfter = _compose.ReadPins().GetValueOrDefault(SelfContainer);
             run = Step(run, "rollback:pins", "ok");
 
-            if (last.TopologyFrom is { } previousTopology)
+            if (target.Snapshot?.Topology is { } topology && target.TopologyTo is not null)
             {
+                run = Step(run, "rollback:topology", "running",
+                    $"→ {topology.State?.Release ?? topology.State?.Version.ToString() ?? "прежняя"}");
+                run = _topology.Restore(topology)
+                    ? Step(run, "rollback:topology", "ok")
+                    : Step(run, "rollback:topology", "skipped", "каталог предыдущего релиза не найден");
+            }
+            else if (target.Snapshot is null && target.TopologyFrom is { } previousTopology)
+            {
+                // Старая раскладка: каталоги по мажорной версии, без записанного пути.
                 run = Step(run, "rollback:topology", "running", $"→ v{previousTopology}");
                 var directory = Path.Combine(_options.ReleasesDirectory, $"topology-{previousTopology}");
                 if (Directory.Exists(directory))
@@ -333,6 +401,12 @@ public sealed class UpdateExecutor
 
             run = Step(run, "rollback:converge", "running");
             await _compose.UpAllExceptAsync(SelfContainer, ct);
+            await WaitRunningAsync(
+                target.Plan
+                    .Where(p => p.Component is not (ReleaseSource.TopologyComponent or ReleaseSource.SelfComponent))
+                    .Select(p => p.Container)
+                    .ToList(),
+                ct);
             run = Step(run, "rollback:converge", "ok");
 
             // Свой пин сдвинулся — как и при обновлении, себя пересоздаёт агент, переживающий этот контейнер.
@@ -344,14 +418,19 @@ public sealed class UpdateExecutor
             Archive(run);
 
             if (selfMoves)
-                await LaunchSelfReplaceAgentAsync(SelfContainer, selfPinAfter!, "прежнюю версию", ct);
+                await LaunchSelfReplaceAgentAsync(SelfContainer, selfPinAfter!, selfPinBefore, run.Id, "прежнюю версию", ct);
 
             return run;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Откат не удался");
-            run = run with { Status = "error", Error = ex.Message, FinishedAt = DateTimeOffset.UtcNow };
+            run = FailRunningSteps(run) with
+            {
+                Status = "error",
+                Error = ex is ComposeException compose ? compose.Output : ex.Message,
+                FinishedAt = DateTimeOffset.UtcNow,
+            };
             Persist(run);
             Archive(run);
             return run;
@@ -359,6 +438,22 @@ public sealed class UpdateExecutor
     }
 
     // ---------------------------------------------------------------- шаги
+
+    private RunSnapshot TakeSnapshot() => new()
+    {
+        Pins = File.Exists(_options.PinnedFile) ? new Dictionary<string, string>(_compose.ReadPins()) : null,
+        Topology = _topology.Snapshot(),
+    };
+
+    private Task WaitRunningAsync(IReadOnlyCollection<string> containers, CancellationToken ct) =>
+        containers.Count == 0
+            ? Task.CompletedTask
+            : ContainerReadiness.WaitAsync(
+                ContainerReadiness.ProbeOf(_docker),
+                containers,
+                TimeSpan.FromSeconds(Math.Max(1, _options.ContainerStartTimeoutSeconds)),
+                ContainerReadiness.DefaultPollInterval,
+                ct);
 
     /// <summary>
     /// Returns the backup file, or the reason there is none. The reason goes into the run's step detail:
@@ -407,31 +502,22 @@ public sealed class UpdateExecutor
         }
     }
 
-    private async Task SafeUpAsync(IReadOnlyCollection<string> services, CancellationToken ct)
-    {
-        try
-        {
-            await _compose.UpAsync(services, ct);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Не удалось вернуть сервисы на прежние версии после сбоя");
-        }
-    }
-
     /// <summary>
     /// Launches a one-shot container from the NEW updater image that replaces this one.
     /// A container genuinely cannot recreate itself — the moment it stops, whatever it was running
-    /// stops too — so the last step has to be delegated to a process that outlives it.
+    /// stops too — so the last step has to be delegated to a process that outlives it. The agent is told
+    /// which image to return to if the new one does not come up, and which run to record the outcome in.
     /// </summary>
     private async Task LaunchSelfReplaceAgentAsync(
-        string container, string image, string versionLabel, CancellationToken ct)
+        string container, string image, string? previousImage, string runId, string versionLabel, CancellationToken ct)
     {
-        using var docker = new DockerClientConfiguration(new Uri(_options.DockerSocket)).CreateClient();
+        var self = await _docker.Containers.InspectContainerAsync(container, ct);
 
-        var self = await docker.Containers.InspectContainerAsync(container, ct);
+        // Пина могло не быть (дом, ни разу не обновлявшийся службой): тогда возвращаться — к образу, из
+        // которого запущен этот контейнер. Он есть локально, пока контейнер не удалён и образ не вычищен.
+        var fallback = previousImage ?? self.Image;
 
-        var agent = await docker.Containers.CreateContainerAsync(new CreateContainerParameters
+        var agent = await _docker.Containers.CreateContainerAsync(new CreateContainerParameters
         {
             Image = image,
             Name = $"domovoy-updater-self-replace-{DateTime.UtcNow:HHmmss}",
@@ -439,19 +525,21 @@ public sealed class UpdateExecutor
             {
                 $"UPDATES__INSTALLDIRECTORY={_options.InstallDirectory}",
                 $"UPDATES__DBGATEWAYBASEURL={_options.DbGatewayBaseUrl}",
+                $"UPDATES__CONTAINERSTARTTIMEOUTSECONDS={_options.ContainerStartTimeoutSeconds}",
             },
-            Cmd = new List<string> { "--self-replace", container },
+            Cmd = SelfReplaceAgent.Arguments(container, runId, fallback),
             HostConfig = new HostConfig
             {
                 // Тот же сокет и тот же каталог установки, что у основного контейнера: агенту нужно
-                // ровно то же окружение, чтобы выполнить одну команду compose.
+                // ровно то же окружение, чтобы выполнить одну команду compose. Вывод агента остаётся
+                // в state/self-replace.log, поэтому самоудаление ничего не уносит.
                 Binds = self.HostConfig.Binds,
                 AutoRemove = true,
                 NetworkMode = self.HostConfig.NetworkMode,
             },
         }, ct);
 
-        await docker.Containers.StartContainerAsync(agent.ID, new ContainerStartParameters(), ct);
+        await _docker.Containers.StartContainerAsync(agent.ID, new ContainerStartParameters(), ct);
         _logger.LogWarning(
             "Запущен агент самообновления — этот контейнер сейчас будет заменён на {Version}", versionLabel);
     }
@@ -459,44 +547,32 @@ public sealed class UpdateExecutor
     internal static int ParseMajor(string version) =>
         int.TryParse(version.Split('.', '-')[0], out var v) ? v : 1;
 
+    private static string NewRunId() => Guid.NewGuid().ToString("N")[..12];
+
+    /// <summary>Marks whatever step was in flight when the run broke as failed — the UI shows where it stopped.</summary>
+    private static UpdateRunState FailRunningSteps(UpdateRunState run) => run with
+    {
+        Steps = run.Steps.Select(s => s.Status == "running" ? s with { Status = "error" } : s).ToList(),
+    };
+
     private UpdateRunState Step(UpdateRunState run, string name, string status, string? detail = null)
     {
-        var steps = run.Steps.Where(s => s.Name != name).ToList();
-        steps.Add(new UpdateStep(name, status, DateTimeOffset.UtcNow, detail));
-
-        var updated = run with { Steps = steps.OrderBy(s => s.At).ToList() };
+        var updated = UpdateRunStore.WithStep(run, name, status, detail);
         Persist(updated);
         return updated;
     }
 
-    private void Persist(UpdateRunState run)
-    {
-        try
-        {
-            Directory.CreateDirectory(_options.StateDirectory);
-            File.WriteAllText(_options.CurrentRunFile, JsonSerializer.Serialize(run, Json));
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Не удалось сохранить состояние прогона");
-        }
-    }
+    private void Persist(UpdateRunState run) => _runs.Persist(run);
 
-    private void Archive(UpdateRunState run)
-    {
-        try
-        {
-            var history = GetHistory().ToList();
-            history.Add(run);
-            // Держим последние 20: истории обновлений домашней системы дальше этого никто не смотрит.
-            if (history.Count > 20) history = history.TakeLast(20).ToList();
-            File.WriteAllText(_options.HistoryFile, JsonSerializer.Serialize(history, Json));
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Не удалось записать историю обновлений");
-        }
-    }
+    private void Archive(UpdateRunState run) => _runs.Archive(run);
 
     private sealed record BackupRunDto(string? File);
+}
+
+/// <summary>An update or a rollback is already running; the request was refused before anything started.</summary>
+public sealed class UpdateBusyException : InvalidOperationException
+{
+    public UpdateBusyException() : base(UpdateExecutor.BusyMessage)
+    {
+    }
 }

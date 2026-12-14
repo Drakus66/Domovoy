@@ -38,6 +38,12 @@ public sealed record BlockStatus(
 /// free: a block whose input is bound to another block's virtual device reads it from the registry, which
 /// is kept live by the <see cref="AutomationEngine"/> subscription. Writable outputs (setpoints) are
 /// retargeted by commanding the virtual device (<see cref="DeviceCommandV1"/>).
+///
+/// <para><b>Saved state comes first.</b> Ticking waits for the persisted state (Epic 2Q) to load — a latch started
+/// from scratch could otherwise drive its actuator to the default before its saved value is known — and the load is
+/// retried until the DbGateway answers. If it is still down after <see cref="StateLoadGrace"/>, blocks start fresh
+/// (nothing is written meanwhile, see <see cref="BlockStateStore"/>); the saved values are merged in as soon as the
+/// load succeeds.</para>
 /// </summary>
 public sealed class BlockRuntime : BackgroundService
 {
@@ -47,17 +53,22 @@ public sealed class BlockRuntime : BackgroundService
     private readonly BlockStore _store;
     private readonly BlockStateStore _stateStore;
     private readonly ZoneCache _zones;
+    private readonly DeviceCommandRouter _commands;
     private readonly ILogger<BlockRuntime> _logger;
 
     private static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(15);
+
+    /// <summary>How long ticking waits for the persisted state before blocks start fresh.</summary>
+    public static readonly TimeSpan StateLoadGrace = TimeSpan.FromMinutes(2);
     // Persist state every this-many ticks (2Q): a snapshot roughly every 2 min, deduped on unchanged JSON.
     private const int PersistEveryTicks = 8;
     private readonly ConcurrentDictionary<string, RunningBlock> _running = new();
     private long _tickCounter;
+    private DateTime? _startedAtUtc;
 
     public BlockRuntime(
         IMessageBus bus, DeviceRegistry registry, BlockCatalog catalog, BlockStore store,
-        BlockStateStore stateStore, ZoneCache zones, ILogger<BlockRuntime> logger)
+        BlockStateStore stateStore, ZoneCache zones, DeviceCommandRouter commands, ILogger<BlockRuntime> logger)
     {
         _bus = bus;
         _registry = registry;
@@ -65,22 +76,12 @@ public sealed class BlockRuntime : BackgroundService
         _store = store;
         _stateStore = stateStore;
         _zones = zones;
+        _commands = commands;
         _logger = logger;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // Capture setpoint (and other writable-output) commands aimed at a block's virtual device.
-        await _bus.SubscribeAsync<Envelope<DeviceCommandV1>>(
-            "automation-block-commands",
-            BusTopology.CommandsExchange,
-            BusTopology.DeviceCommandKey,
-            env => HandleCommand(env),
-            stoppingToken);
-
-        // 2Q: load the last persisted state so latches/counters/timers resume where they left off.
-        await _stateStore.LoadAsync(stoppingToken);
-
         _logger.LogInformation("BlockRuntime started (tick {Seconds}s)", TickInterval.TotalSeconds);
 
         using var timer = new PeriodicTimer(TickInterval);
@@ -88,10 +89,7 @@ public sealed class BlockRuntime : BackgroundService
         {
             try
             {
-                await _zones.RefreshAsync(stoppingToken); // 2I: keep zone-kind lookup fresh for model-scope chains
-                await SyncInstances(stoppingToken);
-                await TickAll(stoppingToken);
-                if (++_tickCounter % PersistEveryTicks == 0) await PersistState(stoppingToken);
+                await TickOnceAsync(stoppingToken);
             }
             catch (OperationCanceledException) { break; }
             catch (Exception ex)
@@ -103,14 +101,62 @@ public sealed class BlockRuntime : BackgroundService
         }
 
         // Final snapshot on graceful shutdown so nothing since the last periodic save is lost.
-        await PersistState(CancellationToken.None);
+        await PersistStateAsync(CancellationToken.None);
     }
 
-    // 2Q: snapshot each running block's state bag (BlockStateStore dedupes unchanged JSON).
-    private async Task PersistState(CancellationToken ct)
+    /// <summary>
+    /// One runtime cycle: make sure the saved state is loaded (or the grace period is over), sync the instances with
+    /// their configs, tick them, and snapshot every <see cref="PersistEveryTicks"/>th cycle. Returns false when the
+    /// cycle only waited for the saved state. Public for tests; the host calls it every <see cref="TickInterval"/>.
+    /// </summary>
+    public async Task<bool> TickOnceAsync(CancellationToken ct)
+    {
+        _startedAtUtc ??= DateTime.UtcNow;
+
+        // 2Q: load the last persisted state so latches/counters/timers resume where they left off — retried every
+        // cycle until the gateway answers; ticking waits for it up to the grace period.
+        if (!_stateStore.IsLoaded && !await LoadStateAsync(ct) && DateTime.UtcNow - _startedAtUtc < StateLoadGrace)
+            return false;
+
+        await _zones.RefreshAsync(ct); // 2I: keep zone-kind lookup fresh for model-scope chains
+        await SyncInstances(ct);
+        await TickAll(ct);
+        if (++_tickCounter % PersistEveryTicks == 0) await PersistStateAsync(ct);
+        return true;
+    }
+
+    /// <summary>
+    /// Try to load the persisted state once. When it lands after blocks already started fresh (the gateway was down
+    /// past the grace period), the saved values are merged into the running blocks — they are the household's real
+    /// latches/counters, the fresh ones only a cold-start guess.
+    /// </summary>
+    private async Task<bool> LoadStateAsync(CancellationToken ct)
+    {
+        if (!await _stateStore.LoadAsync(ct))
+        {
+            _logger.LogInformation("Block state not loaded yet (DbGateway unreachable) — retrying next tick");
+            return false;
+        }
+
+        foreach (var rb in _running.Values)
+        {
+            var saved = _stateStore.Take(rb.Config.Id);
+            if (saved is null) continue;
+            lock (rb.State) foreach (var kv in saved) rb.State[kv.Key] = kv.Value;
+        }
+        return true;
+    }
+
+    /// <summary>Snapshot each running block's state bag (2Q; BlockStateStore dedupes unchanged JSON and writes
+    /// nothing before the saved state was loaded). Public for tests.</summary>
+    public async Task PersistStateAsync(CancellationToken ct)
     {
         foreach (var rb in _running.Values)
-            await _stateStore.SaveAsync(rb.Config.Id, rb.State, ct);
+        {
+            Dictionary<string, object?> snapshot;
+            lock (rb.State) snapshot = new Dictionary<string, object?>(rb.State);
+            await _stateStore.SaveAsync(rb.Config.Id, snapshot, ct);
+        }
     }
 
     // Reconcile running instances with the latest configs: add new, drop removed, rebuild on config change.
@@ -120,7 +166,7 @@ public sealed class BlockRuntime : BackgroundService
 
         foreach (var goneId in _running.Keys.Where(id => !configs.ContainsKey(id)).ToList())
         {
-            _running.TryRemove(goneId, out _);
+            if (_running.TryRemove(goneId, out var gone)) _commands.Unregister(gone.DeviceId);
             await _stateStore.DeleteAsync(goneId, ct); // 2Q: drop persisted state for a removed block
         }
 
@@ -138,11 +184,25 @@ public sealed class BlockRuntime : BackgroundService
 
             var deviceId = ResolveDeviceId(config);
             var running = new RunningBlock(config, type.Create(), deviceId, config.UpdatedAt);
-            // 2Q: re-seed persisted state so a restart (or config edit) resumes latches/counters/timers.
-            var saved = _stateStore.Take(config.Id);
-            if (saved is not null)
+            var carryOver = existing is not null && existing.Config.TypeId == config.TypeId;
+            if (carryOver)
+            {
+                // A config edit: carry the LIVE state over — the persisted snapshot can be minutes old, and restoring
+                // it would roll back latches/counters changed since.
+                lock (existing!.State) foreach (var kv in existing.State) running.State[kv.Key] = kv.Value;
+            }
+            else if (_stateStore.Take(config.Id) is { } saved)
+            {
+                // 2Q: re-seed persisted state so a restart resumes latches/counters/timers.
                 foreach (var kv in saved) running.State[kv.Key] = kv.Value;
+            }
             _running[config.Id] = running;
+            // Retargeted setpoints arrive on the command consumer in parallel: swap first, then copy the old instance's
+            // commands without overwriting one that already reached the new instance.
+            if (carryOver)
+                foreach (var kv in existing!.Commanded) running.Commanded.TryAdd(kv.Key, kv.Value);
+            if (existing is not null && existing.DeviceId != deviceId) _commands.Unregister(existing.DeviceId);
+            _commands.Register(deviceId, (env, _) => HandleCommand(env));
 
             await AnnounceDevice(config, type, deviceId, ct);
         }
@@ -158,7 +218,7 @@ public sealed class BlockRuntime : BackgroundService
             var emitted = new Dictionary<string, object?>();
             try
             {
-                rb.Block.Tick(new BlockContext(rb, _registry, _zones, now, emitted, _logger));
+                lock (rb.State) rb.Block.Tick(new BlockContext(rb, _registry, _zones, now, emitted, _logger));
                 // Successful tick: stamp health so the UI can tell the block is alive and clear a stale error.
                 rb.LastTickAt = DateTime.UtcNow;
                 rb.TickCount++;
@@ -188,12 +248,7 @@ public sealed class BlockRuntime : BackgroundService
             // sees the value this same round (the bus round-trip would otherwise add a tick of latency).
             foreach (var kv in emitted) _registry.SetValue(rb.DeviceId, kv.Key, kv.Value);
 
-            var envelope = Envelope<DeviceStateReportV1>.Create(
-                MessageTypes.DeviceState,
-                source: $"block:{rb.Config.Id}",
-                data: new DeviceStateReportV1(rb.DeviceId, emitted),
-                subject: rb.DeviceId.ToString());
-            await _bus.PublishAsync(BusTopology.StateExchange, BusTopology.DeviceStateUpdatedKey, envelope, ct);
+            await _bus.PublishStateAsync(rb.DeviceId, $"block:{rb.Config.Id}", emitted, ct);
 
             // Actuation (roadmap Epic 1D): a bound output drives a real device — command it on change.
             await ActuateOutputs(rb, emitted, ct);
@@ -271,25 +326,15 @@ public sealed class BlockRuntime : BackgroundService
     private async Task AnnounceDevice(ControlBlock config, IBlockType type, Guid deviceId, CancellationToken ct)
     {
         Guid.TryParse(config.ZoneId, out var zone);
-        var descriptor = new DeviceDescriptor(
-            Id: deviceId,
-            Name: config.Name,
-            ZoneId: zone,
-            Identity: new DeviceIdentity("ControlBlock", config.Id),
-            Capabilities: type.Outputs,
-            Manufacturer: "Domovoy",
-            Model: $"block/{type.TypeId}");
-
-        var envelope = Envelope<DeviceDiscoveredV1>.Create(
-            MessageTypes.DeviceDiscovered,
-            source: $"block:{config.Id}",
-            data: new DeviceDiscoveredV1(descriptor),
-            subject: deviceId.ToString());
-        await _bus.PublishAsync(BusTopology.DiscoveryExchange, BusTopology.DeviceDiscoveredKey, envelope, ct);
+        await _bus.AnnounceAsync(
+            VirtualDevices.Describe(deviceId, config.Name, "ControlBlock", config.Id, type.Outputs, $"block/{type.TypeId}", zone),
+            $"block:{config.Id}", ct);
         _logger.LogInformation("Announced control block '{Name}' ({Type}) as device {DeviceId}",
             config.Name, type.TypeId, deviceId);
     }
 
+    // Runs on the bus consumer (via DeviceCommandRouter) while TickAll reads Commanded on the timer — hence the
+    // concurrent dictionary.
     private Task HandleCommand(Envelope<DeviceCommandV1> envelope)
     {
         var cmd = envelope.Data;
@@ -337,8 +382,10 @@ public sealed class BlockRuntime : BackgroundService
         public IBlock Block { get; }
         public Guid DeviceId { get; }
         public DateTime ConfigStamp { get; }
+        /// <summary>The block's state bag. Ticks, snapshots and the late state load lock on it.</summary>
         public Dictionary<string, object?> State { get; } = new();
-        public Dictionary<string, object?> Commanded { get; } = new();
+        /// <summary>Retargeted writable outputs: written by the bus consumer, read by the tick.</summary>
+        public ConcurrentDictionary<string, object?> Commanded { get; } = new();
         /// <summary>Last value sent to each bound output's target (actuation dedup, Epic 1D).</summary>
         public Dictionary<string, object?> LastCommanded { get; } = new();
         /// <summary>Last published run-record signature (Epic 1H) — dedupes the Activity Center block feed.</summary>
@@ -405,11 +452,6 @@ public sealed class BlockRuntime : BackgroundService
 
         public void Log(string message) => _logger.LogInformation("[block {Id}] {Message}", _rb.Config.Id, message);
 
-        private static double? ToDouble(object? v) => ValueOps.Normalize(v) switch
-        {
-            double d => d,
-            bool b => b ? 1 : 0,
-            _ => null,
-        };
+        private static double? ToDouble(object? v) => CapabilityValue.AsNumber(v);
     }
 }

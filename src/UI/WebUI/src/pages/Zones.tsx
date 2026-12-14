@@ -14,12 +14,18 @@ import AddRoundedIcon from '@mui/icons-material/AddRounded';
 import EditRoundedIcon from '@mui/icons-material/EditRounded';
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import RoomRoundedIcon from '@mui/icons-material/RoomRounded';
-import { zonesApi, Zone, ZoneInput } from '../api/zones';
-import { capabilityDevicesApi } from '../api/capabilityDevices';
+import { zonesApi, Zone, ZoneAccess, ZoneInput } from '../api/zones';
+import { securityApi, User } from '../api/security';
+import ZoneAccessEditor from '../components/zones/ZoneAccessEditor';
+import { sameAccess } from '../components/zones/zoneAccess';
+import { apiErrorMessage } from '../api/errors';
+import { capabilityDevices, zones as zonesResource } from '../store/liveData';
+import { useSubmit } from '../hooks/useSubmit';
 import { deviceLabel, hasZonePointer, stripZonePointer, withZonePointer } from '../components/devices/deviceNaming';
 import { useDeviceRename } from '../components/devices/useDeviceRename';
 import type { RenameProposal } from '../components/devices/DeviceRenameDialog';
 import { confirmAction } from '../store/confirmStore';
+import { subtreeIds } from '../utils/tree';
 
 const KIND_OPTIONS = ['floor', 'room', 'outdoor', 'lawn', 'bed', 'gate'];
 
@@ -29,18 +35,26 @@ export default function Zones() {
   // The `devices` namespace is loaded so the shared device-naming helpers (autoName / zone pointer)
   // resolve their labels when proposing device renames after a zone rename (Epic 3G, point 4).
   const { t } = useTranslation(['zones', 'devices']);
-  const [zones, setZones] = useState<Zone[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Зоны — общий ресурс приложения: после правки обновляются у всех, кто их показывает.
+  const zonesState = zonesResource.use();
+  const zones = useMemo(() => zonesState.data ?? [], [zonesState.data]);
+  const loading = zonesState.loading;
   const [error, setError] = useState<string | null>(null);
+  const submit = useSubmit();
   const [editing, setEditing] = useState<Zone | null>(null);
   const [draft, setDraft] = useState<ZoneInput | null>(null);
+  // Who may control the zone (assistant phase 1): null = inherit. Saved separately from the zone itself.
+  const [accessDraft, setAccessDraft] = useState<ZoneAccess | null>(null);
+  const [users, setUsers] = useState<User[]>([]);
 
   // Renaming a zone offers to update the "… в <Zone>" pointer in its devices' names (Epic 3G, point 4).
   const { dialog: renameDialog, requestRename } = useDeviceRename();
 
   const proposeZoneRename = useCallback(async (zoneId: string, oldName: string, newName: string) => {
     try {
-      const devices = await capabilityDevicesApi.getDevices();
+      // Свежий список из общего ресурса (перечитанный): имена могли поменяться, пока страница открыта.
+      await capabilityDevices.refresh();
+      const devices = capabilityDevices.peek() ?? [];
       const proposals = devices
         .filter((d) => d.zoneId === zoneId)
         .map((device): RenameProposal | null => {
@@ -55,27 +69,23 @@ export default function Zones() {
     }
   }, [requestRename]);
 
-  const fetchZones = useCallback(async () => {
-    setError(null);
-    try {
-      setZones(await zonesApi.getZones());
-    } catch {
-      setError(t('errors.load'));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  useEffect(() => {
+    if (zonesState.error) setError(apiErrorMessage(zonesState.error, i18n.t('zones:errors.load')));
+  }, [zonesState.error]);
 
-  useEffect(() => { fetchZones(); }, [fetchZones]);
+  const fetchZones = zonesResource.refresh;
+  useEffect(() => { securityApi.getUsers().then(setUsers).catch(() => setUsers([])); }, []);
 
   const nameById = useMemo(
     () => new Map(zones.map((z) => [z.id, z.name])),
     [zones],
   );
 
-  const openCreate = () => { setEditing(null); setDraft({ ...EMPTY }); };
+  const openCreate = () => { submit.reset(); setEditing(null); setDraft({ ...EMPTY }); setAccessDraft(null); };
   const openEdit = (z: Zone) => {
+    submit.reset();
     setEditing(z);
+    setAccessDraft(z.access ?? null);
     setDraft({
       name: z.name, description: z.description ?? '', parentZoneId: z.parentZoneId ?? '',
       kind: z.kind ?? '', order: z.order,
@@ -90,15 +100,26 @@ export default function Zones() {
     const renamed = editing && editing.name.trim() !== newName
       ? { id: editing.id, oldName: editing.name }
       : null;
-    try {
+    // Зона сохраняется в диалоге (ошибка — внутри него); если не сохранились только права, зона уже
+    // есть — диалог закрывается, а об отказе сообщает страница.
+    let accessError: string | null = null;
+    const ok = await submit.run(async () => {
+      let zoneId = editing?.id;
       if (editing) await zonesApi.updateZone(editing.id, draft);
-      else await zonesApi.createZone(draft);
-      close();
-      await fetchZones();
-      if (renamed) await proposeZoneRename(renamed.id, renamed.oldName, newName);
-    } catch {
-      setError(t('errors.save'));
-    }
+      else zoneId = (await zonesApi.createZone(draft)).id;
+      if (zoneId && !sameAccess(editing?.access ?? null, accessDraft)) {
+        try {
+          await zonesApi.setAccess(zoneId, accessDraft);
+        } catch (err) {
+          accessError = apiErrorMessage(err, t('errors.access'));
+        }
+      }
+    }, t('errors.save'));
+    if (!ok) return;
+    close();
+    await fetchZones();
+    if (accessError) { setError(accessError); return; }
+    if (renamed) await proposeZoneRename(renamed.id, renamed.oldName, newName);
   };
 
   const remove = async (z: Zone) => {
@@ -106,16 +127,16 @@ export default function Zones() {
     try {
       await zonesApi.deleteZone(z.id);
       await fetchZones();
-    } catch {
-      setError(t('errors.delete'));
+    } catch (err) {
+      setError(apiErrorMessage(err, t('errors.delete')));
     }
   };
 
-  // Parent options for the current draft: every zone except the one being edited (no self-parenting).
-  const parentOptions = useMemo(
-    () => zones.filter((z) => z.id !== editing?.id),
-    [zones, editing],
-  );
+  // Родителем нельзя выбрать саму зону и её подзоны (db-api отвечает 400 на цикл) — их нет в списке.
+  const parentOptions = useMemo(() => {
+    const excluded = subtreeIds(zones, editing?.id, (z) => z.parentZoneId);
+    return zones.filter((z) => !excluded.has(z.id));
+  }, [zones, editing]);
 
   const sorted = useMemo(
     () => [...zones].sort((a, b) => a.order - b.order || a.name.localeCompare(b.name)),
@@ -158,6 +179,15 @@ export default function Zones() {
                       {z.parentZoneId && (
                         <Chip size="small" label={t('in', { name: nameById.get(z.parentZoneId) ?? '—' })} variant="outlined" />
                       )}
+                      {z.access?.allowGuests && <Chip size="small" color="info" variant="outlined" label={t('access.chipGuests')} />}
+                      {z.access?.residents === 'selected' && (
+                        <Chip
+                          size="small" color="warning" variant="outlined"
+                          label={z.access.userIds.length === 0
+                            ? t('access.chipOwner')
+                            : t('access.chipSelected', { count: z.access.userIds.length })}
+                        />
+                      )}
                     </Stack>
                     {z.description && (
                       <Typography variant="body2" color="text.secondary" noWrap>{z.description}</Typography>
@@ -177,6 +207,7 @@ export default function Zones() {
         <DialogContent>
           {draft && (
             <Stack spacing={2} mt={1}>
+              {submit.error && <Alert severity="error">{submit.error}</Alert>}
               <TextField
                 label={t('dialog.name')} value={draft.name} autoFocus required fullWidth
                 onChange={(e) => setDraft({ ...draft, name: e.target.value })}
@@ -205,12 +236,18 @@ export default function Zones() {
                 type="number" label={t('dialog.order')} value={draft.order ?? 0} sx={{ maxWidth: 140 }}
                 onChange={(e) => setDraft({ ...draft, order: Number(e.target.value) || 0 })}
               />
+              <ZoneAccessEditor
+                value={accessDraft}
+                onChange={setAccessDraft}
+                users={users}
+                hasParent={!!draft.parentZoneId}
+              />
             </Stack>
           )}
         </DialogContent>
         <DialogActions>
           <Button onClick={close}>{t('actions.cancel')}</Button>
-          <Button variant="contained" onClick={save} disabled={!draft?.name.trim()}>{t('actions.save')}</Button>
+          <Button variant="contained" onClick={save} disabled={!draft?.name.trim() || submit.busy}>{t('actions.save')}</Button>
         </DialogActions>
       </Dialog>
 

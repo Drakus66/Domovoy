@@ -3,7 +3,10 @@
   "caption": "Installation-wide configuration",
   "errors": {
     "load": "Could not load settings.",
-    "save": "Could not save. Please try again."
+    "save": "Could not save. Please try again.",
+    "loadDocument": "Could not load the current settings. Saving is disabled so they aren't overwritten with defaults.",
+    "retry": "Retry",
+    "readOnly": "View only: changing these settings needs the matching permission (usually the owner)."
   },
   "location": {
     "title": "Location",
@@ -73,7 +76,10 @@
       "upload": "uploaded"
     },
     "busy": "A backup or restore is already running — try again shortly.",
-    "error": "The backup operation failed."
+    "error": "The backup operation failed.",
+    "esphomeFiles": "ESPHome configs: {{count}}",
+    "esphomeSecrets": "Bundles with ESPHome configs carry the boards' secrets in the clear: the Wi-Fi password and the encryption and OTA keys. Keep downloaded bundles as carefully as passwords.",
+    "downloadError": "Could not download the backup"
   },
   "appearance": {
     "title": "Appearance",
@@ -204,5 +210,202 @@
     "safetyFloorHint": "A critical (safety) notification always reaches at least one prominent channel, even if it's muted.",
     "save": "Save",
     "saved": "Settings saved"
+  },
+  "assistant": {
+    "title": "Assistant",
+    "caption": "House tools for external applications over MCP. A token is the key an application brings to the house; it acts on behalf of a person or a guest and can only narrow their rights.",
+    "address": "Connection address",
+    "addressHint": "Reachable from the home network only. The service is enabled by the assistant profile of the installation.",
+    "copy": "Copy",
+    "copied": "Copied",
+    "empty": "No tokens yet.",
+    "create": "New token",
+    "name": "Name",
+    "namePlaceholder": "For example: phone, laptop",
+    "actsAs": "On whose behalf",
+    "guest": "Guest",
+    "readOnly": "Read only",
+    "readOnlyHint": "Look and explain, but switch nothing",
+    "maxRisk": "Risk limit",
+    "risk": {
+      "free": "Ordinary things",
+      "confirm": "With confirmation",
+      "owner": "Locks, gates, alarm"
+    },
+    "riskHint": {
+      "free": "Lights, climate, blinds, media",
+      "confirm": "Also valves, power sources, blocks — confirmed every time",
+      "owner": "Only for a token on behalf of the owner; confirmed as well"
+    },
+    "guestHint": "A guest gets ordinary things only, in zones that admit guests.",
+    "issue": "Issue",
+    "cancel": "Cancel",
+    "close": "Close",
+    "secretTitle": "Token issued",
+    "secretWarning": "Copy the key now — the house keeps only its fingerprint and cannot show the key again.",
+    "revoke": "Revoke",
+    "revokeConfirm": "Revoke token “{{name}}”? The application using it will no longer reach the house.",
+    "revoked": "revoked",
+    "control": "control",
+    "readOnlyChip": "read",
+    "created": "issued {{when}}",
+    "lastUsed": "last used {{when}}",
+    "neverUsed": "not used yet",
+    "errors": {
+      "load": "Could not load tokens.",
+      "forbidden": "Only the owner can manage tokens.",
+      "create": "Could not issue the token.",
+      "revoke": "Could not revoke the token."
+    }
+  },
+  "esphome": {
+    "title": "Device firmware",
+    "caption": "Which boards the house has and what firmware they run: ESPHome, Domovoy boards, Zigbee. Below — the ESPHome builder beside Domovoy; its configs and keys are part of the backup.",
+    "checking": "Checking whether the builder is running…",
+    "available": "The builder is running on this server.",
+    "open": "Open the builder",
+    "accessHint": "The builder opens only from here and only for the owner: Domovoy hands it a pass, no separate sign-in. It has no port of its own on the home network and is unreachable from outside.",
+    "unavailable": "The builder does not answer.",
+    "enableHint": "It is enabled by an installation profile: COMPOSE_PROFILES=esphome in .env, then docker compose up -d.",
+    "remote": "The builder opens from the home network only, at Domovoy's address there. It is unreachable from outside on purpose.",
+    "ownerOnly": "Only the owner of the house (Administrator role) opens the builder: it writes and flashes the boards' code.",
+    "recheck": "Check again",
+    "builderTitle": "ESPHome builder"
+  },
+  "zigbee": {
+    "title": "Zigbee",
+    "caption": "Zigbee network coordinator: a USB stick is detected on its own, a network one is set here"
+  },
+  "apiBoards": {
+    "title": "ESPHome boards — native API",
+    "caption": "Boards Domovoy connects to directly, without MQTT. A ready-made device gets its encryption key from Domovoy; a board with a key in its YAML has it entered here.",
+    "ownerOnly": "Only the house owner (the Administrator role) manages native API boards.",
+    "empty": "No native API boards found yet. If a board is on another network or Domovoy runs in Docker Desktop, add it by address.",
+    "retry": "Retry",
+    "cancel": "Cancel",
+    "close": "Close",
+    "table": {
+      "board": "Board",
+      "address": "Address",
+      "encryption": "Encryption",
+      "state": "State",
+      "actions": "Actions"
+    },
+    "foundBy": {
+      "owner": "set by hand",
+      "mdns": "found on the network",
+      "mqtt": "via MQTT",
+      "manual": "added by address",
+      "dialback": "called in"
+    },
+    "encryption": {
+      "key_set": "key in firmware",
+      "zero_psk": "awaits a key",
+      "none": "no encryption",
+      "unknown": "unknown"
+    },
+    "state": {
+      "found": "found",
+      "connecting": "connecting",
+      "connected": "connected",
+      "needs_key": "needs a key",
+      "key_rejected": "key rejected",
+      "provisioning_closed": "won't take a key",
+      "unreachable": "not answering",
+      "not_supported": "no encryption",
+      "api_version_mismatch": "old firmware",
+      "wrong_board": "another board"
+    },
+    "hint": {
+      "found": "Press “Connect”: Domovoy gives the board its own encryption key, no reflashing needed.",
+      "disconnected": "Disconnected: Domovoy does not connect to it. The key is kept — “Connect” brings it back.",
+      "connecting": "Connecting to the board…",
+      "needs_key": "The board has its own key in YAML (api: encryption: key). Enter it.",
+      "key_rejected": "The board did not accept the key. Check the key in the board's YAML and enter it again.",
+      "provisioning_closed": "The board no longer accepts a new key. Power it off and on, then press “Connect” within a few minutes.",
+      "unreachable": "The board does not answer at this address. Check that it is on, or set the address by hand.",
+      "not_supported": "The board runs without encryption, which Domovoy does not connect to. Add “api: encryption: {}” to its YAML and flash it, or update its firmware.",
+      "api_version_mismatch": "The board's firmware is too old for the native API. Update ESPHome on the board.",
+      "wrong_board": "Another board answers at this address. Set the right address."
+    },
+    "actions": {
+      "connect": "Connect",
+      "disconnect": "Disconnect",
+      "enterKey": "Enter key",
+      "address": "Address…",
+      "showKey": "Show key",
+      "forget": "Forget",
+      "more": "Actions for board “{{name}}”",
+      "addByAddress": "Add by address"
+    },
+    "probe": {
+      "title": "Checking an address",
+      "checking": "checking",
+      "failed": "failed",
+      "remove": "Remove"
+    },
+    "key": {
+      "title": "Key of board “{{name}}”",
+      "hint": "The key is the string from the board's YAML: api: encryption: key. 44 characters ending in “=”. Domovoy checks it when connecting.",
+      "label": "Encryption key",
+      "save": "Connect with this key",
+      "invalid": "This is not an ESPHome key: a base64 string of 32 bytes is needed, as in the board's YAML."
+    },
+    "address": {
+      "titleProbe": "Add a board by address",
+      "titleBoard": "Board address",
+      "hintProbe": "Domovoy connects to the address, learns the board from its answer and lists it. The native API port is 6053 unless the YAML sets another.",
+      "hintBoard": "The address Domovoy connects to instead of the found one. Leave it empty to go back to the found address.",
+      "host": "IP address or name",
+      "port": "Port",
+      "check": "Check",
+      "save": "Save",
+      "invalid": "The address does not look like an IP address or a host name."
+    },
+    "reveal": {
+      "title": "Board encryption key",
+      "confirm": "Show the key of board “{{name}}”? Anyone on the house network can connect to the board with it — show it only to move the board.",
+      "show": "Show",
+      "copy": "Copy key",
+      "pending": "The key is still being handed to the board: Domovoy confirms it on the next connection.",
+      "yaml": "To keep the board on this key after reflashing or moving it, put it into its YAML:"
+    },
+    "forget": {
+      "title": "Forget board",
+      "confirm": "Forget board “{{name}}”? Its record and key are deleted; if the board is on the network, it shows up again as found.",
+      "confirmProvisioned": "Forget board “{{name}}”? Domovoy gave it its key, and the key goes with the record — without it the board cannot be connected until it is reflashed. Save the key with “Show key” if you may need it."
+    },
+    "errors": {
+      "load": "Could not load ESPHome boards.",
+      "forbidden": "Not allowed: the house owner manages boards.",
+      "action": "The action failed. Try again."
+    }
+  },
+  "firmware": {
+    "empty": "No board has reported its firmware yet. ESPHome boards with MQTT, Domovoy boards and Zigbee devices show up here by themselves.",
+    "loadError": "Could not load the firmware list.",
+    "retry": "Retry",
+    "refresh": "Refresh",
+    "table": {
+      "board": "Board",
+      "version": "Version",
+      "hardware": "Chip & board",
+      "address": "Address",
+      "update": "Update",
+      "devices": "Devices"
+    },
+    "source": {
+      "EspHome": "ESPHome",
+      "DomovoyNative": "Domovoy board",
+      "Zigbee2Mqtt": "Zigbee",
+      "OpenMQTTGateway": "OpenMQTTGateway",
+      "MqttDiscovery": "MQTT discovery"
+    },
+    "method": {
+      "ota": "over the air",
+      "manual": "by hand, over a cable",
+      "unknown": "unknown"
+    },
+    "sleepy": "when it wakes"
   }
 }

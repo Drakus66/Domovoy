@@ -2,6 +2,7 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+using Domovoy.Contracts.Home;
 using Domovoy.DbGateway.Models;
 
 using MongoDB.Driver;
@@ -19,6 +20,9 @@ public static class ZoneEndpoints
 
     /// <summary>Request body for creating/updating a zone (id is route/server assigned).</summary>
     public record ZoneInput(string Name, string? Description, string? ParentZoneId, string? Kind, int Order = 0);
+
+    /// <summary>Body of <c>PUT /api/zones/{id}/access</c>; a null <see cref="Access"/> returns the zone to inheriting.</summary>
+    public record ZoneAccessUpdate(ZoneAccess? Access);
 
     public static void MapZoneEndpoints(this IEndpointRouteBuilder app)
     {
@@ -63,17 +67,43 @@ public static class ZoneEndpoints
         {
             if (string.IsNullOrWhiteSpace(input.Name))
                 return Results.BadRequest(new { error = "zone name is required" });
-            if (input.ParentZoneId == id)
-                return Results.BadRequest(new { error = "a zone cannot be its own parent" });
+            var parentId = string.IsNullOrWhiteSpace(input.ParentZoneId) ? null : input.ParentZoneId;
+            if (await ParentErrorAsync(db, id, parentId) is { } parentError)
+                return Results.BadRequest(new { error = parentError });
 
             var update = Builders<Zone>.Update
                 .Set(x => x.Name, input.Name.Trim())
                 .Set(x => x.Description, input.Description)
-                .Set(x => x.ParentZoneId, string.IsNullOrWhiteSpace(input.ParentZoneId) ? null : input.ParentZoneId)
+                .Set(x => x.ParentZoneId, parentId)
                 .Set(x => x.Kind, input.Kind)
                 .Set(x => x.Order, input.Order)
                 .Set(x => x.UpdatedAt, DateTime.UtcNow);
 
+            var result = await Zones(db).UpdateOneAsync(x => x.Id == id, update);
+            return result.MatchedCount == 0 ? Results.NotFound() : Results.NoContent();
+        });
+
+        // Who may control things in the zone (assistant phase 1). Separate from PUT /{id} on purpose: the zone
+        // editor sends the whole zone, and an older client that knows nothing of access must not wipe it.
+        group.MapPut("/{id}/access", async (string id, ZoneAccessUpdate body, IMongoDatabase db) =>
+        {
+            var access = body.Access;
+            if (access is not null)
+            {
+                if (!ZoneResidents.IsKnown(access.Residents))
+                    return Results.BadRequest(new { error = $"residents must be '{ZoneResidents.All}' or '{ZoneResidents.Selected}'" });
+
+                access = new ZoneAccess
+                {
+                    AllowGuests = access.AllowGuests,
+                    Residents = access.Residents.ToLowerInvariant(),
+                    UserIds = (access.UserIds ?? new())
+                        .Where(u => !string.IsNullOrWhiteSpace(u)).Select(u => u.Trim())
+                        .Distinct(StringComparer.Ordinal).ToList(),
+                };
+            }
+
+            var update = Builders<Zone>.Update.Set(x => x.Access, access).Set(x => x.UpdatedAt, DateTime.UtcNow);
             var result = await Zones(db).UpdateOneAsync(x => x.Id == id, update);
             return result.MatchedCount == 0 ? Results.NotFound() : Results.NoContent();
         });
@@ -97,6 +127,23 @@ public static class ZoneEndpoints
             await Zones(db).DeleteOneAsync(x => x.Id == id);
             return Results.NoContent();
         });
+    }
+
+    /// <summary>
+    /// Why <paramref name="parentId"/> cannot become the parent of zone <paramref name="id"/> — the zone itself or
+    /// one of its sub-zones would close a loop (<see cref="ParentLinks"/>); null when it can.
+    /// </summary>
+    public static async Task<string?> ParentErrorAsync(IMongoDatabase db, string id, string? parentId)
+    {
+        if (parentId is null) return null;
+        if (parentId == id) return "a zone cannot be its own parent";
+
+        var links = await Zones(db).Find(FilterDefinition<Zone>.Empty)
+            .Project(x => new { x.Id, x.ParentZoneId }).ToListAsync();
+        var parentOf = links.ToDictionary(x => x.Id, x => x.ParentZoneId, StringComparer.Ordinal);
+        return ParentLinks.WouldCloseLoop(id, parentId, parentOf)
+            ? "a zone cannot be placed inside its own sub-zone"
+            : null;
     }
 
     private static IMongoCollection<Zone> Zones(IMongoDatabase db) =>

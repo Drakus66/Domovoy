@@ -2,7 +2,6 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-using System.Globalization;
 using System.Text.Json;
 
 using Domovoy.Contracts.Capabilities;
@@ -230,7 +229,15 @@ internal static class Zigbee2MqttCodec
         _ => null
     };
 
-    private static object? EncodeOnOff(object? v) => ToBool(v) ? "ON" : "OFF";
+    // Command values arrive in any shape — a JsonElement after the bus, a CLR value in process — so they are read
+    // through CapabilityValue. A value that says neither on nor off (or is not a number) encodes to null: the
+    // property is left out of the payload instead of being sent as "OFF"/0.
+    private static object? EncodeOnOff(object? v) => CapabilityValue.AsBool(v) switch
+    {
+        true => "ON",
+        false => "OFF",
+        null => null,
+    };
 
     private static object? DecodeBrightness(JsonElement v) =>
         v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var raw)
@@ -238,64 +245,34 @@ internal static class Zigbee2MqttCodec
             : null;
 
     private static object? EncodeBrightness(object? v) =>
-        (int)Math.Round(Clamp(ToDouble(v), 0, 100) / 100.0 * 254.0);
+        CapabilityValue.AsNumber(v) is { } percent
+            ? (int)Math.Round(Clamp(percent, 0, 100) / 100.0 * 254.0)
+            : null;
 
     private static object? DecodeMiredToKelvin(JsonElement v) =>
         v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var mired) && mired > 0
             ? (object)(int)Math.Round(1_000_000.0 / mired)
             : null;
 
-    private static object? EncodeKelvinToMired(object? v)
-    {
-        var kelvin = ToDouble(v);
-        return kelvin > 0 ? (int)Math.Round(1_000_000.0 / kelvin) : null;
-    }
+    private static object? EncodeKelvinToMired(object? v) =>
+        CapabilityValue.AsNumber(v) is { } kelvin && kelvin > 0 ? (int)Math.Round(1_000_000.0 / kelvin) : null;
 
     private static object? DecodeNumber(JsonElement v) =>
         v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d) ? (object)d : null;
 
-    private static object? DecodeBool(JsonElement v) => v.ValueKind switch
-    {
-        JsonValueKind.True => true,
-        JsonValueKind.False => false,
-        JsonValueKind.Number => v.TryGetDouble(out var d) && d != 0,
-        JsonValueKind.String => ParseBoolish(v.GetString()),
-        _ => null
-    };
+    // A switch-like reading: true/false, a non-zero number, or ON/OFF, OPEN/CLOSED, DETECTED/CLEAR, YES/NO…
+    private static object? DecodeBool(JsonElement v) => CapabilityValue.AsBool(v);
 
     private static object? DecodeLock(JsonElement v) =>
         v.ValueKind == JsonValueKind.String
             ? string.Equals(v.GetString(), "LOCK", StringComparison.OrdinalIgnoreCase)
             : null;
 
-    private static object? EncodeLock(object? v) => ToBool(v) ? "LOCK" : "UNLOCK";
-
-    private static object? ParseBoolish(string? s) => s?.ToUpperInvariant() switch
+    private static object? EncodeLock(object? v) => CapabilityValue.AsBool(v) switch
     {
-        "ON" or "TRUE" or "OPEN" or "DETECTED" or "YES" => true,
-        "OFF" or "FALSE" or "CLOSED" or "CLEAR" or "NO" => false,
-        _ => null
-    };
-
-    private static bool ToBool(object? v) => v switch
-    {
-        bool b => b,
-        string s => s.Equals("ON", StringComparison.OrdinalIgnoreCase)
-                    || s.Equals("TRUE", StringComparison.OrdinalIgnoreCase)
-                    || s.Equals("LOCK", StringComparison.OrdinalIgnoreCase),
-        double d => d != 0,
-        int i => i != 0,
-        _ => false
-    };
-
-    private static double ToDouble(object? v) => v switch
-    {
-        double d => d,
-        float f => f,
-        int i => i,
-        long l => l,
-        string s when double.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out var r) => r,
-        _ => 0
+        true => "LOCK",
+        false => "UNLOCK",
+        null => null,
     };
 
     private static double Clamp(double value, double lo, double hi) => Math.Max(lo, Math.Min(hi, value));

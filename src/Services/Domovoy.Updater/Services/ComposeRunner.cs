@@ -28,7 +28,7 @@ namespace Domovoy.Updater.Services;
 /// service; everything else stays put because its pin did not move.</para>
 ///
 /// <para><b>--project-directory is mandatory.</b> Compose resolves relative paths against the project
-/// directory, and the compose file lives under <c>releases/topology-N/</c>. Without it, <c>./data</c>
+/// directory, and the compose file lives under <c>releases/topology-&lt;release&gt;/</c>. Without it, <c>./data</c>
 /// and <c>./plugins</c> would land inside the release directory and the house would come up with
 /// empty state.</para>
 /// </summary>
@@ -58,7 +58,7 @@ public sealed class ComposeRunner
         sb.AppendLine("# Пины версий, которыми сейчас управляет служба обновлений (Эпик 3K).");
         sb.AppendLine("# Без него `docker compose up -d` утащил бы все сервисы на свежие сборки и");
         sb.AppendLine("# точечное обновление стало бы невозможным.");
-        sb.AppendLine("services:");
+        sb.AppendLine(serviceToImageDigest.Count == 0 ? "services: {}" : "services:");
 
         foreach (var (service, reference) in serviceToImageDigest.OrderBy(p => p.Key, StringComparer.Ordinal))
         {
@@ -69,43 +69,55 @@ public sealed class ComposeRunner
         await File.WriteAllTextAsync(_options.PinnedFile, sb.ToString(), ct);
     }
 
-    /// <summary>Restores the pin overlay as it was before the last write — undoes one failed group.</summary>
-    public void RestorePreviousPins()
+    /// <summary>
+    /// Puts the pin overlay back to a run's snapshot (see <c>UpdateRunState.PinsBefore</c>); <c>null</c> means
+    /// there was no overlay at all, and it is removed. Goes through <see cref="WritePinsAsync"/>, so the state
+    /// being replaced lands in <c>pinned.prev.yml</c> like after any other write.
+    /// </summary>
+    public async Task RestorePinsAsync(IReadOnlyDictionary<string, string>? pins, CancellationToken ct)
     {
-        if (File.Exists(_options.PreviousPinnedFile))
-            File.Copy(_options.PreviousPinnedFile, _options.PinnedFile, overwrite: true);
+        if (pins is not null)
+        {
+            await WritePinsAsync(pins, ct);
+            return;
+        }
+
+        if (!File.Exists(_options.PinnedFile)) return;
+        File.Copy(_options.PinnedFile, _options.PreviousPinnedFile, overwrite: true);
+        File.Delete(_options.PinnedFile);
     }
 
     /// <summary>
-    /// Remembers the pins as they stand before a run touches them. <see cref="RestorePreviousPins"/> is not
-    /// enough for a rollback: a run writes pins once per group, so "previous" is the state before the LAST
-    /// group, and rolling back to it reverted only the updater while every other component stayed new.
+    /// Rollback of a run recorded before runs carried their own snapshot: <c>pinned.rollback.yml</c>, written
+    /// by the old updater at the start of every run. No longer written — it was overwritten by every run,
+    /// failed ones included — and read only for history left by that version.
     /// </summary>
-    public void SnapshotForRollback()
+    public void RestoreLegacyRollbackPins()
     {
-        Directory.CreateDirectory(_options.StateDirectory);
-        if (File.Exists(_options.PinnedFile))
-            File.Copy(_options.PinnedFile, _options.RollbackPinnedFile, overwrite: true);
-    }
+        var source = File.Exists(_options.RollbackPinnedFile) ? _options.RollbackPinnedFile
+            : File.Exists(_options.PreviousPinnedFile) ? _options.PreviousPinnedFile
+            : null;
+        if (source is null) return;
 
-    /// <summary>Restores the pins of the last run's start — the first move of a rollback.</summary>
-    public void RestoreRollbackPins()
-    {
-        // Установка, обновлённая до появления снимка, его не имеет — тогда лучшее, что есть, это prev.
-        if (File.Exists(_options.RollbackPinnedFile))
-            File.Copy(_options.RollbackPinnedFile, _options.PinnedFile, overwrite: true);
-        else
-            RestorePreviousPins();
+        var restored = File.ReadAllText(source);
+        if (File.Exists(_options.PinnedFile))
+            File.Copy(_options.PinnedFile, _options.PreviousPinnedFile, overwrite: true);
+        File.WriteAllText(_options.PinnedFile, restored);
     }
 
     /// <summary>Reads the current pins, so a partial update only rewrites what it changes.</summary>
-    public IReadOnlyDictionary<string, string> ReadPins()
+    public IReadOnlyDictionary<string, string> ReadPins() => ParsePins(_options.PinnedFile);
+
+    /// <summary>The pins as they were before the last write (<c>pinned.prev.yml</c>).</summary>
+    public IReadOnlyDictionary<string, string> ReadPreviousPins() => ParsePins(_options.PreviousPinnedFile);
+
+    private static IReadOnlyDictionary<string, string> ParsePins(string path)
     {
         var pins = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (!File.Exists(_options.PinnedFile)) return pins;
+        if (!File.Exists(path)) return pins;
 
         string? service = null;
-        foreach (var raw in File.ReadAllLines(_options.PinnedFile))
+        foreach (var raw in File.ReadAllLines(path))
         {
             var line = raw.TrimEnd();
             if (line.StartsWith("  ") && line.EndsWith(':') && !line.StartsWith("    "))
@@ -166,15 +178,6 @@ public sealed class ComposeRunner
         args.AddRange(new[] { "up", "-d", "--remove-orphans" });
         args.AddRange(services);
         return await RunAsync(args, ct);
-    }
-
-    /// <summary>Validates the effective configuration before anything is applied.</summary>
-    public Task<string> ConfigAsync(CancellationToken ct)
-    {
-        var args = new List<string> { "compose" };
-        args.AddRange(FileArguments());
-        args.AddRange(new[] { "config", "-q" });
-        return RunAsync(args, ct);
     }
 
     private IEnumerable<string> FileArguments()

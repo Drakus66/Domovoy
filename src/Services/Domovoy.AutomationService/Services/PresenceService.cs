@@ -42,6 +42,16 @@ public sealed class PresenceService : BackgroundService
     private readonly SunCalculator _site;
     private readonly ILogger<PresenceService> _logger;
 
+    // Geofence parameters in force: the last ones the gateway returned, the defaults only until it first answers.
+    // An outage must not quietly shrink a 500 m geofence back to 150 m and flip residents away.
+    private (double RadiusMeters, double AwayGraceSeconds) _geofence = (DefaultRadiusMeters, DefaultAwayGraceSeconds);
+
+    /// <summary>Geofence radius before the gateway has ever answered (matches the DbGateway default).</summary>
+    public const double DefaultRadiusMeters = 150;
+
+    /// <summary>Away grace before the gateway has ever answered (matches the DbGateway default).</summary>
+    public const double DefaultAwayGraceSeconds = 180;
+
     // Last-announced display name per resident, so a rename re-announces (updates the read-model) without
     // re-announcing every tick. Accessed only from the single tick loop after the initial sync.
     private readonly Dictionary<string, string> _announced = new(StringComparer.Ordinal);
@@ -104,11 +114,8 @@ public sealed class PresenceService : BackgroundService
     /// <summary>Refresh roster + geofence config from the DbGateway and announce any newly-seen / renamed residents.</summary>
     private async Task SyncAsync(CancellationToken ct)
     {
-        var settings = await _db.GetPresenceSettingsAsync(ct);
-        if (settings is not null)
-            _state.Configure(settings.HomeRadiusMeters, settings.AwayGraceSeconds, _site.Latitude, _site.Longitude);
-        else
-            _state.Configure(150, 180, _site.Latitude, _site.Longitude);
+        _geofence = ResolveGeofence(await _db.GetPresenceSettingsAsync(ct), _geofence);
+        _state.Configure(_geofence.RadiusMeters, _geofence.AwayGraceSeconds, _site.Latitude, _site.Longitude);
 
         var residents = await _db.GetResidentsAsync(ct);
         if (residents is null) return; // gateway unreachable — keep the last-known roster (offline-first)
@@ -124,6 +131,11 @@ public sealed class PresenceService : BackgroundService
             _announced[r.Id] = r.DisplayName;
         }
     }
+
+    /// <summary>The geofence to apply: the fetched settings, or — gateway unreachable — the last known ones.</summary>
+    public static (double RadiusMeters, double AwayGraceSeconds) ResolveGeofence(
+        Domovoy.Contracts.Home.PresenceSettings? fetched, (double RadiusMeters, double AwayGraceSeconds) lastKnown) =>
+        fetched is null ? lastKnown : (fetched.HomeRadiusMeters, fetched.AwayGraceSeconds);
 
     private async Task HandleReport(Envelope<PresenceReportedV1> envelope, CancellationToken ct)
     {
@@ -178,34 +190,15 @@ public sealed class PresenceService : BackgroundService
     private Task AnnounceOccupancyAsync(CancellationToken ct) =>
         AnnounceAsync(OccupancyDeviceId, "Occupancy", "presence", "system/presence", OccupancyCapabilities, ct);
 
-    private async Task PublishStateAsync(Guid deviceId, string tag, IReadOnlyDictionary<string, object?> state, CancellationToken ct)
-    {
-        var envelope = Envelope<DeviceStateReportV1>.Create(
-            MessageTypes.DeviceState,
-            source: $"{SystemSensorService.Source.ToLowerInvariant()}:{tag}",
-            data: new DeviceStateReportV1(deviceId, state),
-            subject: deviceId.ToString());
-        await _bus.PublishAsync(BusTopology.StateExchange, BusTopology.DeviceStateUpdatedKey, envelope, ct);
-    }
+    private Task PublishStateAsync(Guid deviceId, string tag, IReadOnlyDictionary<string, object?> state, CancellationToken ct) =>
+        _bus.PublishStateAsync(deviceId, $"{SystemSensorService.Source.ToLowerInvariant()}:{tag}", state, ct);
 
     private async Task AnnounceAsync(
         Guid deviceId, string name, string hardwareId, string model, Capability[] capabilities, CancellationToken ct)
     {
-        var descriptor = new DeviceDescriptor(
-            Id: deviceId,
-            Name: name,
-            ZoneId: Guid.Empty,
-            Identity: new DeviceIdentity(SystemSensorService.Source, hardwareId),
-            Capabilities: capabilities,
-            Manufacturer: "Domovoy",
-            Model: model);
-
-        var envelope = Envelope<DeviceDiscoveredV1>.Create(
-            MessageTypes.DeviceDiscovered,
-            source: $"{SystemSensorService.Source.ToLowerInvariant()}:{hardwareId}",
-            data: new DeviceDiscoveredV1(descriptor),
-            subject: deviceId.ToString());
-        await _bus.PublishAsync(BusTopology.DiscoveryExchange, BusTopology.DeviceDiscoveredKey, envelope, ct);
+        await _bus.AnnounceAsync(
+            VirtualDevices.Describe(deviceId, name, SystemSensorService.Source, hardwareId, capabilities, model),
+            $"{SystemSensorService.Source.ToLowerInvariant()}:{hardwareId}", ct);
         _logger.LogInformation("Announced presence device {Name} as {DeviceId}", name, deviceId);
     }
 }

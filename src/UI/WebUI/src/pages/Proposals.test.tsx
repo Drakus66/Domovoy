@@ -9,6 +9,7 @@ import { proposalsApi, Proposal } from '../api/proposals';
 import { automationsApi, AutomationRule } from '../api/automations';
 import { capabilityDevicesApi, CapabilityDevice } from '../api/capabilityDevices';
 import { replayApi } from '../api/replay';
+import { pendingProposals } from '../store/liveData';
 
 vi.mock('../api/proposals', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/proposals')>()),
@@ -197,5 +198,37 @@ describe('Proposals page', () => {
     expect(screen.queryByText(/Откуда берутся предложения/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Как это работает/ }));
     expect(await screen.findByText(/Откуда берутся предложения/)).toBeInTheDocument();
+  });
+
+  it('ответ на прежний фильтр, пришедший позже, не затирает список нового фильтра', async () => {
+    let resolveSlow!: (v: Proposal[]) => void;
+    mockedProposals.list
+      .mockImplementationOnce(() => new Promise<Proposal[]>((r) => { resolveSlow = r; })) // «Ожидают»
+      .mockResolvedValueOnce([{ ...promotionProposal, status: 'Approved' }]); // «Все»
+
+    render(<Proposals />);
+    fireEvent.click(screen.getByRole('button', { name: 'Все' }));
+    await waitFor(() => expect(mockedProposals.list).toHaveBeenCalledTimes(2));
+    await screen.findByText(/Повысить|ML-термостат/);
+
+    resolveSlow([mlTaskProposal]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText('Начать обучение: Влажность')).not.toBeInTheDocument();
+  });
+
+  it('после одобрения перечитывает общую очередь (счётчик в навигации и очаге)', async () => {
+    mockedProposals.approve.mockResolvedValue({ ...promotionProposal, status: 'Approved', decisionId: 'abcdef123456' });
+    const before = pendingProposals.peek();
+    render(<Proposals />);
+    const buttons = await screen.findAllByRole('button', { name: /Одобрить/ });
+    const callsBefore = mockedProposals.list.mock.calls.length;
+
+    fireEvent.click(buttons[0]);
+
+    await waitFor(() => expect(mockedProposals.approve).toHaveBeenCalled());
+    // Страница (свой фильтр) + общий ресурс очереди — оба перечитаны.
+    await waitFor(() => expect(mockedProposals.list.mock.calls.length).toBeGreaterThanOrEqual(callsBefore + 2));
+    expect(mockedProposals.list.mock.calls.slice(callsBefore).some(([status]) => status === 'Proposed')).toBe(true);
+    expect(pendingProposals.peek()).not.toBe(before);
   });
 });

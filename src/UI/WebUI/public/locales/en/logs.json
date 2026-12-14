@@ -12,7 +12,8 @@
     "device": "Devices",
     "automation": "Automations",
     "block": "Blocks",
-    "system": "System"
+    "system": "System",
+    "plugin": "Plugins"
   },
   "severity": {
     "label": "Severity",

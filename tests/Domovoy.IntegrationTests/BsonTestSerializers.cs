@@ -5,7 +5,6 @@
 using Domovoy.DbGateway.Serializers;
 
 using MongoDB.Bson.Serialization;
-using MongoDB.Bson.Serialization.Serializers;
 
 namespace Domovoy.IntegrationTests;
 
@@ -22,7 +21,6 @@ internal static class BsonTestSerializers
     {
         if (Interlocked.Exchange(ref _registered, 1) != 0) return;
 
-        BsonSerializer.RegisterSerializer(new ObjectSerializer());
         BsonSerializer.RegisterSerializer(new JsonElementSerializer());
         BsonSerializer.RegisterSerializer(new JsonObjectDictionarySerializer());
     }

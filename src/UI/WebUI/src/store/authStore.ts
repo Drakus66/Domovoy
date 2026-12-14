@@ -2,6 +2,7 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+import axios from 'axios';
 import { create } from 'zustand';
 import {
   authApi,
@@ -20,7 +21,11 @@ import { setCurrentUserId } from '../api/currentUser';
  * `unauthenticated` and the app renders the login screen instead of the routes.
  */
 
-export type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated';
+/**
+ * `unavailable` — шлюз не ответил на «кто я» (сеть, 502/503/504): это не повод показывать вход и
+ * тем более стирать сохранённую сессию; экран предлагает повторить.
+ */
+export type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated' | 'unavailable';
 
 interface AuthStore {
   status: AuthStatus;
@@ -46,14 +51,21 @@ export const useAuthStore = create<AuthStore>((set, get) => {
     user: null,
 
     bootstrap: async () => {
+      if (get().status === 'unavailable') set({ status: 'loading' });
       try {
         const user = await authApi.me();
         // Keep the attribution header in sync with the signed-in identity.
         setCurrentUserId(user.id && user.id !== 'dev-admin' ? user.id : null);
         set({ status: 'authenticated', user });
-      } catch {
-        clearSession();
-        set({ status: 'unauthenticated', user: null });
+      } catch (error) {
+        // Только 401 значит «сессии нет». Если обновление токена в перехватчике провалилось
+        // окончательно, onAuthLost уже перевёл нас в unauthenticated.
+        if (axios.isAxiosError(error) && error.response?.status === 401) {
+          clearSession();
+          set({ status: 'unauthenticated', user: null });
+        } else {
+          set({ status: 'unavailable', user: null });
+        }
       }
     },
 

@@ -111,6 +111,8 @@ public sealed class RequiredExpressionEvaluatorTests
     [InlineData("C0 && (C1")]    // missing ')'
     [InlineData("C5")]           // index out of range (only C0..C1 exist)
     [InlineData("C0 AND C1")]    // unrecognized token
+    [InlineData("C0 + C1")]      // arithmetic is not a boolean guard (the shared expression engine would accept it)
+    [InlineData("C0 > 0")]       // comparisons/literals are not part of the guard language
     public void MalformedExpression_FailsClosed(string expression)
     {
         // A malformed gate must never let a rule run ungated — it evaluates to false, not true.

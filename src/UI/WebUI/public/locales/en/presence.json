@@ -40,7 +40,10 @@
     "graceHelp": "How long a resident must stay outside before flipping to away.",
     "seconds": "s",
     "token": "Ingest token",
-    "tokenHelp": "Optional shared secret the OwnTracks endpoint requires (?key= or X-Presence-Token). Set one when the endpoint is reachable off-LAN."
+    "tokenHelp": "Optional shared secret the OwnTracks endpoint requires (?key= or X-Presence-Token). Set one when the endpoint is reachable off-LAN.",
+    "readOnly": "View only: presence settings can be changed by an administrator.",
+    "tokenHidden": "Hidden",
+    "tokenHiddenHelp": "Only an administrator can see whether a token is set."
   },
   "actions": {
     "save": "Save",

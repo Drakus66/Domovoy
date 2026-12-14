@@ -62,7 +62,8 @@ public static class InstallAgent
             return 3;
         }
 
-        if (!await HostPathMatchesAsync(options, log, ct)) return 4;
+        using var docker = UpdaterDocker.CreateClient(options);
+        if (!await HostPathMatchesAsync(docker, options, log, ct)) return 4;
 
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
         var registry = new RegistryClient(http, loggerFactory.CreateLogger<RegistryClient>());
@@ -76,9 +77,9 @@ public static class InstallAgent
 
         log.LogInformation("Установка из канала '{Channel}': топология {Version}", channel, bundle.Version);
 
-        var topology = new TopologyManager(options, registry, loggerFactory.CreateLogger<TopologyManager>());
+        var topology = new TopologyManager(options, registry, docker, loggerFactory.CreateLogger<TopologyManager>());
         var version = UpdateExecutor.ParseMajor(bundle.Version);
-        var staged = await topology.StageAsync(bundle.Digest, version, ct);
+        var staged = await topology.StageAsync(bundle.Digest, bundle.Version, ct);
 
         // Применение доливает .env из шаблона, раскладывает ассеты, прогоняет хуки и переключает current —
         // ровно то же, что при обновлении топологии.
@@ -134,11 +135,11 @@ public static class InstallAgent
     /// Refuses a mount whose host path differs from the container path: compose would then point every bind
     /// at a host directory that is not the installation, and the house would come up with empty state.
     /// </summary>
-    private static async Task<bool> HostPathMatchesAsync(UpdaterOptions options, ILogger log, CancellationToken ct)
+    private static async Task<bool> HostPathMatchesAsync(
+        IDockerClient docker, UpdaterOptions options, ILogger log, CancellationToken ct)
     {
         try
         {
-            using var docker = new DockerClientConfiguration(new Uri(options.DockerSocket)).CreateClient();
             var self = await docker.Containers.InspectContainerAsync(Environment.MachineName, ct);
             var mount = self.Mounts.FirstOrDefault(m => m.Destination == options.InstallDirectory);
 

@@ -17,11 +17,19 @@ import {
 } from '@mui/material';
 import { Refresh as RefreshIcon, BugReport as BugReportIcon } from '@mui/icons-material';
 import i18n from 'i18next';
+import { isChunkLoadError } from './chunkError';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
   fallback?: ReactNode;
   onReset?: () => void;
+  /**
+   * Смена значения сбрасывает ошибку (обычно — путь страницы). Без этого упавшая страница оставляла
+   * заглушку ошибки и на всех следующих: граница вокруг Outlet не перемонтируется при переходе.
+   * Сброс по ключу, а не `key` на границе: `key` перемонтировал бы и исправную страницу (например,
+   * главную при переключении вкладок `/t/:tabId`).
+   */
+  resetKey?: unknown;
 }
 
 interface ErrorBoundaryState {
@@ -48,6 +56,12 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
       hasError: true,
       error,
     };
+  }
+
+  componentDidUpdate(prevProps: ErrorBoundaryProps): void {
+    if (this.state.hasError && !Object.is(prevProps.resetKey, this.props.resetKey)) {
+      this.setState({ hasError: false, error: null, errorInfo: null });
+    }
   }
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo): void {
@@ -88,6 +102,8 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
         return this.props.fallback;
       }
 
+      const chunkError = isChunkLoadError(this.state.error);
+
       // Default error UI
       return (
         <Box
@@ -107,14 +123,23 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
                 </Typography>
               </Box>
 
-              <Alert severity="error" sx={{ mb: 3 }}>
-                <AlertTitle>{i18n.t('error.appError')}</AlertTitle>
-                {this.state.error?.message || i18n.t('error.unexpected')}
-              </Alert>
+              {chunkError ? (
+                <Alert severity="info" sx={{ mb: 3 }}>
+                  <AlertTitle>{i18n.t('common:error.chunkTitle')}</AlertTitle>
+                  {i18n.t('common:error.chunkBody')}
+                </Alert>
+              ) : (
+                <>
+                  <Alert severity="error" sx={{ mb: 3 }}>
+                    <AlertTitle>{i18n.t('error.appError')}</AlertTitle>
+                    {this.state.error?.message || i18n.t('error.unexpected')}
+                  </Alert>
 
-              <Typography variant="body2" color="text.secondary" paragraph>
-                {i18n.t('error.body')}
-              </Typography>
+                  <Typography variant="body2" color="text.secondary" paragraph>
+                    {i18n.t('error.body')}
+                  </Typography>
+                </>
+              )}
 
               {import.meta.env.DEV && this.state.errorInfo && (
                 <Box
@@ -134,17 +159,19 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
               )}
 
               <Box display="flex" gap={2} mt={3}>
+                {!chunkError && (
+                  <Button
+                    variant="contained"
+                    color="primary"
+                    startIcon={<RefreshIcon />}
+                    onClick={this.handleReset}
+                    fullWidth
+                  >
+                    {i18n.t('error.tryAgain')}
+                  </Button>
+                )}
                 <Button
-                  variant="contained"
-                  color="primary"
-                  startIcon={<RefreshIcon />}
-                  onClick={this.handleReset}
-                  fullWidth
-                >
-                  {i18n.t('error.tryAgain')}
-                </Button>
-                <Button
-                  variant="outlined"
+                  variant={chunkError ? 'contained' : 'outlined'}
                   color="primary"
                   onClick={this.handleReload}
                   fullWidth

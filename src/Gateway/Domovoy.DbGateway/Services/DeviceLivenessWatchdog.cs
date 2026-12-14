@@ -24,7 +24,7 @@ namespace Domovoy.DbGateway.Services;
 /// </summary>
 public sealed class DeviceLivenessWatchdog : BackgroundService
 {
-    private const string CapabilityCollection = "capability_devices";
+    private const string CapabilityCollection = Endpoints.CapabilityDeviceEndpoints.Collection;
 
     /// <summary>
     /// How long a native device may go unheard-from before it is marked offline. Must comfortably exceed

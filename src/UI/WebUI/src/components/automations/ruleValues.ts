@@ -17,5 +17,12 @@ export const parseValue = (raw: string): unknown => {
   return Number.isNaN(n) ? s : n;
 };
 
-/** Typed value → display string (booleans as on/off), for the value text fields. */
-export const fmt = (v: unknown): string => (typeof v === 'boolean' ? (v ? 'on' : 'off') : String(v ?? ''));
+/**
+ * Typed value → text for an EDITABLE value field (booleans as on/off). Not for display: showing a value
+ * to a person goes through `formatValue` in i18n/format (localized «вкл/выкл», «—» for empty).
+ */
+export const fmt = (v: unknown): string => {
+  if (typeof v === 'boolean') return v ? 'on' : 'off';
+  if (v !== null && typeof v === 'object') return JSON.stringify(v); // цвет и т.п. — объектом
+  return String(v ?? '');
+};

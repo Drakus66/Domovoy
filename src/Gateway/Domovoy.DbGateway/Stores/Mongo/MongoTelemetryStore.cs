@@ -3,6 +3,7 @@
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
 using Domovoy.DbGateway.Models;
+using Domovoy.DbGateway.Serializers;
 using Domovoy.DbGateway.Services;
 
 using MongoDB.Bson;
@@ -13,7 +14,7 @@ namespace Domovoy.DbGateway.Stores.Mongo;
 /// <summary>
 /// MongoDB implementation of <see cref="ITelemetryStore"/> (roadmap Epic 3H seam Ф1). All the storage specifics —
 /// time-series collections (<see cref="TimeSeriesInitializer"/>), <c>$dateTrunc</c> rollups, <c>$group</c>
-/// accumulators, counter-reset-aware delta — live here, behind the domain interface. Moving a backend (PostgreSQL,
+/// accumulators, counter-reset-aware delta (<c>$setWindowFields</c> + <c>$shift</c>) — live here, behind the domain interface. Moving a backend (PostgreSQL,
 /// Ф2) means writing a sibling implementation; <see cref="Endpoints.HistoryEndpoints"/> and the rest of the
 /// gateway never see a <c>BsonDocument</c> or <c>FilterDefinition</c>.
 /// </summary>
@@ -56,7 +57,8 @@ public sealed class MongoTelemetryStore : ITelemetryStore
         var docs = await Events.Find(b.And(filters)).SortByDescending(x => x.Timestamp).Limit(take).ToListAsync(ct);
         return docs.Select(d => new EventLogRow(
             d.Timestamp, d.Meta.DeviceId, d.Meta.ZoneId, d.Meta.Kind, d.CapabilityId,
-            d.OldValue, d.NewValue, d.TriggerSource, d.TriggerId, d.RuleId, d.DecisionId, d.Mode, d.CorrelationId)).ToList();
+            d.OldValue, d.NewValue, d.TriggerSource, d.TriggerId, d.RuleId, d.DecisionId, d.Mode, d.CorrelationId,
+            d.Initiator)).ToList();
     }
 
     public async Task<IReadOnlyList<TelemetryRow>> QueryTelemetryAsync(
@@ -111,13 +113,12 @@ public sealed class MongoTelemetryStore : ITelemetryStore
         if (!string.IsNullOrEmpty(capabilityId)) match["Meta.CapabilityId"] = capabilityId;
 
         var stages = new List<BsonDocument> { new("$match", match) };
-        if (which == "delta") stages.Add(new BsonDocument("$sort", new BsonDocument("Timestamp", 1)));
-        stages.Add(new BsonDocument("$group", GroupStage(new BsonDocument("$dateTrunc", new BsonDocument
-            { { "date", "$Timestamp" }, { "unit", unit }, { "binSize", 1 } }))));
+        if (which == "delta") stages.AddRange(StepStages());
+        stages.Add(new BsonDocument("$group", GroupStage(TruncTime(unit), which == "delta")));
         stages.Add(new BsonDocument("$sort", new BsonDocument("_id", 1)));
         stages.Add(new BsonDocument("$limit", MaxLimit));
 
-        var rows = await Readings.Aggregate<BsonDocument>(stages.ToArray(), cancellationToken: ct).ToListAsync(ct);
+        var rows = await Readings.Aggregate<BsonDocument>(stages.ToArray(), DiskUse, ct).ToListAsync(ct);
         return rows.Select(r => BucketOf(r, r["_id"].ToUniversalTime(), which)).ToList();
     }
 
@@ -129,38 +130,33 @@ public sealed class MongoTelemetryStore : ITelemetryStore
         var which = (agg ?? "avg").ToLowerInvariant();
         if (!AggAllowed(which)) throw new ArgumentException(AggError);
 
-        var specs = (series ?? Array.Empty<SeriesSpec>())
-            .Where(s => !string.IsNullOrEmpty(s.DeviceId) && !string.IsNullOrEmpty(s.CapabilityId))
-            .Distinct().ToList();
+        var specs = ValidSpecs(series);
         if (specs.Count > MaxBatchItems) throw new ArgumentException($"at most {MaxBatchItems} series per request");
         if (specs.Count == 0) return new List<SeriesResult>();
 
         var cap = Math.Clamp(maxPoints ?? DefaultMaxPoints, 1, MaxLimit);
         var (lo, hi, _) = Window(from, to, null);
 
-        var orConds = new BsonArray(specs.Select(s => new BsonDocument
-            { { "Meta.DeviceId", s.DeviceId }, { "Meta.CapabilityId", s.CapabilityId } }));
-
-        var stages = new List<BsonDocument>
-        {
-            new("$match", new BsonDocument
-            {
-                { "Timestamp", new BsonDocument { { "$gte", lo }, { "$lte", hi } } },
-                { "$or", orConds },
-            }),
-        };
-        if (which == "delta") stages.Add(new BsonDocument("$sort", new BsonDocument("Timestamp", 1)));
+        var stages = new List<BsonDocument> { new("$match", SeriesMatch(specs, lo, hi)) };
+        if (which == "delta") stages.AddRange(StepStages());
         stages.Add(new BsonDocument("$group", GroupStage(new BsonDocument
         {
             { "d", "$Meta.DeviceId" },
             { "c", "$Meta.CapabilityId" },
-            { "t", new BsonDocument("$dateTrunc", new BsonDocument
-                { { "date", "$Timestamp" }, { "unit", unit }, { "binSize", 1 } }) },
-        })));
+            { "t", TruncTime(unit) },
+        }, which == "delta")));
+        // The newest `cap` buckets of EACH series. A single $limit over all series after the sort used to starve
+        // the series sorting last (by device id): with a few devices over a month their energy came out short.
+        stages.Add(new BsonDocument("$setWindowFields", new BsonDocument
+        {
+            { "partitionBy", new BsonDocument { { "d", "$_id.d" }, { "c", "$_id.c" } } },
+            { "sortBy", new BsonDocument("_id.t", -1) },
+            { "output", new BsonDocument("n", new BsonDocument("$documentNumber", new BsonDocument())) },
+        }));
+        stages.Add(new BsonDocument("$match", new BsonDocument("n", new BsonDocument("$lte", cap))));
         stages.Add(new BsonDocument("$sort", new BsonDocument { { "_id.d", 1 }, { "_id.c", 1 }, { "_id.t", 1 } }));
-        stages.Add(new BsonDocument("$limit", MaxLimit));
 
-        var rows = await Readings.Aggregate<BsonDocument>(stages.ToArray(), cancellationToken: ct).ToListAsync(ct);
+        var rows = await Readings.Aggregate<BsonDocument>(stages.ToArray(), DiskUse, ct).ToListAsync(ct);
 
         var byKey = new Dictionary<(string, string), List<AggregateBucket>>();
         foreach (var r in rows)
@@ -178,6 +174,50 @@ public sealed class MongoTelemetryStore : ITelemetryStore
                 : new List<AggregateBucket>();
             return new SeriesResult(s.DeviceId, s.CapabilityId, list);
         }).ToList();
+    }
+
+    public async Task<IReadOnlyList<SeriesTotal>> GrowthBySeriesAsync(
+        IReadOnlyList<SeriesSpec>? series, DateTime? from, DateTime? to, CancellationToken ct)
+    {
+        var specs = ValidSpecs(series);
+        if (specs.Count == 0) return new List<SeriesTotal>();
+        var (lo, hi, _) = Window(from, to, null);
+
+        var stages = new List<BsonDocument> { new("$match", SeriesMatch(specs, lo, hi)) };
+        stages.AddRange(StepStages());
+        stages.Add(new BsonDocument("$group", new BsonDocument
+        {
+            { "_id", new BsonDocument { { "d", "$Meta.DeviceId" }, { "c", "$Meta.CapabilityId" } } },
+            { "total", new BsonDocument("$sum", "$step") },
+        }));
+
+        var rows = await Readings.Aggregate<BsonDocument>(stages.ToArray(), DiskUse, ct).ToListAsync(ct);
+        var byKey = rows.ToDictionary(
+            r => (r["_id"]["d"].AsString, r["_id"]["c"].AsString), r => r["total"].ToDouble());
+        return specs.Select(s => new SeriesTotal(
+            s.DeviceId, s.CapabilityId, byKey.TryGetValue((s.DeviceId, s.CapabilityId), out var t) ? t : 0)).ToList();
+    }
+
+    public async Task<IReadOnlyList<BucketTotal>> GrowthByBucketAsync(
+        IReadOnlyList<SeriesSpec>? series, DateTime? from, DateTime? to, string? bucket, CancellationToken ct)
+    {
+        if (!BucketUnits.TryGetValue(bucket ?? "hour", out var unit))
+            throw new ArgumentException("bucket must be minute, hour or day");
+        var specs = ValidSpecs(series);
+        if (specs.Count == 0) return new List<BucketTotal>();
+        var (lo, hi, _) = Window(from, to, null);
+
+        var stages = new List<BsonDocument> { new("$match", SeriesMatch(specs, lo, hi)) };
+        stages.AddRange(StepStages());
+        stages.Add(new BsonDocument("$group", new BsonDocument
+        {
+            { "_id", TruncTime(unit) },
+            { "total", new BsonDocument("$sum", "$step") },
+        }));
+        stages.Add(new BsonDocument("$sort", new BsonDocument("_id", 1)));
+
+        var rows = await Readings.Aggregate<BsonDocument>(stages.ToArray(), DiskUse, ct).ToListAsync(ct);
+        return rows.Select(r => new BucketTotal(r["_id"].ToUniversalTime(), r["total"].ToDouble())).ToList();
     }
 
     public async Task<IReadOnlyList<LatestEventRow>> LatestByDeviceAsync(
@@ -220,22 +260,81 @@ public sealed class MongoTelemetryStore : ITelemetryStore
             Str(r, "TriggerId"),
             Str(r, "RuleId"),
             Str(r, "CorrelationId"),
-            r.TryGetValue("NewValue", out var nv) && !nv.IsBsonNull ? BsonTypeMapper.MapToDotNetValue(nv) : null)).ToList();
+            r.TryGetValue("NewValue", out var nv) ? PlainBson.FromBson(nv) : null)).ToList();
     }
 
     private static bool AggAllowed(string agg) => agg is "avg" or "min" or "max" or "sum" or "delta";
 
-    private static BsonDocument GroupStage(BsonValue id) => new()
+    private static readonly AggregateOptions DiskUse = new() { AllowDiskUse = true };
+
+    private static BsonDocument TruncTime(string unit) => new("$dateTrunc", new BsonDocument
+        { { "date", "$Timestamp" }, { "unit", unit }, { "binSize", 1 } });
+
+    private static List<SeriesSpec> ValidSpecs(IReadOnlyList<SeriesSpec>? series) =>
+        (series ?? Array.Empty<SeriesSpec>())
+            .Where(s => !string.IsNullOrEmpty(s.DeviceId) && !string.IsNullOrEmpty(s.CapabilityId))
+            .Distinct().ToList();
+
+    /// <summary>The window plus the requested series, one <c>$in</c> of devices per capability.</summary>
+    private static BsonDocument SeriesMatch(IReadOnlyList<SeriesSpec> specs, DateTime lo, DateTime hi) => new()
     {
-        { "_id", id },
-        { "avg", new BsonDocument("$avg", "$Value") },
-        { "min", new BsonDocument("$min", "$Value") },
-        { "max", new BsonDocument("$max", "$Value") },
-        { "sum", new BsonDocument("$sum", "$Value") },
-        { "first", new BsonDocument("$first", "$Value") },
-        { "last", new BsonDocument("$last", "$Value") },
-        { "count", new BsonDocument("$sum", 1) },
+        { "Timestamp", new BsonDocument { { "$gte", lo }, { "$lte", hi } } },
+        { "$or", new BsonArray(specs.GroupBy(s => s.CapabilityId, StringComparer.Ordinal).Select(g => new BsonDocument
+            {
+                { "Meta.CapabilityId", g.Key },
+                { "Meta.DeviceId", new BsonDocument("$in", new BsonArray(g.Select(s => s.DeviceId).Distinct())) },
+            })) },
     };
+
+    /// <summary>
+    /// Growth of a cumulative counter per sample: <c>step</c> = this value minus the previous sample of the same
+    /// series (device, capability) in the window. A drop means the counter was reset (device reboot), so the step
+    /// is the new value itself — read as "restarted from zero and climbed to it". The first sample of a series in
+    /// the window has nothing to compare with and adds 0. Summing steps per bucket keeps the growth between
+    /// buckets: an hour with a single reading still gets what was used since the reading before it.
+    /// </summary>
+    private static IEnumerable<BsonDocument> StepStages()
+    {
+        yield return new BsonDocument("$project", new BsonDocument
+            { { "Timestamp", 1 }, { "Meta.DeviceId", 1 }, { "Meta.CapabilityId", 1 }, { "Value", 1 } });
+        yield return new BsonDocument("$setWindowFields", new BsonDocument
+        {
+            { "partitionBy", new BsonDocument { { "d", "$Meta.DeviceId" }, { "c", "$Meta.CapabilityId" } } },
+            { "sortBy", new BsonDocument("Timestamp", 1) },
+            { "output", new BsonDocument("prev", new BsonDocument("$shift", new BsonDocument
+                { { "output", "$Value" }, { "by", -1 }, { "default", BsonNull.Value } })) },
+        });
+        yield return new BsonDocument("$set", new BsonDocument("step", new BsonDocument("$cond", new BsonArray
+        {
+            new BsonDocument("$eq", new BsonArray { "$prev", BsonNull.Value }),
+            0,
+            new BsonDocument("$max", new BsonArray
+            {
+                0,
+                new BsonDocument("$cond", new BsonArray
+                {
+                    new BsonDocument("$gte", new BsonArray { "$Value", "$prev" }),
+                    new BsonDocument("$subtract", new BsonArray { "$Value", "$prev" }),
+                    "$Value",
+                }),
+            }),
+        })));
+    }
+
+    private static BsonDocument GroupStage(BsonValue id, bool withDelta)
+    {
+        var group = new BsonDocument
+        {
+            { "_id", id },
+            { "avg", new BsonDocument("$avg", "$Value") },
+            { "min", new BsonDocument("$min", "$Value") },
+            { "max", new BsonDocument("$max", "$Value") },
+            { "sum", new BsonDocument("$sum", "$Value") },
+            { "count", new BsonDocument("$sum", 1) },
+        };
+        if (withDelta) group["delta"] = new BsonDocument("$sum", "$step");
+        return group;
+    }
 
     private static AggregateBucket BucketOf(BsonDocument r, DateTime ts, string which)
     {
@@ -243,10 +342,12 @@ public sealed class MongoTelemetryStore : ITelemetryStore
         var min = r["min"].ToDouble();
         var max = r["max"].ToDouble();
         var sum = r["sum"].ToDouble();
-        var first = r["first"].ToDouble();
-        var last = r["last"].ToDouble();
-        var delta = last >= first ? last - first : last; // counter reset ⇒ read as restarted, never negative
-        var value = which switch { "min" => min, "max" => max, "sum" => sum, "delta" => delta, _ => avg };
+        var value = which switch
+        {
+            "min" => min, "max" => max, "sum" => sum,
+            "delta" => r.TryGetValue("delta", out var d) ? d.ToDouble() : 0,
+            _ => avg,
+        };
         return new AggregateBucket(ts, value, min, max, avg, r["count"].ToInt64());
     }
 

@@ -4,7 +4,6 @@
 
 using Domovoy.Contracts.Capabilities;
 using Domovoy.Contracts.Devices;
-using Domovoy.Contracts.Messaging;
 using Domovoy.MessageBus;
 
 namespace Domovoy.AutomationService.Services;
@@ -67,28 +66,16 @@ public sealed class TariffService : BackgroundService
             WellKnownCapabilities.Price($"{_tariff.Currency}/kWh"),
             WellKnownCapabilities.TariffZone(zones),
         };
-        var descriptor = new DeviceDescriptor(
-            Id: TariffDeviceId,
-            Name: "Tariff",
-            ZoneId: Guid.Empty,
-            Identity: new DeviceIdentity(SystemSensorService.Source, "tariff"),
-            Capabilities: capabilities,
-            Manufacturer: "Domovoy",
-            Model: "system/tariff");
-
-        var envelope = Envelope<DeviceDiscoveredV1>.Create(
-            MessageTypes.DeviceDiscovered,
-            source: "system:tariff",
-            data: new DeviceDiscoveredV1(descriptor),
-            subject: TariffDeviceId.ToString());
-        await _bus.PublishAsync(BusTopology.DiscoveryExchange, BusTopology.DeviceDiscoveredKey, envelope, ct);
+        await _bus.AnnounceAsync(
+            VirtualDevices.Describe(TariffDeviceId, "Tariff", SystemSensorService.Source, "tariff", capabilities, "system/tariff"),
+            "system:tariff", ct);
 
         _announceSig = sig;
         _logger.LogInformation("Announced tariff device (currency {Currency}, zones {Zones})",
             _tariff.Currency, string.Join(",", zones));
     }
 
-    private async Task PublishAsync(DateTimeOffset nowUtc, CancellationToken ct)
+    private Task PublishAsync(DateTimeOffset nowUtc, CancellationToken ct)
     {
         var (zone, price) = _tariff.At(nowUtc);
         var state = new Dictionary<string, object?>
@@ -96,11 +83,6 @@ public sealed class TariffService : BackgroundService
             [CapabilityIds.Price] = Math.Round(price, 4),
             [CapabilityIds.TariffZone] = zone,
         };
-        var envelope = Envelope<DeviceStateReportV1>.Create(
-            MessageTypes.DeviceState,
-            source: "system:tariff",
-            data: new DeviceStateReportV1(TariffDeviceId, state),
-            subject: TariffDeviceId.ToString());
-        await _bus.PublishAsync(BusTopology.StateExchange, BusTopology.DeviceStateUpdatedKey, envelope, ct);
+        return _bus.PublishStateAsync(TariffDeviceId, "system:tariff", state, ct);
     }
 }

@@ -7,6 +7,8 @@ import axios from 'axios';
 // interceptor callbacks, and we use `apiClient` only inside the authApi functions below — neither touches the
 // other at module-evaluation time, so the live bindings are always resolved by the time they're called.
 import apiClient from './client';
+// Same base the axios client uses (same-origin '/' in the nginx build, localhost:5000 in dev).
+import { API_BASE } from './baseUrl';
 
 /**
  * Local authentication (mobile-app / remote-access track): token storage, the auth API calls, and the
@@ -33,9 +35,6 @@ export interface LoginResponse {
   expiresAt: string;
   user: AuthUserInfo;
 }
-
-// Same base the axios client uses (same-origin '/' in the nginx build, localhost:5000 in dev).
-export const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000').replace(/\/$/, '');
 
 const ACCESS_KEY = 'domovoy.auth.access';
 const REFRESH_KEY = 'domovoy.auth.refresh';
@@ -84,22 +83,39 @@ export const notifyAuthLost = (): void => {
   authLostHandler?.();
 };
 
+/**
+ * Итог тихого обновления токена.
+ *  - `ok` — новая пара токенов сохранена, исходный запрос можно повторить;
+ *  - `denied` — сессии нет: refresh-токена нет или шлюз ответил 401 (токен отозван/истёк) → вход;
+ *  - `unavailable` — шлюз или служба учётных записей сейчас не отвечает (503, сеть, таймаут). Сессию
+ *    НЕ сбрасываем: refresh-токен, скорее всего, жив, и выкидывать человека на вход из-за минутного
+ *    перезапуска службы нельзя. `error` — что вернуть вызывающему вместо исходного 401.
+ */
+export type RefreshOutcome =
+  | { kind: 'ok' }
+  | { kind: 'denied' }
+  | { kind: 'unavailable'; error: unknown };
+
 // Single-flight refresh: many requests can 401 at once (token just expired); they must share one refresh call,
 // not stampede the endpoint. Uses a bare axios (not the intercepted client) to avoid recursion.
-let refreshing: Promise<boolean> | null = null;
-export const tryRefresh = (): Promise<boolean> => {
+let refreshing: Promise<RefreshOutcome> | null = null;
+export const tryRefresh = (): Promise<RefreshOutcome> => {
   if (refreshing) return refreshing;
 
-  refreshing = (async () => {
+  refreshing = (async (): Promise<RefreshOutcome> => {
     const refreshToken = getRefreshToken();
-    if (!refreshToken) return false;
+    if (!refreshToken) return { kind: 'denied' };
     try {
       const resp = await axios.post<LoginResponse>(`${API_BASE}/api/auth/refresh`, { refreshToken });
       setSession(resp.data);
-      return true;
-    } catch {
-      clearSession();
-      return false;
+      return { kind: 'ok' };
+    } catch (error) {
+      // Разлогинивает только 401: остальное (503 «служба недоступна», сеть) — временная беда.
+      if (axios.isAxiosError(error) && error.response?.status === 401) {
+        clearSession();
+        return { kind: 'denied' };
+      }
+      return { kind: 'unavailable', error };
     }
   })();
 

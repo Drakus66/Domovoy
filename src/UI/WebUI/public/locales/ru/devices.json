@@ -28,7 +28,12 @@
     "online": "В сети",
     "offline": "Не в сети",
     "on": "вкл",
-    "off": "выкл"
+    "off": "выкл",
+    "offlineReason": {
+      "stickUnplugged": "Zigbee-стик отключён",
+      "bridgeFailed": "Zigbee2MQTT не работает",
+      "bridgeStarting": "Zigbee2MQTT запускается"
+    }
   },
   "errors": {
     "loadDevices": "Не удалось загрузить устройства. Проверьте соединение с ApiGateway / DbGateway.",
@@ -59,6 +64,8 @@
     "motion": "Датчик движения",
     "contact": "Датчик открытия",
     "lock": "Замок",
+    "gate": "Ворота",
+    "alarm": "Охрана",
     "valve": "Клапан",
     "energy_meter": "Счётчик энергии",
     "sensor": "Датчик",
@@ -293,5 +300,26 @@
     "zone": "Зона",
     "lastSeen": "Обновлено",
     "open": "Открыть"
+  },
+  "firmware": {
+    "version": "Прошивка",
+    "unknown": "версия не сообщена",
+    "hardware": "Чип и плата",
+    "address": "Адрес",
+    "channel": "Канал",
+    "channelApi": "родной API, шифрование",
+    "channelApiDown": "родной API — нет связи",
+    "channelMqtt": "MQTT",
+    "update": "Обновление",
+    "board": "Плата",
+    "shared_one": "«{{name}}», на ней ещё {{count}} устройство",
+    "shared_few": "«{{name}}», на ней ещё {{count}} устройства",
+    "shared_many": "«{{name}}», на ней ещё {{count}} устройств",
+    "method": {
+      "ota": "по воздуху",
+      "manual": "вручную, по кабелю",
+      "unknown": "неизвестно"
+    },
+    "sleepy": "когда проснётся"
   }
 }

@@ -3,6 +3,7 @@
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
 import apiClient from './client';
+import { queryParams } from './queryParams';
 
 /** Domain event-log record — a state delta or command (matches DbGateway EventLogDto, P0-5). */
 export interface EventLogEntry {
@@ -20,16 +21,8 @@ export interface EventLogEntry {
   decisionId?: string | null;
   mode?: string | null;
   correlationId?: string | null;
-}
-
-/** Numeric telemetry sample (matches DbGateway TelemetryDto, P0-5). */
-export interface TelemetrySample {
-  timestamp: string;
-  deviceId: string;
-  zoneId: string;
-  capabilityId: string;
-  unit?: string | null;
-  value: number;
+  /** Who stands behind the actor, as an actor-string (`user:{id}`, `assistant:mcp:{tokenId}`), when known. */
+  initiator?: string | null;
 }
 
 export interface HistoryQuery {
@@ -99,17 +92,12 @@ export interface LatestEvent {
   newValue?: unknown;
 }
 
-const params = (q: HistoryQuery) =>
-  Object.fromEntries(Object.entries(q).filter(([, v]) => v !== undefined && v !== ''));
+const params = (q: HistoryQuery) => queryParams(q);
 
 export const historyApi = {
   /** Device event-log history (state deltas + commands) with trigger attribution. */
   getEvents: (q: HistoryQuery = {}): Promise<EventLogEntry[]> =>
     apiClient.get<EventLogEntry[]>('/api/events', { params: params(q) }).then((r) => r.data),
-
-  /** Numeric telemetry samples over a period. */
-  getTelemetry: (q: HistoryQuery = {}): Promise<TelemetrySample[]> =>
-    apiClient.get<TelemetrySample[]>('/api/telemetry', { params: params(q) }).then((r) => r.data),
 
   /** Aggregated telemetry rollups (minute/hour/day) for trend charts (Epic 1B). */
   getAggregate: (q: AggregateQuery = {}): Promise<AggregateBucket[]> =>
@@ -122,10 +110,4 @@ export const historyApi = {
   /** Latest event-log row per device in one round-trip — per-tile "last changed by …" provenance. */
   getLatestByDevice: (deviceIds: string[], window?: { from?: string; to?: string }): Promise<LatestEvent[]> =>
     apiClient.post<LatestEvent[]>('/api/events/latest-by-device', { deviceIds, ...window }).then((r) => r.data),
-
-  /** URL for the CSV period export (Epic 1B) — open/download directly. */
-  csvExportUrl: (q: HistoryQuery = {}): string => {
-    const qs = new URLSearchParams({ ...params(q), format: 'csv' } as Record<string, string>).toString();
-    return `${apiClient.defaults.baseURL ?? ''}/api/telemetry?${qs}`;
-  },
 };

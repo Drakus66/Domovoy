@@ -32,6 +32,14 @@ public class PluginsController : ProxyController
     public Task<IActionResult> Get(string id, CancellationToken ct)
         => Forward($"api/plugins/{Uri.EscapeDataString(id)}", ct);
 
+    /// <summary>
+    /// Recent output of a plugin, captured by the supervisor (plan «логи плагинов» Л1). Query <c>after</c> (last
+    /// seq already shown) and <c>limit</c> pass through as they are.
+    /// </summary>
+    [HttpGet("{id}/logs")]
+    public Task<IActionResult> Logs(string id, CancellationToken ct)
+        => Forward($"api/plugins/{Uri.EscapeDataString(id)}/logs", ct);
+
     [HttpPost("{id}/start")]
     public Task<IActionResult> Start(string id, CancellationToken ct)
         => Forward($"api/plugins/{Uri.EscapeDataString(id)}/start", ct);
@@ -60,14 +68,7 @@ public class PluginsController : ProxyController
         };
         request.Content.Headers.TryAddWithoutValidation("Content-Type", "application/zip");
 
-        using var upstream = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
-        var body = await upstream.Content.ReadAsStringAsync(ct);
-        return new ContentResult
-        {
-            StatusCode = (int)upstream.StatusCode,
-            Content = string.IsNullOrEmpty(body) ? null : body,
-            ContentType = upstream.Content.Headers.ContentType?.ToString() ?? "application/json",
-        };
+        return await SendUpstreamAsync(client, request, ct);
     }
 
     [HttpDelete("{id}")]

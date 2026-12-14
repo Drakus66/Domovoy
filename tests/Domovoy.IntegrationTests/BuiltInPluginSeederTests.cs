@@ -40,8 +40,58 @@ public class BuiltInPluginSeederTests
     [InlineData("0.2", "0.2.0", false)]     // недостающие сегменты = 0
     [InlineData("0.2.1", "0.2", true)]
     [InlineData("кривая", "0.0.1", false)]  // мусор не должен оказаться «новее»
+    [InlineData("0.3.0", "0.3.0-dev.5", true)]   // релиз новее своего pre-release — как в SemVerComparer службы обновлений
+    [InlineData("0.3.0-dev.5", "0.3.0", false)]
+    [InlineData("0.3.0-dev.6", "0.3.0-dev.5", true)]
+    [InlineData("0.3.0+abc", "0.3.0+def", false)] // метаданные сборки на порядок не влияют
     public void VersionOrdering(string candidate, string current, bool expected) =>
         Assert.Equal(expected, BuiltInPluginSeeder.IsNewer(candidate, current));
+
+    [Theory]
+    // та же версия, другая сборка → перекладываем: версии в plugin.json поднимают руками и забывают
+    [InlineData("0.2.0", "0.2.0", "aaa", "bbb", true)]
+    // та же версия, та же сборка → не трогаем
+    [InlineData("0.2.0", "0.2.0", "aaa", "aaa", false)]
+    // разложено до появления штампов → один раз перекладываем
+    [InlineData("0.2.0", "0.2.0", null, "aaa", true)]
+    // штамп образа не вычислен → решает только версия
+    [InlineData("0.2.0", "0.2.0", "aaa", null, false)]
+    // установлено новее образа → не понижаем, даже если сборка другая
+    [InlineData("0.3.0", "0.2.0", "aaa", "bbb", false)]
+    public void SameVersion_RefreshesOnlyWhenTheBuildChanged(
+        string installed, string available, string? installedStamp, string? availableStamp, bool expected) =>
+        Assert.Equal(expected,
+            BuiltInPluginSeeder.ShouldSeed(true, installed, available, installedStamp, availableStamp));
+
+    [Fact]
+    public void ARebuildWithoutAVersionBump_IsLaidOutAgain()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"domovoy-seed-{Guid.NewGuid():N}");
+        var source = Path.Combine(root, "image");
+        var plugins = Path.Combine(root, "plugins");
+        var folder = Path.Combine(source, "commute-planner");
+
+        try
+        {
+            WritePlugin(folder, "0.2.0");
+            File.WriteAllText(Path.Combine(folder, "plugin.dll"), "build 1");
+            Assert.Equal(new[] { "commute-planner" }, BuiltInPluginSeeder.Seed(source, plugins, NullLogger.Instance));
+
+            // Тот же образ на следующем старте — ничего не перекладываем.
+            Assert.Empty(BuiltInPluginSeeder.Seed(source, plugins, NullLogger.Instance));
+
+            // Новый образ с исправлением, версию в plugin.json поднять забыли.
+            File.WriteAllText(Path.Combine(folder, "plugin.dll"), "build 2");
+            Assert.Equal(new[] { "commute-planner" }, BuiltInPluginSeeder.Seed(source, plugins, NullLogger.Instance));
+            Assert.Equal("build 2", File.ReadAllText(Path.Combine(plugins, "commute-planner", "plugin.dll")));
+            Assert.Equal(BuiltInPluginSeeder.ContentStamp(folder),
+                File.ReadAllText(Path.Combine(plugins, "commute-planner", BuiltInPluginSeeder.StampFile)));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
 
     [Fact]
     public void SeedsAFreshRoot_AndLeavesAnUninstalledPluginAlone()

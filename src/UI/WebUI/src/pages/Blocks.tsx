@@ -18,9 +18,14 @@ import ViewListRoundedIcon from '@mui/icons-material/ViewListRounded';
 import PublishRoundedIcon from '@mui/icons-material/PublishRounded';
 import CircleIcon from '@mui/icons-material/Circle';
 import { blocksApi, BlockCatalogEntry, BlockStatus, ControlBlock, NewBlock, PortBinding } from '../api/blocks';
-import { capabilityDevicesApi, CapabilityDevice } from '../api/capabilityDevices';
+import { CapabilityDevice } from '../api/capabilityDevices';
 import { proposalsApi } from '../api/proposals';
-import { fmtDateTime } from '../i18n/format';
+import { apiErrorMessage } from '../api/errors';
+import { fmtDateTime, formatValue } from '../i18n/format';
+import { useDeviceNames } from '../components/devices/useDeviceNames';
+import { acquireHub } from '../components/devices/useDeviceCollection';
+import { deviceLabel } from '../components/devices/deviceNaming';
+import { useSubmit } from '../hooks/useSubmit';
 import { optionNameLabel, optionValueLabel } from '../i18n/optionLabels';
 import { blockInputDesc, blockOptionDesc, blockTypeDesc, blockTypeTitle, paramDesc, paramLabel } from '../i18n/blockLabels';
 import BlockGraph from '../components/blocks/BlockGraph';
@@ -52,12 +57,8 @@ const blockHealth = (block: ControlBlock, status: BlockStatus | undefined): Bloc
 const stageHint = (s: number) =>
   i18n.t(s >= 2 ? 'blocks:stageHint.full' : s === 1 ? 'blocks:stageHint.bounded' : 'blocks:stageHint.shadow');
 
-const fmt = (v: unknown): string => {
-  if (v === null || v === undefined || v === '') return '—';
-  if (typeof v === 'boolean') return v ? 'on' : 'off';
-  if (typeof v === 'number') return String(Math.round(v * 100) / 100);
-  return String(v);
-};
+const fmt = (v: unknown): string =>
+  formatValue(typeof v === 'number' ? Math.round(v * 100) / 100 : v);
 
 interface BlockDraft {
   id?: string; // present ⇒ editing an existing block (issue #4)
@@ -75,7 +76,9 @@ export default function Blocks() {
   const focusId = useFocusParam();
   const [blocks, setBlocks] = useState<ControlBlock[]>([]);
   const [catalog, setCatalog] = useState<BlockCatalogEntry[]>([]);
-  const [devices, setDevices] = useState<CapabilityDevice[]>([]);
+  // Устройства (в т.ч. виртуальные устройства блоков с их живым выходом) — общий ресурс приложения:
+  // состояние приходит по SignalR, а не 5-секундным опросом всего реестра.
+  const { devices, nameOf, sorted: sortedDevices } = useDeviceNames();
   const [statuses, setStatuses] = useState<BlockStatus[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -83,29 +86,30 @@ export default function Blocks() {
   const [draft, setDraft] = useState<BlockDraft | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false); // categorized catalog picker (Epic 2Q)
   const [view, setView] = useState<'list' | 'graph'>('list');
+  const submit = useSubmit();
 
   const load = useCallback(async () => {
     setError(null);
     try {
-      const [b, c, d] = await Promise.all([
-        blocksApi.getBlocks(), blocksApi.getCatalog(), capabilityDevicesApi.getDevices(),
-      ]);
+      const [b, c] = await Promise.all([blocksApi.getBlocks(), blocksApi.getCatalog()]);
       setBlocks(b);
       setCatalog(c);
-      setDevices(d);
-    } catch {
-      setError(t('errors.load'));
+    } catch (err) {
+      setError(apiErrorMessage(err, i18n.t('blocks:errors.load')));
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => { load(); }, [load]);
 
-  // Poll live output (blocks are virtual devices) + runtime health so state/status update on screen.
+  // Живой выход блоков приходит по общему хабу устройств.
+  useEffect(() => acquireHub(), []);
+
+  // Здоровье блоков (тикает/простаивает/ошибка) — свой лёгкий опрос; на скрытой вкладке не опрашиваем.
   useEffect(() => {
     const refresh = () => {
-      capabilityDevicesApi.getDevices().then(setDevices).catch(() => undefined);
+      if (document.hidden) return;
       blocksApi.getStatus().then(setStatuses).catch(() => undefined);
     };
     refresh();
@@ -117,8 +121,10 @@ export default function Blocks() {
   const typeById = useMemo(() => new Map(catalog.map((t) => [t.typeId, t])), [catalog]);
   const statusById = useMemo(() => new Map(statuses.map((s) => [s.blockId, s])), [statuses]);
 
+  const openDraft = (d: BlockDraft | null) => { submit.reset(); setDraft(d); };
+
   const startCreate = (entry: BlockCatalogEntry) => {
-    setDraft({
+    openDraft({
       name: '',
       typeId: entry.typeId,
       enabled: true,
@@ -133,7 +139,7 @@ export default function Blocks() {
   // seeded so unbound ports still render; the block's saved bindings overwrite the ones it has.
   const startEdit = (b: ControlBlock) => {
     const entry = typeById.get(b.typeId);
-    setDraft({
+    openDraft({
       id: b.id,
       name: b.name,
       typeId: b.typeId,
@@ -154,18 +160,21 @@ export default function Blocks() {
     const outputs = Object.fromEntries(
       Object.entries(draft.outputs).filter(([, b]) => b.deviceId && b.capabilityId),
     );
-    const payload: NewBlock = {
+    const edited = {
       name: draft.name.trim(), typeId: draft.typeId, enabled: draft.enabled,
       params: draft.params, options: draft.options, inputs, outputs,
     };
-    try {
+    // Правка собирается поверх сохранённого блока: диалог не редактирует зону и раскладку на графе,
+    // и прежний payload из одних полей диалога их стирал.
+    const existing = draft.id ? blocks.find((b) => b.id === draft.id) : undefined;
+    const payload: NewBlock = existing ? toNewBlock({ ...existing, ...edited }) : edited;
+    const ok = await submit.run(async () => {
       if (draft.id) await blocksApi.updateBlock(draft.id, payload);
       else await blocksApi.createBlock(payload);
-      setDraft(null);
-      await load();
-    } catch {
-      setError(t(draft.id ? 'errors.update' : 'errors.create'));
-    }
+    }, t(draft.id ? 'errors.update' : 'errors.create'));
+    if (!ok) return;
+    setDraft(null);
+    await load();
   };
 
   // Persist wiring/layout edited on the graph canvas (Epic 1E), then reload once so dirty state clears.
@@ -174,15 +183,15 @@ export default function Blocks() {
     try {
       for (const b of changed) await blocksApi.updateBlock(b.id, toNewBlock(b));
       await load();
-    } catch {
-      setError(t('errors.update'));
+    } catch (err) {
+      setError(apiErrorMessage(err, t('errors.update')));
     }
   }, [load, t]);
 
   const remove = async (b: ControlBlock) => {
     if (!await confirmAction({ message: t('confirmDelete', { name: b.name }) })) return;
     try { await blocksApi.deleteBlock(b.id); await load(); }
-    catch { setError(t('errors.delete')); }
+    catch (err) { setError(apiErrorMessage(err, t('errors.delete'))); }
   };
 
   // Promotion goes through the approval queue (Epic 2C), not a direct stage edit — a human approves the
@@ -202,8 +211,8 @@ export default function Blocks() {
         rationale: t('promote.rationale'),
       });
       setInfo(t('promote.queued', { name: b.name }));
-    } catch {
-      setError(t('errors.promote'));
+    } catch (err) {
+      setError(apiErrorMessage(err, t('errors.promote')));
     }
   };
 
@@ -276,7 +285,7 @@ export default function Blocks() {
                           <Typography variant="body2" color="text.secondary">
                             <b>{t('labels.inputs')}</b>{' '}
                             {Object.entries(b.inputs).map(([port, bind]) =>
-                              `${port} ← ${deviceById.get(bind.deviceId)?.name ?? bind.deviceId}.${bind.capabilityId}`).join(' · ')}
+                              `${port} ← ${nameOf(bind.deviceId)}.${bind.capabilityId}`).join(' · ')}
                           </Typography>
                         )}
 
@@ -290,7 +299,7 @@ export default function Blocks() {
                           <Typography variant="body2" color="text.secondary">
                             <b>{t('labels.drives')}</b>{' '}
                             {Object.entries(b.outputs).map(([cap, bind]) =>
-                              `${cap} → ${deviceById.get(bind.deviceId)?.name ?? bind.deviceId}.${bind.capabilityId}`).join(' · ')}
+                              `${cap} → ${nameOf(bind.deviceId)}.${bind.capabilityId}`).join(' · ')}
                           </Typography>
                         )}
                       </Box>
@@ -326,15 +335,16 @@ export default function Blocks() {
       />
 
       <CreateDialog
-        draft={draft} catalog={typeById} devices={devices}
-        onChange={setDraft} onClose={() => setDraft(null)} onSave={save}
+        draft={draft} catalog={typeById} devices={sortedDevices}
+        onChange={setDraft} onClose={() => openDraft(null)} onSave={save}
+        busy={submit.busy} error={submit.error}
       />
     </Container>
   );
 }
 
 function CreateDialog({
-  draft, catalog, devices, onChange, onClose, onSave,
+  draft, catalog, devices, onChange, onClose, onSave, busy, error,
 }: {
   draft: BlockDraft | null;
   catalog: Map<string, BlockCatalogEntry>;
@@ -342,6 +352,8 @@ function CreateDialog({
   onChange: (d: BlockDraft) => void;
   onClose: () => void;
   onSave: () => void;
+  busy: boolean;
+  error: string | null;
 }) {
   const { t } = useTranslation('blocks');
   const type = draft ? catalog.get(draft.typeId) : undefined;
@@ -356,6 +368,7 @@ function CreateDialog({
       <DialogContent>
         {draft && type && (
           <Stack spacing={2.5} mt={1}>
+            {error && <Alert severity="error">{error}</Alert>}
             <Typography variant="caption" color="text.secondary">{blockTypeDesc(type.typeId, type.description)}</Typography>
             <TextField label={t('dialog.name')} value={draft.name} autoFocus required fullWidth
               onChange={(e) => onChange({ ...draft, name: e.target.value })} />
@@ -374,7 +387,7 @@ function CreateDialog({
                           inputs: { ...draft.inputs, [port.name]: { deviceId: e.target.value, capabilityId: '' } },
                         })}>
                         <MenuItem value=""><em>{t('dialog.none')}</em></MenuItem>
-                        {devices.map((d) => <MenuItem key={d.id} value={d.id}>{d.name}</MenuItem>)}
+                        {devices.map((d) => <MenuItem key={d.id} value={d.id}>{deviceLabel(d)}</MenuItem>)}
                       </TextField>
                       <TextField select label={t('dialog.capability')} value={bind.capabilityId} fullWidth disabled={!bind.deviceId}
                         onChange={(e) => onChange({
@@ -403,7 +416,7 @@ function CreateDialog({
                           outputs: { ...draft.outputs, [out.id]: { deviceId: e.target.value, capabilityId: '' } },
                         })}>
                         <MenuItem value=""><em>{t('dialog.none')}</em></MenuItem>
-                        {devices.map((d) => <MenuItem key={d.id} value={d.id}>{d.name}</MenuItem>)}
+                        {devices.map((d) => <MenuItem key={d.id} value={d.id}>{deviceLabel(d)}</MenuItem>)}
                       </TextField>
                       <TextField select label={t('dialog.capability')} value={bind.capabilityId} fullWidth disabled={!bind.deviceId}
                         onChange={(e) => onChange({
@@ -519,7 +532,7 @@ function CreateDialog({
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose}>{t('actions.cancel')}</Button>
-        <Button variant="contained" onClick={onSave} disabled={!draft?.name.trim()}>
+        <Button variant="contained" onClick={onSave} disabled={!draft?.name.trim() || busy}>
           {t(isEdit ? 'actions.save' : 'actions.create')}
         </Button>
       </DialogActions>

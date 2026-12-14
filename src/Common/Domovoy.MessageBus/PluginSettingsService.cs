@@ -2,9 +2,9 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-using System.Globalization;
 using System.Text.Json;
 
+using Domovoy.Contracts.Capabilities;
 using Domovoy.Contracts.Messaging;
 using Domovoy.Contracts.Plugins;
 
@@ -184,31 +184,23 @@ public sealed class PluginSettingsService
     /// to be <c>default(T)</c>, and for <c>T = string</c> that is <c>null</c>, so the string branch was
     /// unreachable and a non-string JSON value stored for a string setting fell through to
     /// <c>Deserialize&lt;string&gt;()</c>, threw, and silently became the fallback instead of its raw text.
+    /// Scalars are read by <see cref="CapabilityValue"/> — the one reader of «a value in whatever shape it came»
+    /// (numbers in invariant culture: "60.5" on a Russian host is 60.5, not the fallback).
     /// </summary>
     private static object? FromJson<T>(JsonElement je, T fallback)
     {
         if (typeof(T) == typeof(string))
-            return je.ValueKind == JsonValueKind.String ? je.GetString() : je.GetRawText();
+            return CapabilityValue.AsString(je) ?? je.GetRawText(); // an object or array: its JSON text
 
         if (typeof(T) == typeof(bool))
-            return je.ValueKind switch
-            {
-                JsonValueKind.True => true,
-                JsonValueKind.False => false,
-                JsonValueKind.String => bool.TryParse(je.GetString(), out var b) && b,
-                _ => false,
-            };
+            return CapabilityValue.AsBool(je) is { } b ? b : fallback;
 
-        // InvariantCulture обязательна: значение пришло из JSON, а там разделитель дробной части —
-        // всегда точка. С культурой хоста "60.5" на русской локали не разбиралось и молча становилось
-        // значением по умолчанию.
         if (typeof(T) == typeof(double))
-            return je.ValueKind == JsonValueKind.Number ? je.GetDouble()
-                : double.TryParse(je.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : fallback;
+            return CapabilityValue.AsNumber(je) is { } d ? d : fallback;
 
         if (typeof(T) == typeof(int))
-            return je.ValueKind == JsonValueKind.Number ? je.GetInt32()
-                : int.TryParse(je.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var i) ? i : fallback;
+            return CapabilityValue.AsNumber(je) is { } n && n == Math.Floor(n) && n is >= int.MinValue and <= int.MaxValue
+                ? (int)n : fallback;
 
         return je.Deserialize<T>();
     }

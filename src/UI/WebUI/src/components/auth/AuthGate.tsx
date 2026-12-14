@@ -3,6 +3,8 @@
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
 import { ReactNode, useEffect } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Box, Button, Typography } from '@mui/material';
 import { Loading } from '../common';
 import Login from '../../pages/Login';
 import { useAuthStore } from '../../store/authStore';
@@ -27,5 +29,18 @@ export default function AuthGate({ children }: { children: ReactNode }) {
 
   if (status === 'loading') return <Loading />;
   if (status === 'unauthenticated') return <Login />;
+  if (status === 'unavailable') return <GatewayUnavailable onRetry={() => void bootstrap()} />;
   return <>{children}</>;
+}
+
+/** Шлюз не ответил на «кто я»: сессию не трогаем, предлагаем повторить. */
+function GatewayUnavailable({ onRetry }: { onRetry: () => void }) {
+  const { t } = useTranslation('common');
+  return (
+    <Box role="alert" minHeight="100vh" display="flex" flexDirection="column" alignItems="center" justifyContent="center" gap={2} p={3} textAlign="center">
+      <Typography variant="h5" fontWeight={700}>{t('authUnavailable.title')}</Typography>
+      <Typography color="text.secondary" maxWidth={420}>{t('authUnavailable.body')}</Typography>
+      <Button variant="contained" onClick={onRetry}>{t('authUnavailable.retry')}</Button>
+    </Box>
+  );
 }

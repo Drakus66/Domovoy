@@ -2,9 +2,9 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-using System.Net.Http.Json;
 using System.Text.Json;
 
+using Domovoy.ApiGateway.Services;
 using Domovoy.Contracts.Messaging;
 using Domovoy.MessageBus;
 using Microsoft.AspNetCore.Authorization;
@@ -22,51 +22,37 @@ namespace Domovoy.ApiGateway.Controllers;
 /// <para>The POST is <see cref="AllowAnonymousAttribute">anonymous</see> (OwnTracks authenticates with HTTP
 /// Basic / a URL, not our JWT). When a token is configured in the presence settings, it is required as
 /// <c>?key=</c> or the <c>X-Presence-Token</c> header — set one whenever the endpoint is reachable off-LAN so
-/// a stranger can't spoof presence. The response is an empty JSON array, which is what the OwnTracks HTTP
+/// a stranger can't spoof presence. The check fails closed (<see cref="PresenceIngestToken"/>): while the settings
+/// cannot be read, a token that was set stays required, and with none ever read the answer is 503. The response
+/// is an empty JSON array, which is what the OwnTracks HTTP
 /// client expects (a list of friends' cards — we return none).</para>
 /// </summary>
 [ApiController]
 [Route("api/presence")]
-public class PresenceController : ControllerBase
+public class PresenceController : ProxyController
 {
     private const string HomeRegion = "home";
 
     private readonly IMessageBus _messageBus;
-    private readonly IHttpClientFactory _httpClientFactory;
+    private readonly PresenceIngestToken _ingestToken;
     private readonly ILogger<PresenceController> _logger;
 
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-
-    public PresenceController(IMessageBus messageBus, IHttpClientFactory httpClientFactory, ILogger<PresenceController> logger)
+    public PresenceController(
+        IMessageBus messageBus, IHttpClientFactory httpClientFactory, PresenceIngestToken ingestToken,
+        ILogger<PresenceController> logger)
+        : base(httpClientFactory)
     {
         _messageBus = messageBus;
-        _httpClientFactory = httpClientFactory;
+        _ingestToken = ingestToken;
         _logger = logger;
     }
+
+    protected override string UpstreamClient => "automation-service";
 
     /// <summary>Live presence status (roadmap Epic 3D): the resident roster joined with each one's home/away
     /// + the occupancy aggregate. Proxied from the AutomationService, which holds the live signal.</summary>
     [HttpGet("status")]
-    public async Task<IActionResult> Status(CancellationToken ct)
-    {
-        var client = _httpClientFactory.CreateClient("automation-service");
-        try
-        {
-            using var upstream = await client.GetAsync("api/presence/status", HttpCompletionOption.ResponseHeadersRead, ct);
-            var body = await upstream.Content.ReadAsStringAsync(ct);
-            return new ContentResult
-            {
-                StatusCode = (int)upstream.StatusCode,
-                Content = string.IsNullOrEmpty(body) ? null : body,
-                ContentType = upstream.Content.Headers.ContentType?.ToString() ?? "application/json",
-            };
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not reach the AutomationService for presence status");
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "presence status unavailable" });
-        }
-    }
+    public Task<IActionResult> Status(CancellationToken ct) => Forward("api/presence/status", ct);
 
     /// <summary>OwnTracks HTTP-mode endpoint: one location/transition message per POST. Optional <c>?user=</c>
     /// disambiguates the resident when the payload carries no usable <c>tid</c>/<c>topic</c>.</summary>
@@ -74,14 +60,13 @@ public class PresenceController : ControllerBase
     [AllowAnonymous]
     public async Task<IActionResult> OwnTracks([FromQuery] string? user, [FromQuery] string? key, CancellationToken ct)
     {
-        var expectedToken = await GetIngestTokenAsync(ct);
-        if (!string.IsNullOrEmpty(expectedToken))
+        var supplied = string.IsNullOrEmpty(key) ? Request.Headers["X-Presence-Token"].FirstOrDefault() : key;
+        switch (await _ingestToken.CheckAsync(supplied, ct))
         {
-            var supplied = string.IsNullOrEmpty(key)
-                ? Request.Headers["X-Presence-Token"].FirstOrDefault()
-                : key;
-            if (!string.Equals(supplied, expectedToken, StringComparison.Ordinal))
+            case PresenceTokenCheck.Rejected:
                 return Unauthorized(new { error = "invalid presence ingest token" });
+            case PresenceTokenCheck.Unknown:
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "presence settings unavailable" });
         }
 
         JsonElement root;
@@ -163,24 +148,4 @@ public class PresenceController : ControllerBase
 
     private static double? Num(JsonElement root, string name) =>
         root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d) ? d : null;
-
-    /// <summary>Read the configured ingest token from the presence settings (server-to-server); null/blank ⇒
-    /// the endpoint is open. A gateway hiccup fails closed only if a token was expected — here we treat an
-    /// unreachable settings read as "no token configured" to avoid locking out presence during an outage.</summary>
-    private async Task<string?> GetIngestTokenAsync(CancellationToken ct)
-    {
-        try
-        {
-            var client = _httpClientFactory.CreateClient("db-gateway");
-            var settings = await client.GetFromJsonAsync<PresenceSettingsDto>("api/settings/presence", Json, ct);
-            return string.IsNullOrWhiteSpace(settings?.OwnTracksToken) ? null : settings!.OwnTracksToken;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not read presence ingest token; treating endpoint as open");
-            return null;
-        }
-    }
-
-    private sealed record PresenceSettingsDto(string? OwnTracksToken);
 }

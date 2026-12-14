@@ -22,12 +22,15 @@ public sealed class ProxyUpstreamTests
     private static readonly Dictionary<string, string> Expected = new()
     {
         ["AssistantController"] = "automation-service",
+        ["AssistantTokensController"] = "db-gateway",
         ["AutomationsController"] = "db-gateway",
         ["BackupController"] = "db-gateway",
         ["BlocksController"] = "db-gateway",
         ["CapabilityDevicesController"] = "db-gateway",
         ["DashboardsController"] = "db-gateway",
         ["EnergyController"] = "db-gateway",
+        ["EspHomeApiController"] = "db-gateway",
+        ["FirmwareController"] = "db-gateway",
         ["HistoryController"] = "db-gateway",
         ["HomeStoryController"] = "db-gateway",
         ["MlController"] = "db-gateway",
@@ -35,6 +38,7 @@ public sealed class ProxyUpstreamTests
         ["NotificationsController"] = "db-gateway",
         ["PluginsController"] = "plugin-supervisor",
         ["PowerTopologyController"] = "db-gateway",
+        ["PresenceController"] = "automation-service",
         ["ProposalsController"] = "db-gateway",
         ["ResidentsController"] = "db-gateway",
         ["RolesController"] = "db-gateway",

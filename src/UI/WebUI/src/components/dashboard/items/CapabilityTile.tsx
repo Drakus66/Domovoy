@@ -9,6 +9,7 @@ import {
   asBool, capabilityIcon, capabilityLabel, deviceCategory, formatCapabilityValue, CATEGORY_ACCENT,
 } from '../../devices/deviceVisuals';
 import { deviceLabel } from '../../devices/deviceNaming';
+import { useOfflineReason } from '../../devices/useOfflineReason';
 
 /**
  * A tile for ONE capability of a device — the "pick exactly what the remote shows" widget
@@ -26,6 +27,7 @@ export default function CapabilityTile({
   const accent = CATEGORY_ACCENT[deviceCategory(device)];
   const Icon = capabilityIcon(cap.id);
   const offline = !device.isOnline;
+  const offlineReason = useOfflineReason(device);
   const value = device.state?.[cap.id];
 
   const quickToggle = cap.kind === 'Boolean' && cap.writable;
@@ -72,8 +74,13 @@ export default function CapabilityTile({
             <Typography variant="subtitle1" fontWeight={700} noWrap title={deviceLabel(device)}>
               {deviceLabel(device)}
             </Typography>
-            <Typography variant="caption" color="text.secondary" noWrap display="block">
-              {capabilityLabel(cap.id)}
+            <Typography
+              variant="caption"
+              color={offlineReason ? 'warning.main' : 'text.secondary'}
+              noWrap
+              display="block"
+            >
+              {offlineReason ?? capabilityLabel(cap.id)}
             </Typography>
           </Box>
 

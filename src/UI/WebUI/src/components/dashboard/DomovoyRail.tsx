@@ -2,7 +2,7 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link as RouterLink } from 'react-router-dom';
 import {
@@ -10,18 +10,16 @@ import {
 } from '@mui/material';
 import MovieFilterRoundedIcon from '@mui/icons-material/MovieFilterRounded';
 import BoltRoundedIcon from '@mui/icons-material/BoltRounded';
-import type { CapabilityDevice } from '../../api/capabilityDevices';
-import { activityApi, ActivityEntry } from '../../api/activity';
 import { proposalsApi, Proposal } from '../../api/proposals';
-import { pendingProposals } from '../../store/liveData';
-import { automationsApi, AutomationRule } from '../../api/automations';
+import {
+  automationActivityToday, automationRules, energyCostToday, pendingProposals, scenes as scenesResource,
+} from '../../store/liveData';
 import { scenesApi, Scene } from '../../api/scenes';
-import { energyApi, EnergyCostResult } from '../../api/energy';
+import { useDeviceNames } from '../devices/useDeviceNames';
+import { useCan } from '../../store/permissions';
 import { proposalTitle } from '../proposals/proposalText';
 import HearthMark from '../common/HearthMark';
 import { fmtTime } from '../../i18n/format';
-
-const REFRESH_INTERVAL_MS = 60_000;
 
 /**
  * Right rail on the dashboard — the everyday "console" (roadmap Epic 3I): one-tap scenes and today's energy
@@ -30,45 +28,27 @@ const REFRESH_INTERVAL_MS = 60_000;
  * independently and hides itself on error/emptiness, so one failure never blanks the rail. "Later" is a local,
  * session-only dismiss — the proposal keeps its Proposed status server-side and returns next visit.
  */
-export default function DomovoyRail({ devices }: { devices: CapabilityDevice[] }) {
+export default function DomovoyRail() {
   const { t } = useTranslation(['dashboards', 'proposals', 'devices']);
-  const [activity, setActivity] = useState<ActivityEntry[] | null>(null);
-  const [rules, setRules] = useState<Map<string, AutomationRule>>(new Map());
-  const [scenes, setScenes] = useState<Scene[]>([]);
-  const [energy, setEnergy] = useState<EnergyCostResult | null>(null);
+  // Все панели рельсы — общие ресурсы: один опрос на приложение, пауза в скрытой вкладке, а правила
+  // и сцены — те же списки, что у «Автоматизаций», карточки устройства и плиток сцен.
+  const activityRes = automationActivityToday.use();
+  const activity = activityRes.data ?? (activityRes.error ? [] : null);
+  const rulesData = automationRules.use().data;
+  const rules = useMemo(() => new Map((rulesData ?? []).map((r) => [r.id, r])), [rulesData]);
+  const scenes = scenesResource.use().data ?? [];
+  const energy = energyCostToday.use().data ?? null;
+  const { nameOf: deviceName } = useDeviceNames();
+  const canApprove = useCan('proposals.approve');
   const [activatingScene, setActivatingScene] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
 
+  // Имя по тем же правилам, что везде (псевдоним, имя по типу), а не сырое имя адаптера.
   const nameOf = useCallback(
-    (id?: string | null) => (id ? devices.find((d) => d.id === id)?.name ?? id : '—'),
-    [devices],
+    (id?: string | null) => (id ? deviceName(id) : '—'),
+    [deviceName],
   );
-
-  const loadRules = useCallback(() => {
-    automationsApi.getRules()
-      .then((rs) => setRules(new Map(rs.map((r) => [r.id, r]))))
-      .catch(() => undefined);
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    const load = () => {
-      const midnight = new Date();
-      midnight.setHours(0, 0, 0, 0);
-      activityApi.get({ source: 'automation', from: midnight.toISOString(), limit: 6 })
-        .then((rows) => { if (!cancelled) setActivity(rows); })
-        .catch(() => { if (!cancelled) setActivity((prev) => prev ?? []); });
-      energyApi.getCost({ from: midnight.toISOString() })
-        .then((c) => { if (!cancelled) setEnergy(c); })
-        .catch(() => undefined);
-      loadRules();
-    };
-    load();
-    scenesApi.getScenes().then((s) => { if (!cancelled) setScenes(s); }).catch(() => undefined);
-    const interval = setInterval(load, REFRESH_INTERVAL_MS);
-    return () => { cancelled = true; clearInterval(interval); };
-  }, [loadRules]);
 
   const activateScene = async (scene: Scene) => {
     setActivatingScene(scene.id);
@@ -76,7 +56,8 @@ export default function DomovoyRail({ devices }: { devices: CapabilityDevice[] }
   };
 
   // Очередь предложений — общий ресурс: её же читают навигация, очаг в шапке и дайджест.
-  const proposals = pendingProposals.use().data ?? [];
+  const proposalsData = pendingProposals.use().data;
+  const proposals = useMemo(() => proposalsData ?? [], [proposalsData]);
 
   const pending = useMemo(
     () => proposals.filter((p) => !dismissed.has(p.id)),
@@ -90,6 +71,8 @@ export default function DomovoyRail({ devices }: { devices: CapabilityDevice[] }
     pendingProposals.set((prev) => prev?.filter((x) => x.id !== p.id));
     try {
       await proposalsApi.approve(p.id);
+      // Одобренное правило включилось — общий список правил (подписи рельсы, «Автоматизации») обновить.
+      void automationRules.refresh();
     } catch {
       await pendingProposals.refresh();
     } finally {
@@ -201,7 +184,7 @@ export default function DomovoyRail({ devices }: { devices: CapabilityDevice[] }
                       {proposalTitle(p, p.ruleId ? rules.get(p.ruleId) : undefined, nameOf)}
                     </Typography>
                     <Stack direction="row" spacing={1}>
-                      <Button size="small" variant="contained" disabled={busy} onClick={() => approve(p)}>
+                      <Button size="small" variant="contained" disabled={busy || !canApprove} onClick={() => approve(p)}>
                         {t('rail.approve')}
                       </Button>
                       <Button size="small" variant="outlined" color="inherit" onClick={() => defer(p)}>

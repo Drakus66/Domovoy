@@ -10,24 +10,23 @@ using Ml;
 using Ml.Templates;
 using Services;
 
-using Domovoy.Common.Logging;
+using Domovoy.Common.Hosting;
+using Domovoy.Common.Http;
 using Domovoy.Contracts.Capabilities;
-using Domovoy.MessageBus;
 
 using Microsoft.Extensions.Options;
-using Prometheus;
-using Serilog;
 
 internal static class Program
 {
-    static void Main(string[] args)
-    {
-        SerilogBootstrap.Initialize("AutomationService");
+    /// <summary>HTTP timeout of the external notification channels (Telegram, ntfy, webhook).</summary>
+    private static readonly TimeSpan NotificationChannelTimeout = TimeSpan.FromSeconds(15);
 
-        try
+    static Task<int> Main(string[] args) => DomovoyHost.RunAsync(args, "AutomationService", async args =>
         {
             var builder = WebApplication.CreateBuilder(args);
-            builder.Host.ConfigureSerilog();
+            // Bus, UI-issued restart, and Prometheus metrics on a standalone server at :9090 (the scrape target),
+            // separate from the :8080 API surface — matching the ApiGateway and the other worker hosts.
+            builder.AddDomovoyService("automation-service");
 
             // The service is primarily a worker (bus-driven engine + scheduler), but also exposes a small
             // HTTP surface for replay/simulation (roadmap Epic 1F), so it runs on Kestrel at :8080.
@@ -39,13 +38,19 @@ internal static class Program
                 builder.Configuration.GetSection(AssistantOptions.SectionName)); // 2H: NL-assistant feature flag
             builder.Services.Configure<NotificationOptions>(
                 builder.Configuration.GetSection(NotificationOptions.SectionName)); // 2G: delivery channels
-            builder.Services.Configure<RabbitMqConfig>(builder.Configuration.GetSection("RabbitMQ"));
-            builder.Services.AddSingleton<IMessageBus, RabbitMqConnection>();
-            builder.Services.AddSystemControl("automation-service"); // UI-issued restart (self-stop → restart policy)
 
             // 2G: provider-agnostic notification delivery channels (env-gated, off by default). Notify
             // actions (1A) and future anomaly alerts (2B) fan out through the dispatcher.
             builder.Services.AddHttpClient();
+            // External delivery channels get a short timeout of their own (the default is 100 s): a dead Telegram or
+            // ntfy host must fail fast, not occupy delivery for minutes.
+            foreach (var channel in new[]
+                     {
+                         nameof(Services.Notifications.TelegramChannel),
+                         nameof(Services.Notifications.NtfyChannel),
+                         nameof(Services.Notifications.WebhookChannel),
+                     })
+                builder.Services.AddHttpClient(channel, client => client.Timeout = NotificationChannelTimeout);
             // LAN SignalR banner (2M.2, on by default) + off-LAN ntfy/UnifiedPush push (Epic 2O.4, off by default).
             builder.Services.AddSingleton<Services.Notifications.INotificationChannel, Services.Notifications.SignalRChannel>();
             builder.Services.AddSingleton<Services.Notifications.INotificationChannel, Services.Notifications.NtfyChannel>();
@@ -53,19 +58,21 @@ internal static class Program
             builder.Services.AddSingleton<Services.Notifications.INotificationChannel, Services.Notifications.WebhookChannel>();
             builder.Services.AddSingleton<Services.Notifications.NotificationRuntimeState>(); // 3F: live notification-discipline settings (RefreshLoop syncs notification_settings)
             builder.Services.AddSingleton<Services.Notifications.NotificationDispatcher>();
+            // Bus handlers queue notifications instead of awaiting delivery (they share one consumer channel).
+            builder.Services.AddSingleton<Services.Notifications.NotificationQueue>();
+            builder.Services.AddHostedService(sp => sp.GetRequiredService<Services.Notifications.NotificationQueue>());
             // 3F: bus ingress so an out-of-process source (the updater, a plugin) gets the same discipline
             // instead of publishing straight onto the dispatcher's own output key.
             builder.Services.AddHostedService<Services.Notifications.NotificationIngressService>();
 
             // Typed HttpClient to the DbGateway (rules + device read-model + event-log for replay).
-            builder.Services.AddHttpClient<DbGatewayClient>((sp, client) =>
-            {
-                var options = sp.GetRequiredService<IOptions<AutomationOptions>>().Value;
-                client.BaseAddress = new Uri(options.DbGatewayBaseUrl);
-                client.Timeout = TimeSpan.FromSeconds(10);
-            });
+            builder.Services.AddDbGatewayClient<DbGatewayClient>(
+                sp => sp.GetRequiredService<IOptions<AutomationOptions>>().Value.DbGatewayBaseUrl);
 
             builder.Services.AddSingleton<DeviceRegistry>();
+            // One bus queue for commands to this service's virtual devices (blocks, variables, Home, Power).
+            builder.Services.AddSingleton<DeviceCommandRouter>();
+            builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceCommandRouter>());
             builder.Services.AddSingleton(sp =>
             {
                 var options = sp.GetRequiredService<IOptions<AutomationOptions>>().Value;
@@ -115,13 +122,12 @@ internal static class Program
             builder.Services.AddHostedService<TariffService>();       // 3C: tariff virtual device (price/tariff_zone)
             builder.Services.AddSingleton<LoadManager>();           // 3C-LM: load-shedding coordinator
             builder.Services.AddHostedService(sp => sp.GetRequiredService<LoadManager>()); // + expose to RefreshLoop.Sync
+            builder.Services.AddSingleton<IDeviceStateConsumer>(sp => sp.GetRequiredService<LoadManager>()); // power reports via AutomationEngine
             builder.Services.AddSingleton<DeviceEnergyService>();   // 3C-D: per-device power estimate + kWh integration
             builder.Services.AddHostedService(sp => sp.GetRequiredService<DeviceEnergyService>()); // + expose to RefreshLoop.Sync
             builder.Services.AddSingleton<MlTrainingService>();     // 2A: train + keep the model loaded
             builder.Services.AddHostedService(sp => sp.GetRequiredService<MlTrainingService>());
             builder.Services.AddSingleton<Ml.MlProposerGate>();    // 3I: shared proposer gate (maturity/toggles/journal/notify)
-            builder.Services.AddSingleton<RuleSuggester>();         // 2C: heuristic rule proposer (stub-precursor to 2F)
-            builder.Services.AddHostedService(sp => sp.GetRequiredService<RuleSuggester>());
             builder.Services.AddSingleton<Ml.MlTaskSuggester>();    // 2P: propose training tasks for consumable targets
             builder.Services.AddHostedService(sp => sp.GetRequiredService<Ml.MlTaskSuggester>());
             builder.Services.AddSingleton<Ml.ArchetypeAdvisor>();  // 2D: ML.NET archetype classifier (advisory)
@@ -132,11 +138,6 @@ internal static class Program
             builder.Services.AddSingleton<Services.Assistant.IAssistantConnector, Services.Assistant.DisabledAssistantConnector>();
 
             var app = builder.Build();
-
-            // Prometheus metrics stay on a standalone server at :9090 (the scrape target), separate from
-            // the :8080 API surface — matching the ApiGateway and the other worker hosts.
-            var metricServer = new MetricServer(port: 9090);
-            metricServer.Start();
 
             app.MapGet("/health", () => Results.Ok("Healthy"));
 
@@ -170,9 +171,13 @@ internal static class Program
                 async (MlTrainingService ml, string target, int? windowDays, int? minSamples, bool? zones, CancellationToken ct) =>
                     Results.Ok(await ml.CheckDataAsync(target, windowDays ?? 30, minSamples ?? 20, zones ?? true, ct)));
 
-            // Run the heuristic rule proposer now (roadmap Epic 2C): mine the event-log, queue candidates.
-            app.MapPost("/api/proposals/suggest", async (RuleSuggester suggester, CancellationToken ct) =>
-                Results.Ok(await suggester.SuggestOnceAsync(ct)));
+            // "Suggest rules now" (roadmap Epic 2C). The 2C co-occurrence heuristic was superseded by the 2F discovery
+            // engine, which mines the same pattern (and more); the endpoint stays for the UI and answers in its shape.
+            app.MapPost("/api/proposals/suggest", async (Services.Discovery.DiscoveryEngine engine, CancellationToken ct) =>
+            {
+                var scan = await engine.ScanOnceAsync(ct);
+                return Results.Ok(new { candidates = scan.Patterns, created = scan.Created, note = scan.Note });
+            });
 
             // Scan for ML-task candidates now (roadmap Epic 2P): consumable targets with enough history → queue.
             app.MapPost("/api/ml/suggest-tasks", async (Ml.MlTaskSuggester suggester, CancellationToken ct) =>
@@ -260,15 +265,6 @@ internal static class Program
                     }),
                 })));
 
-            app.Run();
-        }
-        catch (Exception ex)
-        {
-            Log.Fatal(ex, "Host terminated unexpectedly");
-        }
-        finally
-        {
-            Log.CloseAndFlush();
-        }
-    }
+            await app.RunAsync();
+        });
 }

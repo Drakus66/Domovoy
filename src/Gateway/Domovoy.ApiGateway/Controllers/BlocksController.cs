@@ -2,6 +2,9 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+using Domovoy.Contracts.Security;
+
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Domovoy.ApiGateway.Controllers;
@@ -36,14 +39,17 @@ public class BlocksController : ProxyController
         => ForwardTo("db-gateway", $"api/blocks/{Uri.EscapeDataString(id)}", ct);
 
     [HttpPost]
+    [Authorize(Policy = WellKnownPermissions.BlocksManage)]
     public Task<IActionResult> Create(CancellationToken ct)
         => ForwardTo("db-gateway", "api/blocks", ct);
 
     [HttpPut("{id}")]
+    [Authorize(Policy = WellKnownPermissions.BlocksManage)]
     public Task<IActionResult> Update(string id, CancellationToken ct)
         => ForwardTo("db-gateway", $"api/blocks/{Uri.EscapeDataString(id)}", ct);
 
     [HttpDelete("{id}")]
+    [Authorize(Policy = WellKnownPermissions.BlocksManage)]
     public Task<IActionResult> Delete(string id, CancellationToken ct)
         => ForwardTo("db-gateway", $"api/blocks/{Uri.EscapeDataString(id)}", ct);
 }

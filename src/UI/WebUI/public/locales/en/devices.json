@@ -28,7 +28,12 @@
     "online": "Online",
     "offline": "Offline",
     "on": "on",
-    "off": "off"
+    "off": "off",
+    "offlineReason": {
+      "stickUnplugged": "Zigbee stick unplugged",
+      "bridgeFailed": "Zigbee2MQTT is not running",
+      "bridgeStarting": "Zigbee2MQTT is starting"
+    }
   },
   "errors": {
     "loadDevices": "Failed to load devices. Check ApiGateway / DbGateway connection.",
@@ -59,6 +64,8 @@
     "motion": "Motion sensor",
     "contact": "Contact sensor",
     "lock": "Lock",
+    "gate": "Gate",
+    "alarm": "Alarm",
     "valve": "Valve",
     "energy_meter": "Energy meter",
     "sensor": "Sensor",
@@ -293,5 +300,25 @@
     "zone": "Zone",
     "lastSeen": "Updated",
     "open": "Open"
+  },
+  "firmware": {
+    "version": "Firmware",
+    "unknown": "version not reported",
+    "hardware": "Chip & board",
+    "address": "Address",
+    "channel": "Channel",
+    "channelApi": "native API, encrypted",
+    "channelApiDown": "native API — not connected",
+    "channelMqtt": "MQTT",
+    "update": "Update",
+    "board": "Board",
+    "shared_one": "“{{name}}”, with {{count}} more device",
+    "shared_other": "“{{name}}”, with {{count}} more devices",
+    "method": {
+      "ota": "over the air",
+      "manual": "by hand, over a cable",
+      "unknown": "unknown"
+    },
+    "sleepy": "when it wakes"
   }
 }

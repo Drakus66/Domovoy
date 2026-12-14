@@ -6,6 +6,7 @@ using System.Text.Json;
 
 using Domovoy.AutomationService.Configuration;
 using Domovoy.Contracts.Automations;
+using Domovoy.Contracts.Capabilities;
 
 namespace Domovoy.AutomationService.Services.Discovery;
 
@@ -116,27 +117,19 @@ public static class ThresholdDriftMiner
     /// <summary>Coerce a rule's <c>object?</c> threshold (BSON double/int, JSON element, boxed number) to double.</summary>
     private static bool TryDouble(object? value, out double result)
     {
-        switch (value)
-        {
-            case double d: result = d; return true;
-            case float f: result = f; return true;
-            case long l: result = l; return true;
-            case int i: result = i; return true;
-            case decimal m: result = (double)m; return true;
-            case JsonElement { ValueKind: JsonValueKind.Number } je when je.TryGetDouble(out var jd): result = jd; return true;
-            case string s when double.TryParse(s, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var sd):
-                result = sd; return true;
-            default: result = 0; return false;
-        }
+        // A threshold is a number; a bool is not one here, whatever CapabilityValue makes of it.
+        var number = CapabilityValue.Normalize(value) is bool ? null : CapabilityValue.AsNumber(value);
+        result = number ?? 0;
+        return number.HasValue;
     }
 
+    // Event-log readings of a numeric capability: numbers only (a string or flag reading is not a sample).
     private static bool TryDoubleJson(JsonElement? value, out double result)
     {
-        if (value is JsonElement { ValueKind: JsonValueKind.Number } je && je.TryGetDouble(out result)) return true;
-        result = 0;
-        return false;
+        var number = value is { ValueKind: JsonValueKind.Number } je ? CapabilityValue.AsNumber(je) : null;
+        result = number ?? 0;
+        return number.HasValue;
     }
 
-    private static double JsonDouble(JsonElement? value) =>
-        value is JsonElement je && je.ValueKind == JsonValueKind.Number ? je.GetDouble() : 0;
+    private static double JsonDouble(JsonElement? value) => TryDoubleJson(value, out var d) ? d : 0;
 }

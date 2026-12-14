@@ -3,6 +3,11 @@ name: domovoy
 networks:
   domovoy-network:
     driver: bridge
+  # Topology v11 (plan «учётки плагинов» Ф4): the plugin supervisor and its plugins live here only — with the bus,
+  # the gateway and the metrics collector, never with mongodb or db-gateway. Not internal: cloud plugins need
+  # the internet.
+  domovoy-plugins:
+    driver: bridge
 
 services:
   # ============ Application Services ============
@@ -18,8 +23,15 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+      rabbitmq-device-user:
+        condition: service_completed_successfully
     networks:
       - domovoy-network
+    # Topology v16 (Epic 4Q, Ш3 П6): ESPHome boards with `api: outgoing_connection:` call the house here — a port for
+    # the boards in the LAN, like MQTT 1883. The call is Noise-encrypted with the board's key; a board the house does
+    # not know is dropped after its hello, before any key is used. ESPHOME_API_DIALBACK_BIND narrows it to one address.
+    ports:
+      - "${ESPHOME_API_DIALBACK_BIND:-0.0.0.0}:6054:6054"
     environment:
       - RABBITMQ__HOSTNAME=rabbitmq
       - RABBITMQ__PORT=5672
@@ -28,11 +40,51 @@ services:
       # Device MQTT broker — a separate contour from the bus, with its own settings. Same container
       # here only because RabbitMQ hosts both; pointing devices at a standalone broker is a change to
       # these four variables and nothing else.
+      # Topology v12: the devices' own account (see rabbitmq-device-user) — only amq.topic, no management. Until
+      # MQTT_DEVICE_USER/MQTT_DEVICE_PASSWORD are set in .env it falls back to the bus administrator's.
       - MQTT__BROKER=rabbitmq
       - MQTT__PORT=1883
-      - MQTT__USERNAME=${RABBITMQ_DEFAULT_USER}
-      - MQTT__PASSWORD=${RABBITMQ_DEFAULT_PASS}
+      - MQTT__USERNAME=${MQTT_DEVICE_USER:-${RABBITMQ_DEFAULT_USER}}
+      - MQTT__PASSWORD=${MQTT_DEVICE_PASSWORD:-${RABBITMQ_DEFAULT_PASS}}
       - SERILOG_MONGO_URI=mongodb://mongodb:27017/domovoy
+    # Topology v12: a worker without an API — alive is "its metrics endpoint answers". The aspnet image has no
+    # curl or wget, but it has bash.
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9090 && printf 'GET /metrics HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    mem_limit: ${DOMOVOY_MEM_CONNECTIVITY:-384m}
+    restart: unless-stopped
+
+  # Topology v15 (Epic 4Q, Ш3 П5): what the home network announces over mDNS — ESPHome boards first. Multicast does
+  # not cross the docker bridge, so this one small service sits on the host network and reports to the bus; it
+  # listens on no port. The bus is reached where the host publishes AMQP (loopback unless DOMOVOY_INTERNAL_BIND
+  # opens it elsewhere): the name `rabbitmq` does not resolve on the host network.
+  lan-discovery:
+    container_name: lan-discovery
+    image: ${DOCKER_REGISTRY-}lan-discovery
+    build:
+      context: .
+      dockerfile: src/Services/Domovoy.LanDiscovery/Dockerfile
+    network_mode: host
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      - RABBITMQ__HOSTNAME=${DOMOVOY_INTERNAL_BIND:-127.0.0.1}
+      - RABBITMQ__PORT=5672
+      - RABBITMQ__USERNAME=${RABBITMQ_DEFAULT_USER}
+      - RABBITMQ__PASSWORD=${RABBITMQ_DEFAULT_PASS}
+    # No port to ask: alive is "the heartbeat file is under two minutes old" (the worker touches it every 30 s).
+    healthcheck:
+      test: ["CMD", "bash", "-c", "test $$(( $$(date +%s) - $$(stat -c %Y /tmp/lan-discovery.alive) )) -lt 120"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    mem_limit: ${DOMOVOY_MEM_LAN_DISCOVERY:-128m}
     restart: unless-stopped
 
   db-gateway:
@@ -50,13 +102,20 @@ services:
         condition: service_completed_successfully
     networks:
       - domovoy-network
+    # Bound to the host's loopback (topology v6): the gateway trusts the network and has no auth of its own,
+    # so from the LAN it would be a way around every right the api-gateway and the assistant enforce. Local
+    # tools on the host still reach it at localhost:5001; DOMOVOY_INTERNAL_BIND=0.0.0.0 in .env reopens it
+    # for debugging from another machine.
     ports:
-      - "5001:8080"
+      - "${DOMOVOY_INTERNAL_BIND:-127.0.0.1}:5001:8080"
     volumes:
       # Backup bundles (Epic 3A) live on the host so they survive containers and host migration.
       - ./data/backups:/app/backups
       # Plugin settings (Epic 1C {plugins-root}/.settings) so bundles include them and restore puts them back.
       - ./plugins/.settings:/app/plugin-settings
+      # ESPHome builder configs (profile `esphome`, topology v7): bundled and restored in place. Mounted even
+      # with the profile off, so a bundle restored onto a fresh host brings the boards' keys back.
+      - ./data/esphome:/app/esphome-config
     environment:
       - RABBITMQ__HOSTNAME=rabbitmq
       - RABBITMQ__PORT=5672
@@ -67,6 +126,7 @@ services:
       - SERILOG_MONGO_URI=mongodb://mongodb:27017/domovoy
       - BACKUP__DIRECTORY=/app/backups
       - BACKUP__PLUGINSETTINGSDIRECTORY=/app/plugin-settings
+      - BACKUP__ESPHOMECONFIGDIRECTORY=/app/esphome-config
       # Bootstrap password for the initial 'admin' login user, seeded once on an empty users collection
       # (mobile-app / remote-access track). ⚠️ Set DOMOVOY_ADMIN_PASSWORD in .env; if unset it defaults to
       # 'admin' and the gateway logs a loud warning to change it before remote exposure.
@@ -79,6 +139,9 @@ services:
       timeout: 10s
       retries: 3
       start_period: 45s
+    # Topology v12: every service has a memory ceiling, so one runaway cannot take the house down with it.
+    # DOMOVOY_MEM_<SERVICE> in .env raises it.
+    mem_limit: ${DOMOVOY_MEM_DB_GATEWAY:-512m}
     restart: unless-stopped
 
   api-gateway:
@@ -94,6 +157,8 @@ services:
         condition: service_started
     networks:
       - domovoy-network
+      # topology v11: plugins reach the gateway with their tokens, and nothing else of the core.
+      - domovoy-plugins
     ports:
       - "5000:8080"
     environment:
@@ -102,6 +167,9 @@ services:
       - RABBITMQ__USERNAME=${RABBITMQ_DEFAULT_USER}
       - RABBITMQ__PASSWORD=${RABBITMQ_DEFAULT_PASS}
       - AUTOMATIONSERVICE__BASEURL=http://automation-service:8080
+      # topology v11: the plugin supervisor's API is a unix socket on the shared volume below, not a port its
+      # plugins could reach. Without the socket (an older supervisor) the gateway falls back to TCP.
+      - PLUGINSUPERVISOR__SOCKET=/run/domovoy-supervisor/api.sock
       - SERILOG_MONGO_URI=mongodb://mongodb:27017/domovoy
       # Local authentication (mobile-app / remote-access track). ON = the API is gated by login + permissions;
       # this is the posture required before any external exposure (IPv6-direct / SSH-tunnel).
@@ -119,8 +187,10 @@ services:
       # below. ⚠️ Mounting docker.sock grants root-equivalent host access to the gateway — enable ONLY on a
       # trusted host, ideally not internet-exposed.
       # - SYSTEMCONTROL__DOCKERENABLED=true
-    # volumes:
+    volumes:
+      - plugin_supervisor_api:/run/domovoy-supervisor
     #   - /var/run/docker.sock:/var/run/docker.sock:ro   # :ro still allows restart/stop/start
+    mem_limit: ${DOMOVOY_MEM_API_GATEWAY:-384m}
     restart: unless-stopped
 
   # Deterministic automation engine (Epic 1A): subscribes to device state, fires trigger→condition→action
@@ -152,6 +222,46 @@ services:
       # - NOTIFICATIONS__NTFY__SERVERURL=http://ntfy:80
       # - NOTIFICATIONS__NTFY__TOPIC=${NTFY_TOPIC:-}
       # - NOTIFICATIONS__NTFY__TOKEN=${NTFY_TOKEN:-}
+    # Above the other .NET services: ML.NET training (Epic 2A/2P) runs in this process.
+    mem_limit: ${DOMOVOY_MEM_AUTOMATION:-768m}
+    restart: unless-stopped
+
+  # House tools for assistants (assistant phase 1, opt-in profile): one catalog of tools over the house's
+  # APIs, served over MCP at /mcp to any client application. Enable with
+  #   COMPOSE_PROFILES=assistant in .env   (or: docker compose --profile assistant up -d assistant-service)
+  # Publishes no ports: the WebUI's nginx routes /mcp to it, so it is reachable on the house's own address
+  # and nowhere else (the Caddy edge refuses /mcp). Every request needs an assistant token (Settings → Assistant).
+  assistant-service:
+    container_name: assistant-service
+    image: ${DOCKER_REGISTRY-}assistant-service
+    profiles: ["assistant"]
+    build:
+      context: .
+      dockerfile: src/Services/Domovoy.AssistantService/Dockerfile
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      db-gateway:
+        condition: service_started
+    networks:
+      - domovoy-network
+    environment:
+      - RABBITMQ__HOSTNAME=rabbitmq
+      - RABBITMQ__PORT=5672
+      - RABBITMQ__USERNAME=${RABBITMQ_DEFAULT_USER}
+      - RABBITMQ__PASSWORD=${RABBITMQ_DEFAULT_PASS}
+      - ASSISTANT__DBGATEWAYBASEURL=http://db-gateway:8080
+      - SERILOG_MONGO_URI=mongodb://mongodb:27017/domovoy
+      # Topology v12: names /mcp answers to besides localhost, assistant-service and bare IP addresses — the
+      # DNS-rebinding guard refuses any other Host. Comma-separated, "*.lan" covers a domain.
+      - ASSISTANT__ALLOWEDHOSTS=${ASSISTANT_ALLOWED_HOSTS:-}
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    mem_limit: ${DOMOVOY_MEM_ASSISTANT:-256m}
     restart: unless-stopped
 
   # Self-hosted push server for off-LAN notifications (Epic 2O.4, opt-in profile). Enable with:
@@ -160,7 +270,8 @@ services:
   # For delivery outside the LAN it must itself be reachable externally (route it through the Caddy edge or a
   # subdomain). ntfy runs as its own server; we only make HTTP calls to it. See docs/mobile_app_remote_access_ru.md.
   ntfy:
-    image: binwiederhier/ntfy:latest
+    # Pinned (topology v12), raised by a topology release like every third-party image.
+    image: binwiederhier/ntfy:v2.38.4
     container_name: ntfy
     profiles: ["push"]
     command: serve
@@ -173,6 +284,7 @@ services:
       - NTFY_BEHIND_PROXY=true
     volumes:
       - ntfy_data:/var/cache/ntfy
+    mem_limit: ${DOMOVOY_MEM_NTFY:-256m}
     restart: unless-stopped
 
   # Integration SDK supervisor (Epic 1C): discovers plugin manifests under ./plugins, gates each on host
@@ -183,30 +295,62 @@ services:
     build:
       context: .
       dockerfile: src/Services/Domovoy.PluginSupervisor/Dockerfile
+    # topology v11 (plan «учётки плагинов» Ф3): root, but only with what running plugins as their own users takes —
+    # each plugin is dropped to a uid of its own, without capabilities, and cannot read this process's environment,
+    # the other plugins' files or the API socket.
+    user: "0:0"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN         # plugin folders to their users, the API socket to the gateway's group
+      - DAC_OVERRIDE  # the plugins volume was written by the earlier non-root supervisor
+      - SETUID        # setpriv: the plugin's uid
+      - SETGID        # setpriv: the plugin's gid, no supplementary groups
+      - KILL          # stop plugins running as other users
+    security_opt:
+      - no-new-privileges:true
     networks:
-      - domovoy-network
+      # topology v11 (Ф4): no mongodb, no db-gateway — the bus, the gateway, the metrics collector.
+      - domovoy-plugins
     volumes:
       # Read-write: the supervisor extracts UI-uploaded plugin packages here (Epic 1C install), so drops
       # persist on the host and survive a restart. Was :ro before UI install existed.
       - ./plugins:/app/plugins
+      # topology v11: the API socket, shared with api-gateway only.
+      - plugin_supervisor_api:/run/domovoy-supervisor
     environment:
       - SUPERVISOR__GPUAVAILABLE=false
       - SUPERVISOR__INTERNETAVAILABLE=true
-      - SERILOG_MONGO_URI=mongodb://mongodb:27017/domovoy
-      # The supervisor connects to the bus itself (plugin-settings channel) and plugin processes inherit its
-      # environment, so the bus + gateway coordinates the commute-planner plugin (Epic 2M) needs are declared
-      # here. The traffic source (offline simulator vs. live TomTom) and its key are now plugin *settings*
-      # edited from the plugins panel — no longer COMMUTE__PROVIDER/COMMUTE__TOMTOMAPIKEY env.
+      - SUPERVISOR__APISOCKET=/run/domovoy-supervisor/api.sock
+      # topology v10: no SERILOG_MONGO_URI — the supervisor's log and its plugins' go to the house journal over
+      # the bus (db-gateway collects it), so neither the supervisor nor a plugin inheriting this environment
+      # is handed the database's address.
+      # The bus administrator's account is the supervisor's alone (topology v11, plan «учётки плагинов» Ф1): with it
+      # the supervisor creates a RabbitMQ user per plugin (AMQP and MQTT) from the plugin's manifest, on every
+      # launch with a new password, and removes it on stop. A plugin gets its own environment — never this one.
       - RABBITMQ__HOSTNAME=rabbitmq
       - RABBITMQ__PORT=5672
       - RABBITMQ__USERNAME=${RABBITMQ_DEFAULT_USER}
       - RABBITMQ__PASSWORD=${RABBITMQ_DEFAULT_PASS}
-      - COMMUTE__SETTINGSBASEURL=http://api-gateway:8080
+      # The device broker plugins with MQTT access are pointed at (topology v8). Being the bus's RabbitMQ, the
+      # plugin's own user serves there too; an external broker would need MQTT__USERNAME/PASSWORD here.
+      - MQTT__BROKER=rabbitmq
+      - MQTT__PORT=1883
     depends_on:
       rabbitmq:
         condition: service_healthy
       volume-permissions:
         condition: service_completed_successfully
+    # Topology v12. The API is on the unix socket only and the image has no curl, so the check is bash: the socket
+    # exists and the metrics endpoint (9090, the one Prometheus scrapes) answers.
+    healthcheck:
+      test: ["CMD", "bash", "-c", "test -S /run/domovoy-supervisor/api.sock && exec 3<>/dev/tcp/127.0.0.1/9090 && printf 'GET /metrics HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    # The plugins run inside this container as child processes, so the ceiling covers them too.
+    mem_limit: ${DOMOVOY_MEM_PLUGIN_SUPERVISOR:-1g}
     restart: unless-stopped
 
   # One-shot (topology v4): hands the host bind directories to the non-root user of the .NET images
@@ -220,12 +364,70 @@ services:
     volumes:
       - ./data/backups:/mnt/backups
       - ./plugins:/mnt/plugins
+      # topology v7: db-gateway restores ESPHome configs here even while the `esphome` profile is off.
+      - ./data/esphome:/mnt/esphome
     # Non-fatal on purpose: a filesystem that refuses chown (dev bind mounts on Windows) must not keep the
     # house down — the warning lands in this container's log.
     command:
       - sh
       - -c
-      - 'mkdir -p /mnt/plugins/.settings && chown 1654:1654 /mnt/backups /mnt/plugins /mnt/plugins/.settings || echo "WARNING: chown failed - backups and plugin installs may be denied"'
+      - 'mkdir -p /mnt/plugins/.settings && chown 1654:1654 /mnt/backups /mnt/plugins /mnt/plugins/.settings /mnt/esphome || echo "WARNING: chown failed - backups and plugin installs may be denied"'
+    mem_limit: 64m
+    restart: "no"
+
+  # One-shot (topology v12): the devices' own MQTT account. MQTT 1883 is open to the LAN, and everything there
+  # (Zigbee2MQTT, Shelly, ESPHome boards, connectivity-service) used to log in as the bus administrator — the
+  # account that also rules every queue and the management API. With MQTT_DEVICE_USER/MQTT_DEVICE_PASSWORD in .env
+  # this creates (or updates the password of) a user without management tags whose rights end at MQTT: the
+  # amq.topic exchange and the MQTT plugin's mqtt-subscription-*/mqtt-will-* queues, never the plugins' (their
+  # accounts, plugin-<id>, are the supervisor's business). Without them it only warns and the old account stays
+  # in use, so an update never locks devices out. Through the management API because that is how the house
+  # already creates RabbitMQ users (the plugin supervisor), and the broker image has no HTTP client of its own.
+  rabbitmq-device-user:
+    image: curlimages/curl:8.17.0
+    container_name: rabbitmq-device-user
+    networks:
+      - domovoy-network
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      - ADMIN_USER=${RABBITMQ_DEFAULT_USER}
+      - ADMIN_PASS=${RABBITMQ_DEFAULT_PASS}
+      - DEVICE_USER=${MQTT_DEVICE_USER:-}
+      - DEVICE_PASS=${MQTT_DEVICE_PASSWORD:-}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        if [ -z "$${DEVICE_USER}" ] && [ -z "$${DEVICE_PASS}" ]; then
+          echo "WARNING: MQTT_DEVICE_USER/MQTT_DEVICE_PASSWORD are not set - devices and zigbee2mqtt log in as the bus administrator. See docs/runbook.md."
+          exit 0
+        fi
+        if [ -z "$${DEVICE_USER}" ] || [ -z "$${DEVICE_PASS}" ]; then
+          echo "ERROR: set both MQTT_DEVICE_USER and MQTT_DEVICE_PASSWORD in .env, or neither." >&2
+          exit 1
+        fi
+        if [ "$${DEVICE_USER}" = "$${ADMIN_USER}" ]; then
+          echo "ERROR: MQTT_DEVICE_USER must not be the bus administrator (RABBITMQ_DEFAULT_USER)." >&2
+          exit 1
+        fi
+        case "$${DEVICE_USER}" in
+          plugin-*|*[!A-Za-z0-9._-]*)
+            echo "ERROR: MQTT_DEVICE_USER: latin letters, digits, '.', '_' and '-' only, and not plugin-*." >&2
+            exit 1 ;;
+        esac
+        api() {
+          curl -sS --fail-with-body --retry 20 --retry-connrefused --retry-delay 3 \
+            --variable %ADMIN_USER --variable %ADMIN_PASS --variable %DEVICE_USER --variable %DEVICE_PASS \
+            --expand-user '{{ADMIN_USER}}:{{ADMIN_PASS}}' -H 'content-type: application/json' -X PUT "$$@"
+        }
+        api --expand-url 'http://rabbitmq:15672/api/users/{{DEVICE_USER:url}}' \
+          --expand-data '{"password":"{{DEVICE_PASS:json}}","tags":""}'
+        api --expand-url 'http://rabbitmq:15672/api/permissions/%2F/{{DEVICE_USER:url}}' \
+          --data '{"configure":"^mqtt-(subscription|will)-(?!plugin-).*$$","write":"^(amq\\.topic|mqtt-(subscription|will)-(?!plugin-).*)$$","read":"^(amq\\.topic|mqtt-(subscription|will)-(?!plugin-).*)$$"}'
+        echo "MQTT device account $${DEVICE_USER} is ready: amq.topic only, no management access."
+    mem_limit: 64m
     restart: "no"
 
   webui:
@@ -241,16 +443,20 @@ services:
       - domovoy-network
     ports:
       - "80:80"
-    # >>> dev-only
-    # UI translations are runtime-loaded static JSON (i18next-http-backend). Mounting
-    # the source locales over the served folder means editing a language — or, later,
-    # dropping a new one — takes effect on refresh with NO image rebuild. Read-only:
-    # the container never writes here.
-    # Dev-only: a deployed host has no ./src, and the built image already carries the
-    # locales — the topology generator (Epic 3K) strips this block from the shipped compose.
     volumes:
+      # Topology v9: the ESPHome builder's socket (profile `esphome`); nginx proxies /esphome/ to it after the
+      # api-gateway approves the builder pass. Empty while the profile is off — /esphome/ then answers 502.
+      - esphome_socket:/run/esphome
+      # >>> dev-only
+      # UI translations are runtime-loaded static JSON (i18next-http-backend). Mounting
+      # the source locales over the served folder means editing a language — or, later,
+      # dropping a new one — takes effect on refresh with NO image rebuild. Read-only:
+      # the container never writes here.
+      # Dev-only: a deployed host has no ./src, and the built image already carries the
+      # locales — the topology generator (Epic 3K) strips this block from the shipped compose.
       - ./src/UI/WebUI/public/locales:/usr/share/nginx/html/locales:ro
-    # <<< dev-only
+      # <<< dev-only
+    mem_limit: ${DOMOVOY_MEM_WEBUI:-128m}
     restart: unless-stopped
 
   # Delivery + self-update (Epic 3K). Watches the image registry for the channel the system is
@@ -284,6 +490,8 @@ services:
       - SERILOG_MONGO_URI=mongodb://mongodb:27017/domovoy
       - UPDATES__INSTALLDIRECTORY=/opt/domovoy
       - UPDATES__DBGATEWAYBASEURL=http://db-gateway:8080
+    # The docker CLI it runs (compose pull/up) counts against this ceiling too.
+    mem_limit: ${DOMOVOY_MEM_UPDATER:-512m}
     restart: unless-stopped
 
   # ============ Remote access (opt-in profiles) ============
@@ -314,6 +522,7 @@ services:
       - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    mem_limit: ${DOMOVOY_MEM_CADDY:-256m}
     restart: unless-stopped
 
   # SSH reverse-tunnel to the VPS (Этап 3c): the CGNAT/no-IPv6 fallback. Forwards the Caddy edge to the VPS,
@@ -340,6 +549,7 @@ services:
     volumes:
       # Persist the generated key + known_hosts so the tunnel survives restarts without re-keying.
       - ./data/autossh:/keys
+    mem_limit: 64m
     restart: unless-stopped
 
   # ============ Infrastructure Services ============
@@ -352,12 +562,18 @@ services:
     image: mongo:8.0
     networks:
       - domovoy-network
+    # Loopback only (topology v6) — see db-gateway. Mongo has no authentication here.
     ports:
-      - "27017:27017"
+      - "${DOMOVOY_INTERNAL_BIND:-127.0.0.1}:27017:27017"
     volumes:
       - mongodb_data:/data/db
     environment:
       - MONGO_INITDB_DATABASE=domovoy
+    # Topology v12: the WiredTiger cache is set rather than guessed (by default half of the host's RAM minus 1 GB,
+    # whatever the container may use), and the container has a ceiling above it for connections and the rest.
+    # Raise both together: MONGO_CACHE_GB and DOMOVOY_MEM_MONGODB.
+    command: ["--wiredTigerCacheSizeGB", "${MONGO_CACHE_GB:-1}"]
+    mem_limit: ${DOMOVOY_MEM_MONGODB:-2g}
     healthcheck:
       test: echo 'db.runCommand("{\"ping\":1}").ok' | mongosh localhost:27017/admin --quiet
       interval: 30s
@@ -372,13 +588,16 @@ services:
     container_name: mongodb-exporter
     networks:
       - domovoy-network
+    # Loopback only (topology v12): Prometheus scrapes it over the compose network; from the LAN it was a map of
+    # the database for anyone who asked.
     ports:
-      - "9216:9216"
+      - "${DOMOVOY_INTERNAL_BIND:-127.0.0.1}:9216:9216"
     command:
       - '--mongodb.uri=mongodb://mongodb:27017'
     depends_on:
       mongodb:
         condition: service_healthy
+    mem_limit: ${DOMOVOY_MEM_MONGODB_EXPORTER:-128m}
     restart: unless-stopped
 
   # Official image (topology v4). bitnami/rabbitmq is no longer pullable since the Bitnami catalogue was
@@ -391,10 +610,14 @@ services:
     hostname: rabbitmq
     networks:
       - domovoy-network
+      - domovoy-plugins # topology v11: plugins and the supervisor reach the bus (and its management API) only here
+    # MQTT stays open to the LAN — that is where the devices are, under their own account (topology v12,
+    # rabbitmq-device-user). AMQP and the management UI are the services' own bus: loopback only (topology v6),
+    # DOMOVOY_INTERNAL_BIND=0.0.0.0 reopens them.
     ports:
       - "1883:1883" # MQTT
-      - "5672:5672" # AMQP
-      - "15672:15672" # Management UI
+      - "${DOMOVOY_INTERNAL_BIND:-127.0.0.1}:5672:5672" # AMQP
+      - "${DOMOVOY_INTERNAL_BIND:-127.0.0.1}:15672:15672" # Management UI
     environment:
       - RABBITMQ_DEFAULT_USER=${RABBITMQ_DEFAULT_USER}
       - RABBITMQ_DEFAULT_PASS=${RABBITMQ_DEFAULT_PASS}
@@ -405,6 +628,8 @@ services:
       # New volume, not a rename: the bitnami data layout differs, and the services re-declare their
       # queues and exchanges on connect.
       - rabbitmq4_data:/var/lib/rabbitmq
+    # The broker reads this ceiling and starts flow control at 60 % of it, well before the kernel kills it.
+    mem_limit: ${DOMOVOY_MEM_RABBITMQ:-1g}
 
     healthcheck:
       test: [ "CMD", "rabbitmq-diagnostics", "-q", "ping" ]
@@ -419,12 +644,17 @@ services:
   # liveness indicator — query Prometheus directly. v4 had moved it behind a profile and left the page dark.
 
   prometheus:
-    image: prom/prometheus:latest
+    # Pinned (topology v12) to the version the house runs with, raised by a topology release.
+    image: prom/prometheus:v3.3.0
     container_name: prometheus
     networks:
       - domovoy-network
+      # topology v11: scrapes the plugin supervisor where it lives. Plugins can reach this Prometheus too, hence no
+      # --web.enable-lifecycle (POST /-/quit, /-/reload) — nothing in the house used it.
+      - domovoy-plugins
+    # Loopback only (topology v12): api-gateway queries it over the compose network; it has no authentication.
     ports:
-      - "9090:9090"
+      - "${DOMOVOY_INTERNAL_BIND:-127.0.0.1}:9090:9090"
     volumes:
       - ./prometheus.yaml:/etc/prometheus/prometheus.yml
       - prometheus_data:/prometheus
@@ -432,29 +662,126 @@ services:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.retention.time=7d'
       - '--storage.tsdb.retention.size=2GB'
-      - '--web.enable-lifecycle'
     depends_on:
       rabbitmq:
         condition: service_healthy
+    mem_limit: ${DOMOVOY_MEM_PROMETHEUS:-1g}
     restart: unless-stopped
 
+  # Zigbee bridge (topology v13): Zigbee2MQTT behind Domovoy's launcher, image domovoy-zigbee2mqtt
+  # (src/Bridges/Zigbee2Mqtt). Always running: without a coordinator it just waits — no profile, no restart loop.
+  # The launcher reads the host's USB serial ports from sysfs, makes their nodes in its own /dev and starts
+  # Zigbee2MQTT once a coordinator is found (a fingerprinted stick on its own, a generic USB-UART chip after the
+  # owner confirms it on /zigbee), stops it when the stick is pulled. A network coordinator (tcp://host:port) is
+  # chosen on /zigbee as well. The choice lives in data/zigbee2mqtt/domovoy-adapter.json.
+  # Access: no `privileged`, no `devices:` — only USB serial device classes (ttyUSB 188, ttyACM 166) are allowed,
+  # and the host's /dev is not mounted. ZIGBEE_DEVICE_PATH is optional now: when set and nothing is chosen yet, it
+  # counts as the owner's confirmation of that port. The launcher's API (8099) is reachable from domovoy-network
+  # only. The frontend has no login of its own, so it is published on the host's loopback only
+  # (DOMOVOY_INTERNAL_BIND=0.0.0.0 reopens it, as for the other internal ports). Broker address and account come
+  # from here and override data/zigbee2mqtt/configuration.yaml.
   zigbee2mqtt:
     container_name: zigbee2mqtt
-    image: koenkk/zigbee2mqtt
+    image: ${DOCKER_REGISTRY-}domovoy-zigbee2mqtt
+    build:
+      context: src/Bridges/Zigbee2Mqtt
+      dockerfile: Dockerfile
     volumes:
       - ./data/zigbee2mqtt:/app/data
       - /run/udev:/run/udev:ro
+    device_cgroup_rules:
+      - "c 188:* rmw"
+      - "c 166:* rmw"
     ports:
-      - 8081:8080
+      - "${DOMOVOY_INTERNAL_BIND:-127.0.0.1}:8081:8080"
     environment:
       - TZ=UTC
-    privileged: true
+      - ZIGBEE_DEVICE_PATH=${ZIGBEE_DEVICE_PATH:-}
+      - ZIGBEE2MQTT_CONFIG_MQTT_SERVER=mqtt://rabbitmq:1883
+      - ZIGBEE2MQTT_CONFIG_MQTT_USER=${MQTT_DEVICE_USER:-${RABBITMQ_DEFAULT_USER}}
+      - ZIGBEE2MQTT_CONFIG_MQTT_PASSWORD=${MQTT_DEVICE_PASSWORD:-${RABBITMQ_DEFAULT_PASS}}
     networks:
       - domovoy-network
+    mem_limit: ${DOMOVOY_MEM_ZIGBEE2MQTT:-512m}
     restart: unless-stopped
     depends_on:
       rabbitmq:
         condition: service_healthy
+      rabbitmq-device-user:
+        condition: service_completed_successfully
+
+  # ============ ESP32 firmware (opt-in profile `esphome`) ============
+
+  # ESPHome Device Builder as shipped upstream (ESP32 programme, step 0): writes, builds and flashes ESPHome
+  # boards over the air. Enable with
+  #   COMPOSE_PROFILES=esphome in .env   (several profiles: COMPOSE_PROFILES=assistant,esphome)
+  # Topology v9: the builder listens on NO network port. It serves on a Unix socket in the volume
+  # esphome_socket, and the only way in is the WebUI's nginx at /esphome/, which lets a request through only
+  # with the builder pass the house hands to its owner (a user with system.admin) from the settings page.
+  # So the builder has no password of its own and asks for no second login; nobody on the LAN can reach it
+  # past Domovoy. The socket is group-writable (umask 0002) for gid 1654, which the WebUI's nginx joins.
+  # Host networking stays, as in the Home Assistant add-on: it finds boards over mDNS and sees which are
+  # online. Configs, secrets.yaml and the builder's git history live in ./data/esphome — a section of the
+  # Epic 3A backup, restored in place. Toolchains (/cache) and build trees (/build) are volumes outside the
+  # backup: both are re-downloadable/re-buildable and take gigabytes.
+  # Runs as uid 1654 like the .NET images, so db-gateway can read and restore every file it writes.
+  # The tag is pinned here and raised by a topology release, never `latest`.
+  esphome:
+    image: ghcr.io/esphome/esphome:2026.11.3
+    container_name: esphome
+    profiles: ["esphome"]
+    network_mode: host
+    user: "1654:1654"
+    # umask 0002 → the socket is srwxrwxr-x: the owner group (nginx of the WebUI) may connect, others may not.
+    entrypoint: ["sh", "-c", "umask 0002 && exec /entrypoint.sh \"$$@\"", "--"]
+    command: ["dashboard", "/config", "--socket", "/run/esphome/builder.sock"]
+    depends_on:
+      esphome-permissions:
+        condition: service_completed_successfully
+    volumes:
+      - ./data/esphome:/config
+      - esphome_cache:/cache
+      - esphome_build:/build
+      - esphome_socket:/run/esphome
+    environment:
+      # uid 1654 has no home in the image; PlatformIO and git want a writable one.
+      - HOME=/cache/home
+      # Boards whose YAML sets no `time: timezone:` get the builder's zone at compile time.
+      - TZ=${ESPHOME_TZ:-UTC}
+      # The remote-build peer link (port 6055: Noise-encrypted, paired builders only) listens from the start,
+      # whatever its --help says. Loopback by default, so the LAN sees nothing of the builder; set an address
+      # or an interface name (eth0) only to pair another machine as a remote builder.
+      - ESPHOME_REMOTE_BUILD_HOST=${ESPHOME_REMOTE_BUILD_BIND:-127.0.0.1}
+    # The image's own check asks port 6052, which is no longer bound.
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --unix-socket /run/esphome/builder.sock http://localhost/version -A HealthCheck || exit 1"]
+      interval: 30s
+      timeout: 30s
+    # Compiling an ESP32 firmware (PlatformIO, ESP-IDF) takes well over a gigabyte at its peak.
+    mem_limit: ${DOMOVOY_MEM_ESPHOME:-2g}
+    restart: unless-stopped
+
+  # One-shot for the `esphome` profile: hands the config directory and the volumes to uid 1654 (Docker
+  # creates them as root). Recursive on the config directory so that configs copied in by hand as root —
+  # for example a Home Assistant `esphome` folder — become editable by the builder. The socket directory
+  # is 0750 1654:1654: the builder writes there, the WebUI's nginx (gid 1654) reaches the socket, nobody else.
+  esphome-permissions:
+    image: alpine:3.22
+    container_name: esphome-permissions
+    profiles: ["esphome"]
+    user: root
+    network_mode: none
+    volumes:
+      - ./data/esphome:/mnt/config
+      - esphome_cache:/mnt/cache
+      - esphome_build:/mnt/build
+      - esphome_socket:/mnt/socket
+    command:
+      - sh
+      - -c
+      - 'mkdir -p /mnt/cache/home && chown -R 1654:1654 /mnt/config /mnt/cache/home && chown 1654:1654 /mnt/cache /mnt/build /mnt/socket && chmod 0750 /mnt/socket || echo "WARNING: chown failed - the ESPHome builder may not be able to write"'
+    mem_limit: 64m
+    restart: "no"
 
 configs:
   # Inline, so the topology bundle needs no extra asset on the host.
@@ -468,3 +795,9 @@ volumes:
   caddy_data:
   caddy_config:
   ntfy_data:
+  esphome_cache:
+  esphome_build:
+  # Topology v9: the ESPHome builder's Unix socket, shared with the WebUI's nginx (the only way in).
+  esphome_socket:
+  # Topology v11: the plugin supervisor's API socket, shared with api-gateway (the only way in).
+  plugin_supervisor_api:

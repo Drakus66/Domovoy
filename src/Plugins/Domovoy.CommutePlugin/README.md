@@ -46,25 +46,57 @@ The supervisor reads this to gate and launch the plugin. Fields:
 
 | Field | Meaning |
 |---|---|
-| `id` | Stable id (also the deploy folder name). Safe chars only: `[A-Za-z0-9._-]`. |
+| `id` | Stable id (also the deploy folder name, the bus user `plugin-<id>` and the prefix of its queues). `[A-Za-z0-9_-]`, no dots. |
 | `name`, `version`, `description` | Shown in the `/plugins` UI. |
 | `kind` | `process` (the only supported kind today). |
 | `command`, `args` | What to launch, resolved from the plugin folder. Here `dotnet Domovoy.CommutePlugin.dll`. |
 | `providedCapabilities` | Capability ids the plugin exposes — documentation/discovery. |
 | `subscriptions`, `commands` | Bus message types the plugin listens for. |
-| `permissions` | Requested permissions (recorded now, enforced with auth in Phase 3). |
+| `permissions` | Human-readable description of what the plugin does with the house. Not enforced — `access` is. |
+| `access` | What the plugin may touch; its credentials are issued from exactly this (see below). |
 | `resources` | `{ cpuCores, memoryMb, gpu, internet }` — the plugin runs only where the host satisfies these. |
 | `autoStart`, `enabled` | Auto-start when satisfiable / operator master switch. |
 
+### `access` — the plugin's credentials
+
+On every launch the supervisor creates a RabbitMQ user `plugin-<id>` (AMQP and MQTT, new password each time,
+removed on stop), a gateway token, and — in the reference install — an OS user of its own. Everything is derived
+from `access`; anything not listed is refused by the broker or the gateway:
+
+```jsonc
+"access": {
+  "bus":  { "publish": ["domovoy.device.discovered.v1", "domovoy.device.state.v1"],   // message types
+            "subscribe": ["domovoy.device.command.v1"] },
+  "mqtt": { "publish": ["+/rpc"], "subscribe": ["+/online"] },                       // device-broker topic filters
+  "gateway": ["settings.location.read", "settings.geocode"],                         // gateway scopes
+  "deviceSources": ["Commute"]                                                       // DeviceIdentity.adapterSource
+}
+```
+
+- The settings channel (announce the schema, receive your values) is always granted.
+- Queues: only `plugin-<id>-…` (and their `.dlq`). MQTT: connect with the client id the supervisor hands you.
+- Core-only message types (`system.control`, the journal, settings replies, notification output) cannot be granted.
+- `deviceSources` must be yours alone; the core's (`Zigbee2Mqtt`, `EspHome`, `System`, …) are refused. Empty means
+  the plugin id.
+- No `access` at all: the plugin runs as a device adapter (announce/update devices, receive commands) and the
+  `/plugins` card says the access is not declared.
+
 ## The bus contract (JSON over AMQP)
 
-All exchanges are AMQP **topic** exchanges. A plugin uses exactly three:
+All exchanges are AMQP **topic** exchanges. A device plugin uses:
 
 | Action | Exchange | Routing key | Envelope `type` |
 |---|---|---|---|
-| Announce a device | `domovoy.discovery` | `device.discovered` | `domovoy.device.discovered.v1` |
-| Publish state | `domovoy.state` | `device.state.updated` | `domovoy.device.state.v1` |
+| Announce a device | `domovoy.plugins` | `<id>.device.discovered` | `domovoy.device.discovered.v1` |
+| Publish state | `domovoy.plugins` | `<id>.device.state.updated` | `domovoy.device.state.v1` |
 | Receive a command | `domovoy.commands` | `device.command` | `domovoy.device.command.v1` |
+
+What a plugin says about its devices goes to `domovoy.plugins` under its own id; the supervisor checks the devices
+are the plugin's and republishes on the usual route (`domovoy.discovery` / `domovoy.state` / …). An announcement
+passes when `identity.adapterSource` is one of your `deviceSources` and `id` is the id derived from it; a state,
+reachability or firmware report — only for devices you announced. In .NET, `builder.AddDomovoyPluginBus()` does
+the rerouting, so you publish to the usual exchanges in code. A plugin must not declare exchanges — they belong to
+the core (`RABBITMQ__DECLARETOPOLOGY=false` makes `RabbitMqConnection` only check, and wait for, them).
 
 Every message is a CloudEvents-aligned envelope:
 
@@ -115,13 +147,20 @@ leave nears.
 
 ## Configuration
 
-The supervisor does **not** inject env into plugins; env is declared on the `plugin-supervisor` compose
-service and inherited by the child process. Keys (see `CommuteOptions`):
+A plugin does **not** inherit the supervisor's environment. It gets the runtime basics (`PATH`, `HOME`, `TZ`,
+`LANG`, `DOTNET_*`) and what was issued to it:
 
-| Env | Default | Meaning |
-|---|---|---|
-| `RABBITMQ__HOSTNAME` / `__PORT` / `__USERNAME` / `__PASSWORD` | `rabbitmq` / `5672` / `user` / `user` | Bus connection. |
-| `COMMUTE__SETTINGSBASEURL` | `http://api-gateway:8080` | Where to read the site location / geocoder. |
+| Env | Meaning |
+|---|---|
+| `DOMOVOY__PLUGINID` | Its id. |
+| `RABBITMQ__HOSTNAME` / `__PORT` / `__VIRTUALHOST` / `__USERNAME` / `__PASSWORD` | Its own bus user. |
+| `RABBITMQ__DECLARETOPOLOGY` | `false`: check the core's exchanges, do not declare them. |
+| `MQTT__BROKER` / `__PORT` / `__USERNAME` / `__PASSWORD`, `DOMOVOY__MQTTCLIENTID` | Device broker, only with `access.mqtt`. |
+| `DOMOVOY__GATEWAYURL`, `DOMOVOY__GATEWAYTOKEN` | The gateway and its token (`Authorization: Plugin <token>`), only with `access.gateway`. |
+
+.NET plugins read the last two through `PluginEnvironment` and put the token on requests with
+`PluginGatewayTokenHandler`. `COMMUTE__SETTINGSBASEURL` (default `http://api-gateway:8080`) remains for running the
+plugin on its own, outside the supervisor.
 
 The traffic backend and its API key are **not** env: they are plugin **settings** (`CommuteSettings`,
 keys `provider` / `tomTomApiKey`), edited from the plugins panel and applied live over the settings
@@ -158,11 +197,12 @@ Pure logic (traffic simulator, geo maths, deadline/interval) is covered by
 ## Writing your own plugin — checklist
 
 1. Create `src/Plugins/Domovoy.<YourPlugin>/` (add it to a `Plugins` solution folder).
-2. Write a `plugin.json` (copy this one), set `id`, `command`/`args` and honest `resources`.
-3. Connect to RabbitMQ (any AMQP client / any language).
+2. Write a `plugin.json` (copy this one), set `id`, `command`/`args`, honest `resources` and the `access` you need.
+3. Connect to RabbitMQ with the issued `RABBITMQ__*` (any AMQP client / any language); name your queues
+   `plugin-<id>-…`.
 4. On start: publish **DeviceDiscoveredV1** with your capabilities; subscribe to `device.command`.
 5. In your loop: publish **DeviceStateReportV1**; on a command for your `deviceId`, act and recompute.
-6. Read your own config from env/args; don't rely on the supervisor to pass it.
+6. Settings come over the settings channel; the supervisor passes only what `access` grants.
 7. Publish the framework-dependent output, zip it, upload via **Plugins → Install plugin**.
 
 Not .NET? The contract is just JSON over AMQP — reproduce the envelopes above in Go/Python/JS. Ship a

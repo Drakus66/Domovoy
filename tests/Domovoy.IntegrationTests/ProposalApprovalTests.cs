@@ -150,4 +150,110 @@ public sealed class ProposalApprovalTests
         Assert.False(ok);
         Assert.NotNull(error);
     }
+
+    private IMongoCollection<Proposal> ProposalsColl => _fx.Db.GetCollection<Proposal>(ProposalsEndpoints.Collection);
+
+    [Fact]
+    public async Task Approve_TwiceAtOnce_AppliesTheSideEffectOnce()
+    {
+        // A double click: both requests used to pass the status check and create two scenes.
+        var sceneName = $"Once-{Guid.NewGuid():N}";
+        var proposal = new Proposal
+        {
+            Id = Guid.NewGuid().ToString(), Kind = ProposalKind.Scene, Title = "scene once",
+            SceneDraft = new Scene { Name = sceneName, Targets = { new SceneTarget { DeviceId = "l", Set = new() { ["on_off"] = true } } } },
+        };
+        await ProposalsColl.InsertOneAsync(proposal);
+
+        var outcomes = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => ProposalsEndpoints.ApproveAsync(_fx.Db, proposal.Id)));
+
+        Assert.Single(outcomes, o => o.Status == ProposalsEndpoints.ApproveStatus.Approved);
+        Assert.All(outcomes.Where(o => o.Status != ProposalsEndpoints.ApproveStatus.Approved),
+            o => Assert.Equal(ProposalsEndpoints.ApproveStatus.NotProposed, o.Status));
+        Assert.Equal(1, await ScenesColl.CountDocumentsAsync(x => x.Name == sceneName));
+        var stored = await ProposalsColl.Find(x => x.Id == proposal.Id).FirstAsync();
+        Assert.Equal(ProposalStatus.Approved, stored.Status);
+        Assert.NotEqual(string.Empty, stored.DecisionId);
+    }
+
+    [Fact]
+    public async Task Approve_FailedSideEffect_LeavesTheProposalProposed()
+    {
+        var proposal = new Proposal { Id = Guid.NewGuid().ToString(), Kind = ProposalKind.Rule, RuleId = "missing", Title = "orphan" };
+        await ProposalsColl.InsertOneAsync(proposal);
+
+        var outcome = await ProposalsEndpoints.ApproveAsync(_fx.Db, proposal.Id);
+
+        Assert.Equal(ProposalsEndpoints.ApproveStatus.Failed, outcome.Status);
+        var stored = await ProposalsColl.Find(x => x.Id == proposal.Id).FirstAsync();
+        Assert.Equal(ProposalStatus.Proposed, stored.Status);
+        Assert.Equal(string.Empty, stored.DecisionId);
+        Assert.Null(stored.DecidedAt);
+        Assert.Equal(ProposalsEndpoints.ApproveStatus.NotFound, (await ProposalsEndpoints.ApproveAsync(_fx.Db, "nope")).Status);
+    }
+
+    [Fact]
+    public async Task ApproveAmendments_ChangeOnlyTheirPart_OfARuleEditedMeanwhile()
+    {
+        var rule = new AutomationRule
+        {
+            Id = Guid.NewGuid().ToString(), Name = "heat", Status = RuleStatus.Active,
+            Triggers =
+            {
+                new RuleTrigger { Type = TriggerType.DeviceState, CapabilityId = "Temperature", Value = 18.0 },
+                new RuleTrigger { Type = TriggerType.DeviceState, CapabilityId = "on_off", Value = true },
+            },
+        };
+        await Rules.InsertOneAsync(rule);
+
+        // The proposal was made from this copy; then the user renames the rule.
+        await Rules.UpdateOneAsync(x => x.Id == rule.Id, Builders<AutomationRule>.Update.Set(x => x.Name, "heat (edited)"));
+
+        var add = new Proposal
+        {
+            Kind = ProposalKind.RuleAmendment, RuleId = rule.Id, AmendmentAction = "add_condition", Title = "exception",
+            AmendmentCondition = new RuleCondition { CapabilityId = "presence", Operator = "eq", Value = true },
+        };
+        var threshold = new Proposal
+        {
+            Kind = ProposalKind.RuleAmendment, RuleId = rule.Id, AmendmentAction = "set_threshold", Title = "drift",
+            AmendmentCapabilityId = "temperature", AmendmentValue = 19.5,
+        };
+
+        Assert.True((await ProposalApplication.ApplyAsync(_fx.Db, add)).Ok);
+        Assert.True((await ProposalApplication.ApplyAsync(_fx.Db, threshold)).Ok);
+
+        var stored = await Rules.Find(x => x.Id == rule.Id).FirstAsync();
+        Assert.Equal("heat (edited)", stored.Name);
+        Assert.Equal("presence", Assert.Single(stored.Conditions).CapabilityId);
+        Assert.Equal(19.5, Convert.ToDouble(stored.Triggers[0].Value), 3);
+        Assert.Equal(true, stored.Triggers[1].Value); // not numeric — untouched
+
+        var noMatch = new Proposal
+        {
+            Kind = ProposalKind.RuleAmendment, RuleId = rule.Id, AmendmentAction = "set_threshold", Title = "x",
+            AmendmentCapabilityId = "humidity", AmendmentValue = 50,
+        };
+        Assert.Equal("no matching numeric trigger threshold to set", (await ProposalApplication.ApplyAsync(_fx.Db, noMatch)).Error);
+    }
+
+    [Fact]
+    public async Task ApproveBlockPromotion_SetsOnlyThatParam()
+    {
+        var block = new ControlBlock
+        {
+            Id = Guid.NewGuid().ToString(), Name = "gov", TypeId = "ml_thermostat",
+            Params = new Dictionary<string, double> { ["stage"] = 0, ["gain"] = 1 },
+        };
+        await Blocks.InsertOneAsync(block);
+        // Edited after the proposal was made.
+        await Blocks.UpdateOneAsync(x => x.Id == block.Id, Builders<ControlBlock>.Update.Set("Params.gain", 2.0));
+
+        var proposal = new Proposal { Kind = ProposalKind.BlockPromotion, BlockId = block.Id, ToStage = 2, Title = "promote" };
+        Assert.True((await ProposalApplication.ApplyAsync(_fx.Db, proposal)).Ok);
+
+        var stored = await Blocks.Find(x => x.Id == block.Id).FirstAsync();
+        Assert.Equal(2, stored.Params["stage"]);
+        Assert.Equal(2, stored.Params["gain"]);
+    }
 }

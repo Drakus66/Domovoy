@@ -24,10 +24,8 @@ public sealed class NarrativeRendererSelector : INarrativeRendererSelector
             .FirstOrDefault();
         if (exact is not null) return exact;
 
-        return _renderers.FirstOrDefault(r =>
-                   r.Tier == RenderTier.Deterministic &&
-                   string.Equals(r.Locale, locale, StringComparison.OrdinalIgnoreCase))
-               ?? _renderers.FirstOrDefault(r => r.Tier == RenderTier.Deterministic)
+        // No renderer for the locale at all (a deterministic one for it would have been found above).
+        return _renderers.FirstOrDefault(r => r.Tier == RenderTier.Deterministic)
                ?? _renderers.FirstOrDefault()
                ?? throw new InvalidOperationException("No narrative renderer is registered");
     }

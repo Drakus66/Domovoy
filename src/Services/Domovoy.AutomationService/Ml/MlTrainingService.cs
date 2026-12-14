@@ -607,8 +607,8 @@ public sealed class MlTrainingService : BackgroundService
     // zone of a kind.
     private IEnumerable<string?> ScopeZoneFilters(ModelScope scope) => scope.Level switch
     {
-        "zone" => new[] { scope.Key },
-        "zone_kind" => _zones.ZonesOfKind(scope.Key),
+        "zone" => new string?[] { scope.Key },
+        "zone_kind" => _zones.ZonesOfKind(scope.Key).Cast<string?>(),
         _ => new string?[] { null },
     };
 

@@ -19,7 +19,8 @@ public static class MlActivityEndpoints
 {
     public const string Collection = "ml_activity";
 
-    private const int RetentionDays = 60;
+    /// <summary>How long an entry is kept (TTL index, see <see cref="Services.IndexInitializer"/>).</summary>
+    public const int RetentionDays = 60;
     private const int DefaultLimit = 100;
     private const int MaxLimit = 500;
 
@@ -41,21 +42,11 @@ public static class MlActivityEndpoints
         // Append one entry (from the AutomationService contours). Server-assigns the id; stamps the time if unset.
         group.MapPost("/", async (MlActivityEntry entry, IMongoDatabase db) =>
         {
-            await EnsureTtlIndexAsync(db);
             entry.Id = Guid.NewGuid().ToString();
             if (entry.Timestamp == default) entry.Timestamp = DateTime.UtcNow;
             await Activity(db).InsertOneAsync(entry);
             return Results.Created($"/api/ml/activity/{entry.Id}", entry);
         });
-    }
-
-    // Idempotent — creating an index that already exists (same keys + options) is a no-op on the server.
-    private static Task EnsureTtlIndexAsync(IMongoDatabase db)
-    {
-        var model = new CreateIndexModel<MlActivityEntry>(
-            Builders<MlActivityEntry>.IndexKeys.Ascending(x => x.Timestamp),
-            new CreateIndexOptions { ExpireAfter = TimeSpan.FromDays(RetentionDays) });
-        return Activity(db).Indexes.CreateOneAsync(model);
     }
 
     private static IMongoCollection<MlActivityEntry> Activity(IMongoDatabase db) =>

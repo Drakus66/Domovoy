@@ -57,7 +57,8 @@ public static class PowerTopologyEndpoints
         group.MapPut("/{id}", async (string id, PowerNodeInput input, IMongoDatabase db) =>
         {
             if (Validate(input) is { } error) return Results.BadRequest(new { error });
-            if (Blank(input.ParentId) == id) return Results.BadRequest(new { error = "a node cannot be its own parent" });
+            if (await ParentErrorAsync(db, id, Blank(input.ParentId)) is { } parentError)
+                return Results.BadRequest(new { error = parentError });
 
             var update = Builders<PowerNode>.Update
                 .Set(x => x.Name, input.Name.Trim())
@@ -106,6 +107,23 @@ public static class PowerTopologyEndpoints
         if (Blank(input.Phase) is { } phase && !PowerPhases.IsKnown(phase))
             return "phase must be 'l1', 'l2', 'l3', 'three' or empty";
         return null;
+    }
+
+    /// <summary>
+    /// Why <paramref name="parentId"/> cannot become the parent of node <paramref name="id"/> — the node itself or
+    /// one of its descendants would close a loop (<see cref="ParentLinks"/>); null when it can.
+    /// </summary>
+    public static async Task<string?> ParentErrorAsync(IMongoDatabase db, string id, string? parentId)
+    {
+        if (parentId is null) return null;
+        if (parentId == id) return "a node cannot be its own parent";
+
+        var links = await Nodes(db).Find(FilterDefinition<PowerNode>.Empty)
+            .Project(x => new { x.Id, x.ParentId }).ToListAsync();
+        var parentOf = links.ToDictionary(x => x.Id, x => x.ParentId, StringComparer.Ordinal);
+        return ParentLinks.WouldCloseLoop(id, parentId, parentOf)
+            ? "a node cannot be placed under its own descendant"
+            : null;
     }
 
     private static string? Blank(string? v) => string.IsNullOrWhiteSpace(v) ? null : v.Trim();

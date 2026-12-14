@@ -13,8 +13,9 @@ import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import SystemUpdateAltRoundedIcon from '@mui/icons-material/SystemUpdateAltRounded';
 import HistoryRoundedIcon from '@mui/icons-material/HistoryRounded';
 import {
-  ComponentStatus, UpdatePlan, UpdateRun, UpdateSettings, updatesApi,
+  ComponentStatus, UpdatePlan, UpdateRun, UpdateSettings, updatesApi, updatesConflict, conflictPlan,
 } from '../../api/updates';
+import { apiErrorMessage } from '../../api/errors';
 import { confirmAction } from '../../store/confirmStore';
 
 /** A run is in flight — the poller keeps going and the buttons stay locked. */
@@ -47,8 +48,6 @@ export default function UpdatesEditor() {
   const [run, setRun] = useState<UpdateRun | null>(null);
   const [history, setHistory] = useState<UpdateRun[]>([]);
 
-  const pollRef = useRef<number | null>(null);
-
   const loadComponents = useCallback(() => {
     updatesApi.components()
       .then((r) => { setComponents(r.components); setChannel(r.channel); })
@@ -62,28 +61,41 @@ export default function UpdatesEditor() {
       .catch(() => undefined);
   }, []);
 
+  const loadHistory = useCallback(() => {
+    updatesApi.history().then(setHistory).catch(() => setHistory([]));
+  }, []);
+
   useEffect(() => {
     // Канал не выбран (null) — действующий придёт вместе с компонентами от службы обновлений.
     updatesApi.getSettings().then((s) => { setSettings(s); if (s.channel) setChannel(s.channel); })
       .catch(() => setSettings(null));
     loadComponents();
     loadStatus();
-    updatesApi.history().then(setHistory).catch(() => setHistory([]));
-  }, [loadComponents, loadStatus]);
+    loadHistory();
+  }, [loadComponents, loadStatus, loadHistory]);
 
-  // Опрос только пока идёт прогон: в покое страница настроек не должна фонить запросами.
+  // Опрос только пока идёт прогон: в покое страница настроек не должна фонить запросами. Зависимость —
+  // признак «идёт», а не сам объект прогона: каждый ответ опроса — новый объект, и таймер не должен
+  // пересоздаваться на каждом тике (раньше это удерживал pollRef).
+  const running = isRunning(run);
   useEffect(() => {
-    if (!isRunning(run)) {
-      if (pollRef.current) { window.clearInterval(pollRef.current); pollRef.current = null; }
-      return;
-    }
-    if (pollRef.current) return;
+    if (!running) return;
+    const id = window.setInterval(loadStatus, 2000);
+    return () => window.clearInterval(id);
+  }, [running, loadStatus]);
 
-    pollRef.current = window.setInterval(loadStatus, 2000);
-    return () => {
-      if (pollRef.current) { window.clearInterval(pollRef.current); pollRef.current = null; }
-    };
-  }, [run, loadStatus]);
+  // Прогон закончился — версии компонентов и история поменялись, перечитываем их.
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (wasRunning.current && !running) { loadComponents(); loadHistory(); }
+    wasRunning.current = running;
+  }, [running, loadComponents, loadHistory]);
+
+  // Ссылка на прогон для пометки «откат к прогону …»: время его старта, если он есть в истории.
+  const runLabel = (id: string): string => {
+    const target = history.find((h) => h.id === id);
+    return target ? new Date(target.startedAt).toLocaleString() : id.slice(0, 8);
+  };
 
   const save = async (patch: Partial<UpdateSettings>) => {
     setError(null);
@@ -95,8 +107,8 @@ export default function UpdatesEditor() {
         setNotice(t('channelSwitched', { channel: t(`channels.${patch.channel}`) }));
         loadComponents();
       }
-    } catch {
-      setError(t('errors.save'));
+    } catch (err) {
+      setError(apiErrorMessage(err, t('errors.save')));
     }
   };
 
@@ -107,8 +119,8 @@ export default function UpdatesEditor() {
       await updatesApi.check();
       loadComponents();
       setNotice(t('checked'));
-    } catch {
-      setError(t('errors.check'));
+    } catch (err) {
+      setError(apiErrorMessage(err, t('errors.check')));
     } finally {
       setBusy(false);
     }
@@ -120,8 +132,8 @@ export default function UpdatesEditor() {
     setPlanTarget(target);
     try {
       setPlan(await updatesApi.plan(target));
-    } catch {
-      setError(t('errors.plan'));
+    } catch (err) {
+      setError(apiErrorMessage(err, t('errors.plan')));
     } finally {
       setBusy(false);
     }
@@ -129,13 +141,27 @@ export default function UpdatesEditor() {
 
   const applyPlan = async () => {
     setBusy(true);
+    setError(null);
     try {
       await updatesApi.apply(planTarget, settings?.backupBeforeUpdate ?? true);
       setPlan(null);
       setNotice(t('started'));
       window.setTimeout(loadStatus, 1000);
-    } catch {
-      setError(t('errors.apply'));
+    } catch (err) {
+      const conflict = updatesConflict(err);
+      const refused = conflictPlan(err);
+      if (conflict) {
+        // Уже идёт другое обновление или откат: текст службы точнее общего «не удалось».
+        setPlan(null);
+        setError(conflict.error);
+        loadStatus();
+      } else if (refused) {
+        // Пока смотрели план, канал изменился и зависимости больше не сходятся — показываем отказ в диалоге.
+        setPlan(refused);
+      } else {
+        setPlan(null);
+        setError(apiErrorMessage(err, t('errors.apply')));
+      }
     } finally {
       setBusy(false);
     }
@@ -144,12 +170,16 @@ export default function UpdatesEditor() {
   const rollback = async () => {
     if (!await confirmAction({ message: t('rollbackConfirm') })) return;
     setBusy(true);
+    setError(null);
     try {
-      await updatesApi.rollback();
-      setNotice(t('rollbackStarted'));
+      const started = await updatesApi.rollback();
+      setNotice(started.rollbackOf
+        ? t('rollbackStartedOf', { run: runLabel(started.rollbackOf) })
+        : t('rollbackStarted'));
       window.setTimeout(loadStatus, 1000);
-    } catch {
-      setError(t('errors.rollback'));
+    } catch (err) {
+      // «Занято» и «нечего откатывать» — текст службы; остальное — общий.
+      setError(updatesConflict(err)?.error ?? apiErrorMessage(err, t('errors.rollback')));
     } finally {
       setBusy(false);
     }
@@ -212,6 +242,9 @@ export default function UpdatesEditor() {
           sx={{ mb: 2 }}
         >
           <Typography variant="body2" fontWeight={600}>{t(`runStatus.${run.status}`, run.status)}</Typography>
+          {run.rollbackOf && (
+            <Typography variant="caption" display="block">{t('rollbackOf', { run: runLabel(run.rollbackOf) })}</Typography>
+          )}
           {run.status === 'running' && (
             <>
               <LinearProgress sx={{ my: 1 }} />
@@ -311,6 +344,7 @@ export default function UpdatesEditor() {
             <Typography key={h.id} variant="caption" display="block" color="text.secondary">
               {new Date(h.startedAt).toLocaleString()} — {t(`runStatus.${h.status}`, h.status)}
               {h.plan.length > 0 ? ` (${h.plan.map((p) => p.component).join(', ')})` : ''}
+              {h.rollbackOf ? ` — ${t('rollbackOf', { run: runLabel(h.rollbackOf) })}` : ''}
             </Typography>
           ))}
         </>

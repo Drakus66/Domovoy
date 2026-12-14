@@ -101,6 +101,11 @@ export const handlers = [
   http.get('*/api/dashboards/prefs', () => {
     return HttpResponse.json({ id: 'current', hiddenSpheres: [], updatedAt: new Date().toISOString() });
   }),
+  // Всё, что тест не замокал, — «сервера нет» (как в CI), а не сквозной запрос на localhost:5000.
+  // Иначе на машине с запущенным шлюзом тест получал от настоящего сервера 401, перехватчик считал
+  // сессию потерянной, и тест падал или проходил в зависимости от того, что запущено рядом.
+  http.all('*/api/*', () => HttpResponse.error()),
+  http.all('*/hub/*', () => HttpResponse.error()),
 ];
 
 export const server = setupServer(...handlers);

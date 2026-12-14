@@ -6,10 +6,12 @@
 // Validates: Requirements 8.2, 8.3, 8.5
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, act } from '@testing-library/react';
+import { render, screen, waitFor, act } from '../../test/utils';
+import { Route, Routes, useLocation } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import i18n from 'i18next';
 import { NotificationContainer } from './Notification';
+import { safeInternalRoute } from '../../utils/safeRoute';
 import { useUIStore } from '../../store/uiStore';
 
 describe('NotificationContainer', () => {
@@ -23,8 +25,8 @@ describe('NotificationContainer', () => {
   });
 
   it('should render nothing when there are no notifications', () => {
-    const { container } = render(<NotificationContainer />);
-    expect(container.firstChild).toBeNull();
+    render(<NotificationContainer />);
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('should display a success notification', async () => {
@@ -204,4 +206,62 @@ describe('NotificationContainer', () => {
     expect(screen.queryByText('Second')).not.toBeInTheDocument();
     expect(screen.queryByText('Third')).not.toBeInTheDocument();
   });
+
+  it('кнопка «Открыть» переходит по внутреннему маршруту через роутер, без перезагрузки', async () => {
+    const user = userEvent.setup();
+    function Where() { return <div data-testid="where">{useLocation().pathname}</div>; }
+    render(
+      <>
+        <Routes><Route path="*" element={<Where />} /></Routes>
+        <NotificationContainer />
+      </>,
+    );
+    act(() => {
+      useUIStore.getState().showNotification('warning', 'Обновление', 0, [
+        { id: 'a', label: 'Открыть', kind: 'open', params: { route: '/settings#updates' } },
+      ]);
+    });
+
+    await user.click(await screen.findByRole('button', { name: 'Открыть' }));
+    expect(screen.getByTestId('where')).toHaveTextContent('/settings');
+  });
+
+  it('маршрут javascript: от плагина не выполняется', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const user = userEvent.setup();
+    function Where() { return <div data-testid="where">{useLocation().pathname}</div>; }
+    render(
+      <>
+        <Routes><Route path="*" element={<Where />} /></Routes>
+        <NotificationContainer />
+      </>,
+    );
+    act(() => {
+      useUIStore.getState().showNotification('warning', 'Ловушка', 0, [
+        { id: 'x', label: 'Открыть', kind: 'open', params: { route: 'javascript:alert(document.cookie)' } },
+      ]);
+    });
+
+    await user.click(await screen.findByRole('button', { name: 'Открыть' }));
+    expect(screen.getByTestId('where')).toHaveTextContent(/^\/$/);
+    expect(warn).toHaveBeenCalled();
+    // Баннер закрыт, но перехода не было.
+    expect(screen.queryByText('Ловушка')).not.toBeInTheDocument();
+    warn.mockRestore();
+  });
 });
+
+describe('safeInternalRoute', () => {
+  it('принимает только пути внутри приложения', () => {
+    expect(safeInternalRoute('/settings#updates')).toBe('/settings#updates');
+    expect(safeInternalRoute('/')).toBe('/');
+    expect(safeInternalRoute('javascript:alert(1)')).toBeNull();
+    expect(safeInternalRoute('JaVaScRiPt:alert(1)')).toBeNull();
+    expect(safeInternalRoute('//evil.example/x')).toBeNull();
+    expect(safeInternalRoute('/\\evil.example')).toBeNull();
+    expect(safeInternalRoute('https://evil.example')).toBeNull();
+    expect(safeInternalRoute('/ok\u0000x')).toBeNull();
+    expect(safeInternalRoute(undefined)).toBeNull();
+  });
+});
+

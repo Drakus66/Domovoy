@@ -96,13 +96,18 @@ export default function MlTaskWizard({
   useEffect(() => {
     if (!open || !draft.targetCapability) { setCheck(null); return; }
     setChecking(true);
+    // Ответ применяется, только если параметры с тех пор не менялись: иначе медленная проверка для
+    // прежней цели приходила после быстрой для новой и показывала «данных хватает» не про ту цель.
+    const controller = new AbortController();
     const timer = setTimeout(() => {
-      mlApi.dataCheck(draft.targetCapability, draft.windowDays, draft.minSamples, draft.trainZoneModels)
-        .then(setCheck)
-        .catch(() => setCheck(null))
-        .finally(() => setChecking(false));
+      mlApi.dataCheck(
+        draft.targetCapability, draft.windowDays, draft.minSamples, draft.trainZoneModels, controller.signal,
+      )
+        .then((c) => { if (!controller.signal.aborted) setCheck(c); })
+        .catch(() => { if (!controller.signal.aborted) setCheck(null); })
+        .finally(() => { if (!controller.signal.aborted) setChecking(false); });
     }, 400);
-    return () => { clearTimeout(timer); setChecking(false); };
+    return () => { clearTimeout(timer); controller.abort(); setChecking(false); };
   }, [open, draft.targetCapability, draft.windowDays, draft.minSamples, draft.trainZoneModels]);
 
   const save = async () => {

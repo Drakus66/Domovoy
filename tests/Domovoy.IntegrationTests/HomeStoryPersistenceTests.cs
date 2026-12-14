@@ -83,7 +83,7 @@ public sealed class HomeStoryPersistenceTests
         Assert.Equal("light", beat.ArchetypeKey);
         Assert.Equal(Transition.On, beat.Transition);
         Assert.Equal("Веранда", beat.ZoneName);
-        Assert.Equal(true, Assert.IsType<bool>(beat.NewValue));
-        Assert.Equal(false, Assert.IsType<bool>(beat.OldValue));
+        Assert.True(Assert.IsType<bool>(beat.NewValue));
+        Assert.False(Assert.IsType<bool>(beat.OldValue));
     }
 }

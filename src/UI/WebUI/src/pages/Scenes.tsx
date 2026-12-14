@@ -2,7 +2,7 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Container, Box, Typography, Stack, Button, IconButton, LinearProgress, Alert,
@@ -17,8 +17,14 @@ import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded';
 import MovieFilterRoundedIcon from '@mui/icons-material/MovieFilterRounded';
 import CameraRoundedIcon from '@mui/icons-material/CameraRounded';
 import { scenesApi, Scene, SceneTarget, NewScene } from '../api/scenes';
-import { capabilityDevicesApi, CapabilityDevice, Capability, isServiceDevice } from '../api/capabilityDevices';
+import { CapabilityDevice, Capability, isServiceDevice } from '../api/capabilityDevices';
+import { apiErrorMessage } from '../api/errors';
 import { confirmAction } from '../store/confirmStore';
+import { capabilityDevices } from '../store/liveData';
+import { useDeviceNames } from '../components/devices/useDeviceNames';
+import { deviceLabel } from '../components/devices/deviceNaming';
+import { useSubmit } from '../hooks/useSubmit';
+import i18n from 'i18next';
 
 /** The scene-builder draft: mirrors the server model but keeps description as a plain string for the field. */
 interface SceneDraft {
@@ -63,45 +69,43 @@ const defaultValue = (cap: Capability): unknown => {
 export default function Scenes() {
   const { t } = useTranslation('scenes');
   const [scenes, setScenes] = useState<Scene[]>([]);
-  const [devices, setDevices] = useState<CapabilityDevice[]>([]);
+  // Устройства — общий живой список приложения (а не снимок на момент открытия страницы).
+  const { devices, nameOf } = useDeviceNames();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<SceneDraft | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const submit = useSubmit();
 
   const load = useCallback(async () => {
     setError(null);
     try {
-      const [s, d] = await Promise.all([scenesApi.getScenes(), capabilityDevicesApi.getDevices()]);
-      setScenes(s);
-      setDevices(d);
-    } catch {
-      setError(t('errors.load'));
+      setScenes(await scenesApi.getScenes());
+    } catch (err) {
+      setError(apiErrorMessage(err, i18n.t('scenes:errors.load')));
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => { load(); }, [load]);
 
-  const deviceName = useCallback(
-    (id: string) => devices.find((d) => d.id === id)?.name ?? id,
-    [devices],
-  );
+  const deviceName = useCallback((id: string) => nameOf(id), [nameOf]);
+  const openDraft = (d: SceneDraft | null) => { submit.reset(); setDraft(d); };
 
   const activate = async (scene: Scene) => {
     try {
       await scenesApi.activate(scene.id);
       setToast(t('toast.activated', { name: scene.name }));
-    } catch {
-      setError(t('errors.activate'));
+    } catch (err) {
+      setError(apiErrorMessage(err, t('errors.activate')));
     }
   };
 
   const remove = async (scene: Scene) => {
     if (!await confirmAction({ message: t('confirm.delete', { name: scene.name }) })) return;
     try { await scenesApi.deleteScene(scene.id); await load(); }
-    catch { setError(t('errors.delete')); }
+    catch (err) { setError(apiErrorMessage(err, t('errors.delete'))); }
   };
 
   const save = async () => {
@@ -114,18 +118,17 @@ export default function Scenes() {
       icon: null,
       targets,
     };
-    try {
+    const ok = await submit.run(async () => {
       if (draft.id) {
         const existing = scenes.find((s) => s.id === draft.id);
         if (existing) await scenesApi.updateScene(draft.id, { ...existing, ...payload });
       } else {
         await scenesApi.createScene(payload);
       }
-      setDraft(null);
-      await load();
-    } catch {
-      setError(draft.id ? t('errors.update') : t('errors.create'));
-    }
+    }, draft.id ? t('errors.update') : t('errors.create'));
+    if (!ok) return;
+    setDraft(null);
+    await load();
   };
 
   const sorted = useMemo(() => [...scenes].sort((a, b) => a.name.localeCompare(b.name)), [scenes]);
@@ -138,7 +141,7 @@ export default function Scenes() {
             <Typography variant="h4" component="h1" fontWeight={700}>{t('title')}</Typography>
             <Typography variant="caption" color="text.secondary">{t('subtitle')}</Typography>
           </Box>
-          <Button variant="contained" startIcon={<AddRoundedIcon />} onClick={() => setDraft(emptyDraft())}>
+          <Button variant="contained" startIcon={<AddRoundedIcon />} onClick={() => openDraft(emptyDraft())}>
             {t('actions.newScene')}
           </Button>
         </Stack>
@@ -174,7 +177,7 @@ export default function Scenes() {
                       <Button size="small" variant="contained" startIcon={<PlayArrowRoundedIcon />}
                         onClick={() => activate(scene)}>{t('actions.activate')}</Button>
                       <Tooltip title={t('actions.edit')}>
-                        <IconButton onClick={() => setDraft(draftFromScene(scene))}><EditRoundedIcon /></IconButton>
+                        <IconButton onClick={() => openDraft(draftFromScene(scene))}><EditRoundedIcon /></IconButton>
                       </Tooltip>
                       <Tooltip title={t('actions.delete')}>
                         <IconButton onClick={() => remove(scene)}><DeleteOutlineRoundedIcon /></IconButton>
@@ -188,7 +191,8 @@ export default function Scenes() {
         )}
       </Box>
 
-      <SceneDialog draft={draft} devices={devices} onChange={setDraft} onClose={() => setDraft(null)} onSave={save} />
+      <SceneDialog draft={draft} devices={devices} onChange={setDraft} onClose={() => openDraft(null)} onSave={save}
+        busy={submit.busy} error={submit.error} />
       <Snackbar open={toast !== null} autoHideDuration={3000} onClose={() => setToast(null)}
         message={toast ?? ''} anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }} />
     </Container>
@@ -201,13 +205,15 @@ export default function Scenes() {
  * (Re-Capture) and then freely edited, or added device by device.
  */
 function SceneDialog({
-  draft, devices, onChange, onClose, onSave,
+  draft, devices, onChange, onClose, onSave, busy, error,
 }: {
   draft: SceneDraft | null;
   devices: CapabilityDevice[];
   onChange: (d: SceneDraft) => void;
   onClose: () => void;
   onSave: () => void;
+  busy: boolean;
+  error: string | null;
 }) {
   const { t } = useTranslation('scenes');
   const [capturing, setCapturing] = useState(false);
@@ -215,18 +221,27 @@ function SceneDialog({
   const editing = !!draft?.id;
 
   const deviceById = useMemo(() => new Map(devices.map((d) => [d.id, d])), [devices]);
+  // Захват асинхронный (перечитывает состояние); пока он идёт, пользователь может править имя —
+  // поэтому результат вливается в САМЫЙ свежий черновик, а не в тот, что был при нажатии.
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
 
   // Capture (Re-Capture) merges snapshots of the picked devices into the current targets, replacing any
-  // target for a device already present so the newest live state wins.
-  const capture = (ids: string[]) => {
-    if (!draft) return;
+  // target for a device already present so the newest live state wins. Состояние перечитывается прямо
+  // перед снимком: «захват» должен брать дом таким, какой он сейчас, а не на момент открытия страницы.
+  const capture = async (ids: string[]) => {
+    if (!draftRef.current) return;
+    setCapturing(false);
+    await capabilityDevices.refresh();
+    const current = draftRef.current;
+    if (!current) return;
+    const fresh = new Map((capabilityDevices.peek() ?? devices).map((d) => [d.id, d]));
     const captured = ids
-      .map((id) => deviceById.get(id))
+      .map((id) => fresh.get(id) ?? deviceById.get(id))
       .filter((d): d is CapabilityDevice => !!d)
       .map(captureTarget);
-    const kept = draft.targets.filter((tg) => !ids.includes(tg.deviceId));
-    onChange({ ...draft, targets: [...kept, ...captured] });
-    setCapturing(false);
+    const kept = current.targets.filter((tg) => !ids.includes(tg.deviceId));
+    onChange({ ...current, targets: [...kept, ...captured] });
   };
 
   const setTarget = (index: number, target: SceneTarget) =>
@@ -241,6 +256,7 @@ function SceneDialog({
       <DialogContent>
         {draft && (
           <Stack spacing={2.5} mt={1}>
+            {error && <Alert severity="error">{error}</Alert>}
             <TextField label={t('dialog.name')} value={draft.name} autoFocus required fullWidth
               onChange={(e) => onChange({ ...draft, name: e.target.value })} />
             <TextField label={t('dialog.description')} value={draft.description} fullWidth
@@ -275,7 +291,7 @@ function SceneDialog({
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose}>{t('actions.cancel')}</Button>
-        <Button variant="contained" onClick={onSave} disabled={!valid}>
+        <Button variant="contained" onClick={onSave} disabled={!valid || busy}>
           {editing ? t('actions.save') : t('actions.create')}
         </Button>
       </DialogActions>
@@ -316,7 +332,7 @@ function TargetEditor({
         <DeleteOutlineRoundedIcon fontSize="small" />
       </IconButton>
       <Typography fontWeight={700} variant="body2" mb={1}>
-        {device?.name ?? t('unknownDevice')}
+        {device ? deviceLabel(device) : t('unknownDevice')}
       </Typography>
       <Stack spacing={1}>
         {keys.length === 0 && (
@@ -348,6 +364,19 @@ function TargetEditor({
 }
 
 /** Kind-aware value control: Switch for Boolean, Select for Enum, otherwise a number/text field. */
+/**
+ * Текст поля значения → значение цели. Составные значения (цвет `{"r":…}`, массивы) приходят от шлюза
+ * объектом и показываются JSON-ом; правку, которая осталась корректным JSON-объектом или массивом,
+ * возвращаем объектом — иначе сцена сохранила бы цвет строкой.
+ */
+const parseLoose = (text: string): unknown => {
+  const trimmed = text.trim();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try { return JSON.parse(trimmed); } catch { /* ещё набирают — оставляем строкой */ }
+  }
+  return text;
+};
+
 function CapValueField({
   cap, value, onChange,
 }: {
@@ -369,8 +398,8 @@ function CapValueField({
   const isNumber = cap?.kind === 'Number';
   return (
     <TextField size="small" fullWidth type={isNumber ? 'number' : 'text'}
-      value={value === null || value === undefined ? '' : String(value)}
-      onChange={(e) => onChange(isNumber ? (e.target.value === '' ? '' : Number(e.target.value)) : e.target.value)} />
+      value={value === null || value === undefined ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value)}
+      onChange={(e) => onChange(isNumber ? (e.target.value === '' ? '' : Number(e.target.value)) : parseLoose(e.target.value))} />
   );
 }
 
@@ -391,8 +420,8 @@ function CaptureDialog({
   const candidates = useMemo(
     () => devices
       .filter((d) => !isServiceDevice(d) && d.capabilities.some((c) => c.writable))
-      .filter((d) => d.name.toLowerCase().includes(search.toLowerCase()))
-      .sort((a, b) => a.name.localeCompare(b.name)),
+      .filter((d) => deviceLabel(d).toLowerCase().includes(search.toLowerCase()))
+      .sort((a, b) => deviceLabel(a).localeCompare(deviceLabel(b))),
     [devices, search],
   );
 
@@ -414,7 +443,7 @@ function CaptureDialog({
               <ListItemIcon sx={{ minWidth: 40 }}>
                 <Checkbox edge="start" checked={selected.includes(d.id)} tabIndex={-1} disableRipple />
               </ListItemIcon>
-              <ListItemText primary={d.name} secondary={d.model || d.adapterSource} />
+              <ListItemText primary={deviceLabel(d)} secondary={d.model || d.adapterSource} />
             </ListItemButton>
           ))}
           {candidates.length === 0 && (

@@ -48,10 +48,19 @@ public static class ReleaseSource
     /// </summary>
     public static readonly IReadOnlyList<string> Components = new[]
     {
+        // Zigbee2MQTT с запускателем (топология 13): производитель данных, как connectivity, — в начале.
+        // На доме с топологией до 13 контейнер либо из чужого образа, либо его нет (профиль zigbee).
+        "zigbee2mqtt",
         "connectivity-service",
+        // mDNS на host-сети (топология 15), производитель данных для connectivity. На доме с топологией до 15
+        // контейнера нет — инвентарь покажет его неустановленным, решатель сначала поднимет топологию.
+        "lan-discovery",
         "db-gateway",
         "automation-service",
         "plugin-supervisor",
+        // Optional (compose profile 'assistant'): on a house without it the container is simply absent and
+        // the inventory reports it as not installed — nothing is pulled or started for it.
+        "assistant-service",
         "api-gateway",
         "webui",
         "updater",

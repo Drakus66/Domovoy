@@ -86,6 +86,12 @@ jobs:
         working-directory: src/UI/WebUI
         run: npm test
 
+      # Запускатель Zigbee2MQTT: без зависимостей, встроенный node:test. Тест с настоящими отпечатками
+      # zigbee-herdsman здесь пропускается (их нет вне образа Z2M) — его гоняет прогон в образе.
+      - name: Zigbee launcher tests
+        working-directory: src/Bridges/Zigbee2Mqtt
+        run: node --test
+
   offline-smoke:
     name: Offline-first smoke (Testcontainers)
     runs-on: ubuntu-latest # GitHub-hosted runners ship Docker; Testcontainers uses it for local RabbitMQ + Mongo

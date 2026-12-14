@@ -12,6 +12,8 @@ import type { CapabilityDevice, EnergyProfile } from '../../api/capabilityDevice
 import { energyApi } from '../../api/energy';
 import { historyApi } from '../../api/history';
 import { powerTopologyApi, type PowerNode } from '../../api/powerTopology';
+import { useCan } from '../../store/permissions';
+import { apiErrorMessage } from '../../api/errors';
 
 const ROLES = ['consumer', 'mains'] as const;
 
@@ -43,6 +45,8 @@ export default function EnergyProfileEditor({ device }: { device: CapabilityDevi
   const [profile, setProfile] = useState<EnergyProfile>(device.energyProfile ?? EMPTY);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  // Энергопрофиль устройства меняет администратор; остальным форма видна, но «Сохранить» выключена.
+  const canEdit = useCan('system.admin');
   const [error, setError] = useState<string | null>(null);
   const [measuring, setMeasuring] = useState(false);
   const [circuits, setCircuits] = useState<PowerNode[]>([]);
@@ -115,8 +119,8 @@ export default function EnergyProfileEditor({ device }: { device: CapabilityDevi
     try {
       await energyApi.setEnergyProfile(device.id, profile);
       setSaved(true);
-    } catch {
-      setError(t('energyProfile.saveError'));
+    } catch (err) {
+      setError(apiErrorMessage(err, t('energyProfile.saveError')));
     } finally {
       setSaving(false);
     }
@@ -222,7 +226,7 @@ export default function EnergyProfileEditor({ device }: { device: CapabilityDevi
         )}
 
         <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <Button size="small" variant="contained" startIcon={<SaveRoundedIcon />} onClick={save} disabled={saving}>
+          <Button size="small" variant="contained" startIcon={<SaveRoundedIcon />} onClick={save} disabled={saving || !canEdit}>
             {t('energyProfile.save')}
           </Button>
         </Box>

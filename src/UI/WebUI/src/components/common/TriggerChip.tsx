@@ -12,6 +12,8 @@ import AccountTreeRoundedIcon from '@mui/icons-material/AccountTreeRounded';
 import DevicesRoundedIcon from '@mui/icons-material/DevicesRounded';
 import SensorOccupiedRoundedIcon from '@mui/icons-material/SensorOccupiedRounded';
 import PsychologyRoundedIcon from '@mui/icons-material/PsychologyRounded';
+import TheatersRoundedIcon from '@mui/icons-material/TheatersRounded';
+import ForumRoundedIcon from '@mui/icons-material/ForumRounded';
 import LaunchRoundedIcon from '@mui/icons-material/LaunchRounded';
 
 const KIND_ICON: Record<string, JSX.Element> = {
@@ -21,6 +23,8 @@ const KIND_ICON: Record<string, JSX.Element> = {
   device: <DevicesRoundedIcon fontSize="small" />,
   presence: <SensorOccupiedRoundedIcon fontSize="small" />,
   ml: <PsychologyRoundedIcon fontSize="small" />,
+  scene: <TheatersRoundedIcon fontSize="small" />,
+  assistant: <ForumRoundedIcon fontSize="small" />,
 };
 
 /** Route to the initiator's page/entity, or null when there is nowhere to navigate. */
@@ -32,17 +36,21 @@ function targetFor(kind: string, id?: string | null): string | null {
     case 'device':
     case 'presence': return `/?device=${encodeURIComponent(id)}`;
     case 'user': return '/users';
+    case 'scene': return '/scenes';
+    case 'assistant': return '/settings';
     default: return null;
   }
 }
 
 export interface TriggerChipProps {
-  /** Coarse initiator bucket: user | rule | block | device | presence | ml. */
+  /** Coarse initiator bucket: user | rule | block | device | presence | ml | scene | assistant. */
   kind: string;
   /** Concrete initiator id (rule/block/user/presence-sensor), when known. */
   id?: string | null;
   /** Resolved display name, when known (server-side in the activity feed; best-effort elsewhere). */
   name?: string | null;
+  /** Who stands behind the actor — the person behind a scene, the token behind the assistant. */
+  initiator?: { kind?: string | null; id?: string | null; name?: string | null } | null;
   size?: 'small' | 'medium';
 }
 
@@ -51,7 +59,7 @@ export interface TriggerChipProps {
  * popover with the details and — when the initiator is a navigable entity — a "go to" action
  * (rule → /automations, block → /blocks, device/presence sensor → device drawer, user → /users).
  */
-export default function TriggerChip({ kind, id, name, size = 'small' }: TriggerChipProps) {
+export default function TriggerChip({ kind, id, name, initiator, size = 'small' }: TriggerChipProps) {
   const { t } = useTranslation('common');
   const navigate = useNavigate();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -91,6 +99,17 @@ export default function TriggerChip({ kind, id, name, size = 'small' }: TriggerC
           {id && (
             <Typography variant="caption" color="text.secondary" sx={{ wordBreak: 'break-all', display: 'block' }}>
               {id}
+            </Typography>
+          )}
+          {initiator?.kind && (
+            <Typography variant="caption" color="text.secondary" display="block" mt={0.5}>
+              {t('trigger.onBehalf')}: {t(`trigger.${initiator.kind}`, { defaultValue: initiator.kind })}
+              {initiator.name ? ` — ${initiator.name}` : initiator.id ? ` — ${initiator.id}` : ''}
+            </Typography>
+          )}
+          {kind === 'assistant' && (
+            <Typography variant="caption" color="text.secondary" display="block" mt={0.5}>
+              {t('trigger.assistantHint')}
             </Typography>
           )}
           {kind === 'presence' && (

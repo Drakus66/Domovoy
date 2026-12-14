@@ -3,7 +3,7 @@
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '../test/utils';
+import { render, screen, waitFor, fireEvent, within } from '../test/utils';
 import Variables from './Variables';
 import { variablesApi, GlobalVariable } from '../api/variables';
 
@@ -68,4 +68,57 @@ describe('Variables page (Epic 3E)', () => {
     // name left blank → the Create button is disabled
     expect(screen.getByText('Создать').closest('button')).toBeDisabled();
   });
+
+  it('правка имени не откатывает значение, изменённое правилом, пока диалог был открыт', async () => {
+    mocked.getVariables.mockResolvedValue([counter]);
+    // Пока диалог открыт, правило увеличило счётчик до 7.
+    mocked.getVariable.mockResolvedValue({ ...counter, value: 7 });
+    mocked.updateVariable.mockResolvedValue();
+    render(<Variables />);
+    await waitFor(() => expect(screen.getByText('away_counter')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Изменить' }));
+    fireEvent.change(screen.getByLabelText(/Название/), { target: { value: 'away_total' } });
+    fireEvent.click(screen.getByText('Сохранить'));
+
+    await waitFor(() => expect(mocked.updateVariable).toHaveBeenCalledWith(
+      'v1', expect.objectContaining({ name: 'away_total', value: 7 }),
+    ));
+    expect(mocked.setValue).not.toHaveBeenCalled();
+  });
+
+  it('изменённое пользователем значение уходит value-only запросом', async () => {
+    mocked.getVariables.mockResolvedValue([counter]);
+    mocked.getVariable.mockResolvedValue({ ...counter, value: 7 });
+    mocked.updateVariable.mockResolvedValue();
+    mocked.setValue.mockResolvedValue();
+    render(<Variables />);
+    await waitFor(() => expect(screen.getByText('away_counter')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Изменить' }));
+    fireEvent.change(screen.getByLabelText(/Текущее значение/), { target: { value: '10' } });
+    fireEvent.click(screen.getByText('Сохранить'));
+
+    await waitFor(() => expect(mocked.setValue).toHaveBeenCalledWith('v1', 10));
+    expect(mocked.updateVariable).toHaveBeenCalledWith('v1', expect.objectContaining({ value: 7 }));
+  });
+
+  it('двойной клик по «Создать» даёт один POST, ошибка видна внутри диалога', async () => {
+    mocked.getVariables.mockResolvedValue([]);
+    let reject!: (e: unknown) => void;
+    mocked.createVariable.mockImplementation(() => new Promise((_, r) => { reject = r; }));
+    render(<Variables />);
+    await waitFor(() => expect(screen.getByText(/Переменных пока нет/)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText('Новая переменная'));
+    fireEvent.change(screen.getByLabelText(/Название/), { target: { value: 'boost' } });
+    fireEvent.click(screen.getByText('Создать'));
+    fireEvent.click(screen.getByText('Создать'));
+    expect(mocked.createVariable).toHaveBeenCalledTimes(1);
+
+    reject(Object.assign(new Error('Forbidden'), { isAxiosError: true, response: { status: 403 } }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('Недостаточно прав для этого действия')).toBeInTheDocument();
+  });
 });
+

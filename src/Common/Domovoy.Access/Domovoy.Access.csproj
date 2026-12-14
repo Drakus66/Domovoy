@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!--
+      Domovoy.Access — the access policy shared by every door into the house: who may control what,
+      in which zone, at which risk class. It is a library, not a part of one service, so the same rule
+      that guards the assistant's tools can later guard the shared kiosk and the mobile app.
+      Pure and deterministic: no I/O, no bus, no clock. Depends only on Domovoy.Contracts.
+    -->
+    <PropertyGroup>
+        <TargetFramework>net9.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <GenerateDocumentationFile>true</GenerateDocumentationFile>
+        <NoWarn>$(NoWarn);CS1591</NoWarn>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\Domovoy.Contracts\Domovoy.Contracts.csproj" />
+    </ItemGroup>
+
+</Project>

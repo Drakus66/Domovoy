@@ -198,4 +198,64 @@ public sealed class PowerTopologyTests
         var twice = SyntheticCapabilities.Apply(estimated, new EnergyProfile { Track = true });
         Assert.Equal(estimated.Select(c => c.Id), twice.Select(c => c.Id));
     }
+
+    [Fact]
+    public async Task ParentCheck_RefusesPlacingANodeUnderItsOwnDescendant()
+    {
+        // supply A → panel B → circuit C; moving A under C (or B) would close a loop.
+        var a = Guid.NewGuid().ToString();
+        var b = Guid.NewGuid().ToString();
+        var c = Guid.NewGuid().ToString();
+        await Nodes.InsertManyAsync(new[]
+        {
+            new PowerNode { Id = a, Name = "A", Kind = PowerNodeKinds.Supply },
+            new PowerNode { Id = b, Name = "B", Kind = PowerNodeKinds.Panel, ParentId = a },
+            new PowerNode { Id = c, Name = "C", Kind = PowerNodeKinds.Circuit, ParentId = b },
+        });
+
+        Assert.NotNull(await PowerTopologyEndpoints.ParentErrorAsync(_fx.Db, a, a));
+        Assert.NotNull(await PowerTopologyEndpoints.ParentErrorAsync(_fx.Db, a, b));
+        Assert.NotNull(await PowerTopologyEndpoints.ParentErrorAsync(_fx.Db, a, c));
+        Assert.Null(await PowerTopologyEndpoints.ParentErrorAsync(_fx.Db, c, a)); // moving up is fine
+        Assert.Null(await PowerTopologyEndpoints.ParentErrorAsync(_fx.Db, b, null));
+    }
+
+    [Fact]
+    public async Task ZoneParentCheck_RefusesPlacingAZoneInsideItsOwnSubZone()
+    {
+        var floor = Guid.NewGuid().ToString();
+        var room = Guid.NewGuid().ToString();
+        await _fx.Db.GetCollection<Zone>(ZoneEndpoints.Collection).InsertManyAsync(new[]
+        {
+            new Zone { Id = floor, Name = "Floor" },
+            new Zone { Id = room, Name = "Room", ParentZoneId = floor },
+        });
+
+        Assert.NotNull(await ZoneEndpoints.ParentErrorAsync(_fx.Db, floor, room));
+        Assert.NotNull(await ZoneEndpoints.ParentErrorAsync(_fx.Db, floor, floor));
+        Assert.Null(await ZoneEndpoints.ParentErrorAsync(_fx.Db, room, null));
+    }
+
+    [Fact]
+    public async Task Breakdown_SurvivesALoopAlreadyStoredInTheTopology()
+    {
+        // Written around the API (or before the check existed): A ↔ B. The recursive walk used to overflow the
+        // stack here and take the whole process down.
+        var a = Guid.NewGuid().ToString();
+        var b = Guid.NewGuid().ToString();
+        var lampId = Guid.NewGuid().ToString();
+        await Nodes.InsertManyAsync(new[]
+        {
+            new PowerNode { Id = a, Name = "Loop A", Kind = PowerNodeKinds.Panel, ParentId = b },
+            new PowerNode { Id = b, Name = "Loop B", Kind = PowerNodeKinds.Circuit, ParentId = a },
+        });
+        await Devices.InsertOneAsync(Device(lampId, "Loop lamp", b, powerW: 50));
+
+        var res = await EnergyEndpoints.BreakdownAsync(
+            _fx.Db, new Domovoy.DbGateway.Stores.Mongo.MongoTelemetryStore(_fx.Db), from: null, to: null);
+
+        var rowA = res.Nodes.Single(n => n.NodeId == a);
+        Assert.Equal(1, rowA.DeviceCount); // B (and its lamp) counted once under A
+        Assert.Null(rowA.Phase);
+    }
 }

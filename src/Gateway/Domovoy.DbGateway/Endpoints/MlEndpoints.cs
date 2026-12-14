@@ -39,7 +39,7 @@ public static class MlEndpoints
         group.MapGet("/models", async (IMongoDatabase db) =>
         {
             var docs = await Models(db).Find(FilterDefinition<MlModelDocument>.Empty)
-                .SortByDescending(x => x.TrainedAt).ToListAsync();
+                .SortByDescending(x => x.TrainedAt).Project<MlModelDocument>(WithoutArtifact).ToListAsync();
             return Results.Ok(docs.Select(ToMetadata));
         });
 
@@ -55,17 +55,18 @@ public static class MlEndpoints
             if (!string.IsNullOrEmpty(key)) filters.Add(b.Eq(x => x.Scope.Key, key));
             var filter = filters.Count == 0 ? FilterDefinition<MlModelDocument>.Empty : b.And(filters);
 
-            var doc = await Models(db).Find(filter).SortByDescending(x => x.Version).FirstOrDefaultAsync();
+            var doc = await Models(db).Find(filter).SortByDescending(x => x.Version)
+                .Project<MlModelDocument>(WithoutArtifact).FirstOrDefaultAsync();
             return doc is null ? Results.NotFound() : Results.Ok(ToMetadata(doc));
         });
 
         // Download the serialized artifact for inference.
         group.MapGet("/models/{id}/artifact", async (string id, IMongoDatabase db) =>
         {
-            var doc = await Models(db).Find(x => x.Id == id).FirstOrDefaultAsync();
-            return doc is null
+            var artifact = await Models(db).Find(x => x.Id == id).Project(x => x.Artifact).FirstOrDefaultAsync();
+            return artifact is null
                 ? Results.NotFound()
-                : Results.Bytes(doc.Artifact, "application/octet-stream");
+                : Results.Bytes(artifact, "application/octet-stream");
         });
 
         // Delete a single model version (Epic 2P retention). The UI warns when the version is pinned by a
@@ -105,14 +106,14 @@ public static class MlEndpoints
 
             // Monotonic version per (kind, target, scope) — each scope has its own version line (Epic 2I).
             var b = Builders<MlModelDocument>.Filter;
-            var prev = await Models(db)
+            var prevVersion = await Models(db)
                 .Find(b.And(
                     b.Eq(x => x.Kind, model.Kind),
                     b.Eq(x => x.TargetCapability, model.TargetCapability),
                     b.Eq(x => x.Scope.Level, model.Scope.Level),
                     b.Eq(x => x.Scope.Key, model.Scope.Key)))
-                .SortByDescending(x => x.Version).FirstOrDefaultAsync();
-            model.Version = (prev?.Version ?? 0) + 1;
+                .SortByDescending(x => x.Version).Project(x => x.Version).FirstOrDefaultAsync();
+            model.Version = prevVersion + 1; // 0 when the line is new
 
             var doc = new MlModelDocument
             {
@@ -226,6 +227,10 @@ public static class MlEndpoints
         HoldoutScore = d.HoldoutScore, Metric = d.Metric, Features = d.Features,
         Algorithm = d.Algorithm,
     };
+
+    /// <summary>Metadata reads leave the serialized model (it can be large) in the database.</summary>
+    private static readonly ProjectionDefinition<MlModelDocument> WithoutArtifact =
+        Builders<MlModelDocument>.Projection.Exclude(x => x.Artifact);
 
     private static IMongoCollection<MlModelDocument> Models(IMongoDatabase db) =>
         db.GetCollection<MlModelDocument>(Collection);

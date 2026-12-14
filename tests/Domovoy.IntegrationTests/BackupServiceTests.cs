@@ -117,6 +117,100 @@ public sealed class BackupServiceTests
     }
 
     [Fact]
+    public async Task Esphome_configs_round_trip_in_place_without_build_trees()
+    {
+        var esphomeDir = NewTempDir();
+        var backupDir = NewTempDir();
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(esphomeDir, "kitchen.yaml"), "esphome:\n  name: kitchen\n");
+            await File.WriteAllTextAsync(Path.Combine(esphomeDir, "secrets.yaml"), "api_key: abc\n");
+            // The builder's git history: object files are read-only, as git writes them.
+            var gitObject = Path.Combine(esphomeDir, ".git", "objects", "ab", "cdef01");
+            Directory.CreateDirectory(Path.GetDirectoryName(gitObject)!);
+            await File.WriteAllTextAsync(gitObject, "blob");
+            File.SetAttributes(gitObject, FileAttributes.ReadOnly);
+            // Builder metadata is kept, build output and downloaded components are not.
+            var storage = Path.Combine(esphomeDir, ".esphome", "storage", "kitchen.yaml.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(storage)!);
+            await File.WriteAllTextAsync(storage, "{}");
+            var firmware = Path.Combine(esphomeDir, ".esphome", "build", "kitchen", "firmware.bin");
+            Directory.CreateDirectory(Path.GetDirectoryName(firmware)!);
+            await File.WriteAllBytesAsync(firmware, new byte[] { 0xE9 });
+            var external = Path.Combine(esphomeDir, ".esphome", "external_components", "x", "c.h");
+            Directory.CreateDirectory(Path.GetDirectoryName(external)!);
+            await File.WriteAllTextAsync(external, "//");
+
+            var service = NewService(backupDir, pluginDir: null, esphomeDir);
+            var run = await service.CreateBackupAsync("manual");
+
+            Assert.Equal(
+                new[] { ".esphome/storage/kitchen.yaml.json", ".git/objects/ab/cdef01", "kitchen.yaml", "secrets.yaml" },
+                run.Manifest.Esphome.OrderBy(x => x, StringComparer.Ordinal));
+            Assert.Equal(4, service.List().Single(b => b.FileName == run.FileName).EsphomeFiles);
+
+            // Wreck: a hand edit, a lost secrets file, a history object rewritten.
+            await File.WriteAllTextAsync(Path.Combine(esphomeDir, "kitchen.yaml"), "broken");
+            File.Delete(Path.Combine(esphomeDir, "secrets.yaml"));
+
+            var restore = await service.RestoreBackupAsync(run.FileName);
+
+            Assert.Equal(4, restore.EsphomeFilesRestored);
+            Assert.Equal("esphome:\n  name: kitchen\n", await File.ReadAllTextAsync(Path.Combine(esphomeDir, "kitchen.yaml")));
+            Assert.Equal("api_key: abc\n", await File.ReadAllTextAsync(Path.Combine(esphomeDir, "secrets.yaml")));
+            Assert.Equal("blob", await File.ReadAllTextAsync(gitObject));
+            // Files the bundle does not carry are left alone.
+            Assert.True(File.Exists(firmware));
+        }
+        finally
+        {
+            foreach (var file in Directory.EnumerateFiles(esphomeDir, "*", SearchOption.AllDirectories))
+                File.SetAttributes(file, FileAttributes.Normal);
+            Directory.Delete(esphomeDir, recursive: true);
+            Directory.Delete(backupDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Esphome_entry_escaping_the_config_directory_is_rejected()
+    {
+        var esphomeDir = NewTempDir();
+        var backupDir = NewTempDir();
+        // A collection the bundle lists: the restore would drop it, so it surviving proves the bundle was
+        // refused before anything changed.
+        var probe = _fx.Db.GetCollection<BsonDocument>("backup_guard_" + Guid.NewGuid().ToString("N"));
+        await probe.InsertOneAsync(new BsonDocument { { "_id", "kept" } });
+        try
+        {
+            const string fileName = "domovoy-backup-20990101-000000.zip";
+            using (var zip = System.IO.Compression.ZipFile.Open(
+                       Path.Combine(backupDir, fileName), System.IO.Compression.ZipArchiveMode.Create))
+            {
+                using (var w = new StreamWriter(zip.CreateEntry("manifest.json").Open()))
+                    await w.WriteAsync(
+                        $$"""{"formatVersion":1,"collections":[{"name":"{{probe.CollectionNamespace.CollectionName}}","documents":0}],"esphome":["ok.yaml","../evil.txt"]}""");
+                using (var w = new StreamWriter(zip.CreateEntry("esphome/ok.yaml").Open()))
+                    await w.WriteAsync("esphome:");
+                using (var w = new StreamWriter(zip.CreateEntry("esphome/../evil.txt").Open()))
+                    await w.WriteAsync("pwned");
+            }
+
+            var service = NewService(backupDir, pluginDir: null, esphomeDir);
+
+            await Assert.ThrowsAsync<BackupFormatException>(() => service.RestoreBackupAsync(fileName));
+            Assert.False(File.Exists(Path.Combine(Path.GetDirectoryName(esphomeDir)!, "evil.txt")));
+            Assert.False(File.Exists(Path.Combine(esphomeDir, "ok.yaml")));
+            Assert.Equal(1, await probe.CountDocumentsAsync(FilterDefinition<BsonDocument>.Empty));
+        }
+        finally
+        {
+            await _fx.Db.DropCollectionAsync(probe.CollectionNamespace.CollectionName);
+            Directory.Delete(esphomeDir, recursive: true);
+            Directory.Delete(backupDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Retention_keeps_only_the_newest_bundles()
     {
         var backupDir = NewTempDir();
@@ -159,6 +253,100 @@ public sealed class BackupServiceTests
     }
 
     [Fact]
+    public async Task Restore_survives_concurrent_upserts_and_remakes_the_indexes()
+    {
+        var db = _fx.Db;
+        await TimeSeriesInitializer.EnsureCollectionsAsync(db, NullLogger.Instance, 0);
+        var zones = db.GetCollection<BsonDocument>("zones");
+        var zoneId = "zone-race-" + Guid.NewGuid().ToString("N");
+        await zones.InsertOneAsync(new BsonDocument { { "_id", zoneId }, { "Name", "Snapshot" } });
+
+        var backupDir = NewTempDir();
+        var service = NewService(backupDir, pluginDir: null);
+        using var stop = new CancellationTokenSource();
+        try
+        {
+            var run = await service.CreateBackupAsync("manual");
+
+            // What the EventInterceptor does all the time: upserts of documents the bundle also carries. With
+            // drop → create → ordered insert, one of them landing first broke the restore on a duplicate _id.
+            var writer = Task.Run(async () =>
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    try
+                    {
+                        await zones.UpdateOneAsync(new BsonDocument("_id", zoneId),
+                            new BsonDocument("$set", new BsonDocument("Name", "Live")), new UpdateOptions { IsUpsert = true });
+                    }
+                    catch (MongoException)
+                    {
+                        // A write racing the rename itself may be refused; the restore is what is under test.
+                    }
+                    await Task.Delay(1);
+                }
+            });
+
+            await service.RestoreBackupAsync(run.FileName);
+            stop.Cancel();
+            await writer;
+
+            Assert.NotNull(await zones.Find(new BsonDocument("_id", zoneId)).FirstOrDefaultAsync());
+            var names = await (await db.ListCollectionNamesAsync()).ToListAsync();
+            Assert.DoesNotContain(names, n => n.StartsWith(BackupService.StagingPrefix, StringComparison.Ordinal));
+
+            // Indexes come back right away (the restore brings collections with their _id index only).
+            var keys = (await (await db.GetCollection<BsonDocument>(TimeSeriesInitializer.DeviceEventsCollection)
+                .Indexes.ListAsync()).ToListAsync()).Select(i => i["key"].AsBsonDocument).ToList();
+            Assert.Contains(new BsonDocument { { "Meta.Kind", 1 }, { "Timestamp", -1 } }, keys);
+            Assert.Contains(names, n => n == TimeSeriesInitializer.DeviceEventsCollection);
+        }
+        finally
+        {
+            stop.Cancel();
+            Directory.Delete(backupDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Restore_of_a_broken_bundle_leaves_the_live_data_untouched()
+    {
+        var db = _fx.Db;
+        await TimeSeriesInitializer.EnsureCollectionsAsync(db, NullLogger.Instance, 0);
+        var zones = db.GetCollection<BsonDocument>("zones");
+
+        var backupDir = NewTempDir();
+        var service = NewService(backupDir, pluginDir: null);
+        try
+        {
+            var run = await service.CreateBackupAsync("manual");
+
+            // Truncate the telemetry entry: it is loaded in place after the swap, so it must be caught before.
+            using (var zip = System.IO.Compression.ZipFile.Open(
+                Path.Combine(backupDir, run.FileName), System.IO.Compression.ZipArchiveMode.Update))
+            {
+                var name = $"collections/{TimeSeriesInitializer.SensorReadingsCollection}.bson";
+                zip.GetEntry(name)!.Delete();
+                await using var es = zip.CreateEntry(name).Open();
+                await es.WriteAsync(new byte[] { 0x40, 0, 0, 0, 0x01 });
+            }
+
+            var liveId = "zone-live-" + Guid.NewGuid().ToString("N");
+            await zones.InsertOneAsync(new BsonDocument { { "_id", liveId }, { "Name", "Made after the backup" } });
+
+            await Assert.ThrowsAsync<BackupFormatException>(() => service.RestoreBackupAsync(run.FileName));
+
+            Assert.NotNull(await zones.Find(new BsonDocument("_id", liveId)).FirstOrDefaultAsync());
+            var names = await (await db.ListCollectionNamesAsync()).ToListAsync();
+            Assert.DoesNotContain(names, n => n.StartsWith(BackupService.StagingPrefix, StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(backupDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Illegal_file_names_are_rejected()
     {
         var backupDir = NewTempDir();
@@ -176,9 +364,12 @@ public sealed class BackupServiceTests
         }
     }
 
-    private BackupService NewService(string backupDir, string? pluginDir) =>
+    private BackupService NewService(string backupDir, string? pluginDir, string? esphomeDir = null) =>
         new(_fx.Db,
-            Options.Create(new BackupOptions { Directory = backupDir, PluginSettingsDirectory = pluginDir }),
+            Options.Create(new BackupOptions
+            {
+                Directory = backupDir, PluginSettingsDirectory = pluginDir, EsphomeConfigDirectory = esphomeDir,
+            }),
             new TestEnvironment(),
             NullLogger<BackupService>.Instance);
 

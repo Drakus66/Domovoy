@@ -2,14 +2,10 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-import { useEffect, useState } from 'react';
 import { Typography, Link as MuiLink } from '@mui/material';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import { activityApi } from '../../api/activity';
-import { homeMode, pendingProposals } from '../../store/liveData';
-
-const REFRESH_INTERVAL_MS = 60_000;
+import { automationCountToday, homeMode, pendingProposals } from '../../store/liveData';
 
 // One line under the dashboard title, spoken by the house spirit: current home
 // rhythm + what it did today + what awaits approval. Every segment is optional —
@@ -19,23 +15,8 @@ export default function DomovoyDigest() {
   // Режим и очередь предложений — из общего слоя: эту же пару читают ещё три компонента на экране.
   const mode = homeMode.use().data?.mode ?? null;
   const pending = pendingProposals.use().data?.length ?? null;
-  const [actionsToday, setActionsToday] = useState<number | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    // Счётчик, а не выгрузка: строке нужно одно число, и тянуть ради него сотни записей раз в минуту
-    // — это трафик и разбор JSON на пустом месте. Запрос свой: границы окна тут собственные.
-    const load = () => {
-      const midnight = new Date();
-      midnight.setHours(0, 0, 0, 0);
-      activityApi.count({ source: 'automation', from: midnight.toISOString() })
-        .then((count) => { if (!cancelled) setActionsToday(count); })
-        .catch(() => undefined);
-    };
-    load();
-    const interval = setInterval(load, REFRESH_INTERVAL_MS);
-    return () => { cancelled = true; clearInterval(interval); };
-  }, []);
+  // Счётчик, а не выгрузка: строке нужно одно число. Общий ресурс — опрос на паузе в скрытой вкладке.
+  const actionsToday = automationCountToday.use().data ?? null;
 
   const parts: React.ReactNode[] = [];
   if (mode) {

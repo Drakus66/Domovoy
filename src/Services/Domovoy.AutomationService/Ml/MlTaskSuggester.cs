@@ -50,7 +50,7 @@ public sealed class MlTaskSuggester : BackgroundService
     {
         if (_options.ProposalScanHours <= 0) return; // periodic scan disabled; manual endpoint still works
 
-        // A small startup delay lets the gateway + counters come up first (mirrors RuleSuggester).
+        // A small startup delay lets the gateway + counters come up first.
         try { await Task.Delay(TimeSpan.FromMinutes(3), stoppingToken); }
         catch (OperationCanceledException) { return; }
 

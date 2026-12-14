@@ -23,8 +23,15 @@ public static class OverrideMiner
     /// <summary>A rule fought in a single time band [<see cref="FromHour"/>, <see cref="ToHour"/>) — the exception to add.</summary>
     public sealed record RefineCandidate(string RuleId, int FromHour, int ToHour, int Firings, int Overrides, double OverrideRate);
 
-    public static List<RefineCandidate> Mine(IReadOnlyList<InterventionMiner.Firing> firings, AutomationOptions options)
+    /// <param name="siteZone">The site's timezone (default UTC): the band is in its hours, because the exception
+    /// becomes a <see cref="ConditionType.TimeOfDay"/> guard, which the engine reads on the site clock.</param>
+    public static List<RefineCandidate> Mine(
+        IReadOnlyList<InterventionMiner.Firing> firings, AutomationOptions options, TimeZoneInfo? siteZone = null)
     {
+        var zone = siteZone ?? TimeZoneInfo.Utc;
+        int HourOf(DateTime firedAtUtc) =>
+            TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(firedAtUtc, DateTimeKind.Utc), zone).Hour;
+
         var result = new List<RefineCandidate>();
 
         foreach (var byRule in firings.GroupBy(f => f.RuleId, StringComparer.Ordinal))
@@ -39,7 +46,12 @@ public static class OverrideMiner
 
             var byHour = new int[24];
             var ovByHour = new int[24];
-            foreach (var f in all) { byHour[f.FiredAt.Hour]++; if (f.Overridden) ovByHour[f.FiredAt.Hour]++; }
+            foreach (var f in all)
+            {
+                var hour = HourOf(f.FiredAt);
+                byHour[hour]++;
+                if (f.Overridden) ovByHour[hour]++;
+            }
 
             var foughtHours = Enumerable.Range(0, 24)
                 .Where(h => byHour[h] > 0 && (double)ovByHour[h] / byHour[h] >= options.RefineMinContextOverrideRate)

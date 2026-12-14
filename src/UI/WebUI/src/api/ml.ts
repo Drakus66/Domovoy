@@ -161,10 +161,6 @@ export const mlApi = {
   deleteModel: (id: string): Promise<void> =>
     apiClient.delete(`/api/ml/models/${encodeURIComponent(id)}`).then(() => undefined),
 
-  /** Prune old versions per (kind, target, scope) line, keeping the N most recent (Epic 2P retention). */
-  pruneModels: (keepLast: number, target?: string): Promise<{ deleted: number }> =>
-    apiClient.post<{ deleted: number }>('/api/ml/models/prune', { keepLast, target }).then((r) => r.data),
-
   // ===== ML tasks (Epic 2P) =====
 
   getTasks: (): Promise<MlTask[]> =>
@@ -180,18 +176,27 @@ export const mlApi = {
     apiClient.delete(`/api/ml/tasks/${encodeURIComponent(id)}`).then(() => undefined),
 
   /** Instant "will this train?" check for a (prospective) task (Epic 2P). */
-  dataCheck: (target: string, windowDays: number, minSamples: number, zones = true): Promise<DataCheck> =>
+  dataCheck: (
+    target: string, windowDays: number, minSamples: number, zones = true, signal?: AbortSignal,
+  ): Promise<DataCheck> =>
     apiClient
       .get<DataCheck>(
         `/api/ml/data-check?target=${encodeURIComponent(target)}&windowDays=${windowDays}` +
           `&minSamples=${minSamples}&zones=${zones}`,
+        { signal },
       )
       .then((r) => r.data),
 
-  /** Trigger a training run now: for one task or (without taskId) every enabled task. */
+  /**
+   * Trigger a training run now: for one task or (without taskId) every enabled task. The server answers only
+   * when training is done (up to ~180 s), so no client timeout — a timeout would cut the wait short and the
+   * user would press «Train» again while the first run is still going.
+   */
   train: (taskId?: string): Promise<TaskTrainResult[]> =>
     apiClient
-      .post<TaskTrainResult[]>(`/api/ml/train${taskId ? `?taskId=${encodeURIComponent(taskId)}` : ''}`)
+      .post<TaskTrainResult[]>(`/api/ml/train${taskId ? `?taskId=${encodeURIComponent(taskId)}` : ''}`, null, {
+        timeout: 0,
+      })
       .then((r) => r.data),
 
   /** Backtest scorecard: the serving model of (target, scope) vs actual history over the last `days`. */

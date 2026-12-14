@@ -22,6 +22,8 @@ import { deviceCategory, capabilityIconForCategory, CATEGORY_ACCENT } from '../c
 import { deviceLabel } from '../components/devices/deviceNaming';
 import { useDeviceCollection } from '../components/devices/useDeviceCollection';
 import { useUIStore } from '../store/uiStore';
+import { useCan } from '../store/permissions';
+import { apiErrorMessage } from '../api/errors';
 
 /**
  * The device registry: the full inventory as a dense table — every device the house knows,
@@ -43,6 +45,8 @@ export default function DeviceRegistry() {
   const [showService, setShowService] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CapabilityDevice | null>(null);
+  // Удалить устройство из реестра может только администратор (шлюз отвечает 403 остальным).
+  const isAdmin = useCan('system.admin');
   const [deleting, setDeleting] = useState(false);
 
   // Service devices hide first, so the adapter chip row only offers sources that are visible.
@@ -76,8 +80,8 @@ export default function DeviceRegistry() {
       useUIStore.getState().showNotification('success', t('registry.deleted', { name: deviceLabel(deleteTarget) }));
       setDeleteTarget(null);
       await refresh();
-    } catch {
-      setError(t('registry.deleteError'));
+    } catch (err) {
+      setError(apiErrorMessage(err, t('registry.deleteError')));
       setDeleteTarget(null);
     } finally {
       setDeleting(false);
@@ -226,7 +230,7 @@ export default function DeviceRegistry() {
                         </Typography>
                       </TableCell>
                       <TableCell align="right">
-                        {!device.isOnline && (
+                        {!device.isOnline && isAdmin && (
                           <Tooltip title={t('registry.deleteHint')}>
                             <IconButton
                               size="small"
