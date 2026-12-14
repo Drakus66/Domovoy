@@ -93,12 +93,14 @@ public static class BackupEndpoints
                 return Task.FromResult(Results.Ok(new { deleted = file }));
             }));
 
-        // In-place restore; ?restart=false skips the stack restart (tests / expert use).
+        // In-place restore; ?restart=false skips the stack restart (tests / expert use). Not tied to the request:
+        // the gateway gives up on a call after a few seconds, and a restore cut off there would leave the database
+        // half-restored. Only the host stopping can cancel it (and only before the swap, see RestoreBackupAsync).
         group.MapPost("/{file}/restore", (string file, bool? restart, BackupService backup, IMessageBus bus,
-                ILogger<BackupService> logger, CancellationToken ct) =>
+                ILogger<BackupService> logger, IHostApplicationLifetime lifetime) =>
             Guarded(async () =>
             {
-                var result = await backup.RestoreBackupAsync(file, ct);
+                var result = await backup.RestoreBackupAsync(file, lifetime.ApplicationStopping);
 
                 var restarting = restart != false;
                 if (restarting)

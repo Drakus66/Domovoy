@@ -43,7 +43,7 @@ public sealed class FindEntitiesTool : HouseToolBase
         if (string.IsNullOrWhiteSpace(query)) return ToolAnswer.Problem("Укажите, что искать (query).");
 
         var kind = call.Args.String("kind")?.ToLowerInvariant() ?? "all";
-        var house = await _kit.House.GetFreshAsync(ct);
+        var house = await _kit.HouseForAsync(call.Caller, ct);
 
         IReadOnlySet<string>? within = null;
         if (call.Args.String("zone") is { Length: > 0 } zoneName)

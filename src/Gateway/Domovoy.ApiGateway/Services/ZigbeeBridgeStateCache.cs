@@ -2,8 +2,8 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-using Domovoy.Common.Configuration;
-using Domovoy.Common.Models.Events;
+using Domovoy.Contracts.Messaging;
+using Domovoy.Contracts.Zigbee;
 using Domovoy.MessageBus;
 using Microsoft.AspNetCore.SignalR;
 using Domovoy.ApiGateway.Hubs;
@@ -23,6 +23,16 @@ public class ZigbeeDeviceCacheEntry
     public DateTime LastSeen { get; set; } = DateTime.UtcNow;
 }
 
+/// <summary>The bridge's state at one moment — read under the cache's lock, so never half old, half new.</summary>
+public sealed record ZigbeeBridgeSnapshot(
+    bool IsOnline, string Version, string CoordinatorType, string CoordinatorAddress, int Channel, int PanId,
+    bool PermitJoin, int PermitJoinTimeout, DateTime LastUpdated);
+
+/// <summary>
+/// The last known Zigbee bridge state. Written by the bus handlers of <see cref="ZigbeeBridgeCacheUpdater"/> — which
+/// run in parallel (each subscription has its own channel) — and read by HTTP requests: every access goes through
+/// one lock, and readers get copies (<see cref="Snapshot"/>, <see cref="GetDevices"/>), never the live objects.
+/// </summary>
 public class ZigbeeBridgeStateCache
 {
     private readonly object _lock = new();
@@ -39,16 +49,16 @@ public class ZigbeeBridgeStateCache
 
     private readonly Dictionary<string, ZigbeeDeviceCacheEntry> _devices = new();
 
-    public void ApplyBridgeState(ZigbeeBridgeStateEvent ev)
+    public void ApplyBridgeState(ZigbeeBridgeStateV1 ev)
     {
         lock (_lock)
         {
-            IsOnline = ev.IsOnline;
+            IsOnline = ev.Online;
             LastUpdated = DateTime.UtcNow;
         }
     }
 
-    public void ApplyBridgeInfo(ZigbeeBridgeInfoEvent ev)
+    public void ApplyBridgeInfo(ZigbeeBridgeInfoV1 ev)
     {
         lock (_lock)
         {
@@ -80,9 +90,30 @@ public class ZigbeeBridgeStateCache
         lock (_lock) _devices[entry.IeeeAddress] = entry;
     }
 
+    public ZigbeeBridgeSnapshot Snapshot()
+    {
+        lock (_lock)
+            return new ZigbeeBridgeSnapshot(IsOnline, Version, CoordinatorType, CoordinatorAddress, Channel, PanId,
+                PermitJoin, PermitJoinTimeout, LastUpdated);
+    }
+
+    /// <summary>Copies of the entries: their state dictionaries are written under the lock and must not be
+    /// enumerated by a reader outside it.</summary>
     public IReadOnlyList<ZigbeeDeviceCacheEntry> GetDevices()
     {
-        lock (_lock) return _devices.Values.ToList().AsReadOnly();
+        lock (_lock)
+            return _devices.Values.Select(d => new ZigbeeDeviceCacheEntry
+            {
+                IeeeAddress = d.IeeeAddress,
+                FriendlyName = d.FriendlyName,
+                Type = d.Type,
+                Supported = d.Supported,
+                Model = d.Model,
+                Vendor = d.Vendor,
+                Description = d.Description,
+                State = new Dictionary<string, object>(d.State),
+                LastSeen = d.LastSeen,
+            }).ToList().AsReadOnly();
     }
 }
 
@@ -108,39 +139,32 @@ public class ZigbeeBridgeCacheUpdater : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         // Awaited, with the stopping token — see EventRelayService for why fire-and-forget here is a trap.
-        await _messageBus.SubscribeAsync<ZigbeeBridgeStateEvent>(
-            "apigateway-zigbee-state",
-            MessageBusConfiguration.ZigbeeBridgeExchange,
-            MessageBusConfiguration.ZigbeeBridgeStateRoutingKey,
-            HandleBridgeState,
-            stoppingToken);
+        var state = BusRoutes.For(MessageTypes.ZigbeeBridgeState)!;
+        await _messageBus.SubscribeAsync<Envelope<ZigbeeBridgeStateV1>>(
+            "apigateway-zigbee-state-v1", state.Exchange, state.RoutingKey, HandleBridgeState, stoppingToken);
 
-        await _messageBus.SubscribeAsync<ZigbeeBridgeInfoEvent>(
-            "apigateway-zigbee-info",
-            MessageBusConfiguration.ZigbeeBridgeExchange,
-            MessageBusConfiguration.ZigbeeBridgeInfoRoutingKey,
-            HandleBridgeInfo,
-            stoppingToken);
+        var info = BusRoutes.For(MessageTypes.ZigbeeBridgeInfo)!;
+        await _messageBus.SubscribeAsync<Envelope<ZigbeeBridgeInfoV1>>(
+            "apigateway-zigbee-info-v1", info.Exchange, info.RoutingKey, HandleBridgeInfo, stoppingToken);
 
-        await _messageBus.SubscribeAsync<ZigbeeNetworkEvent>(
-            "apigateway-zigbee-network",
-            MessageBusConfiguration.ZigbeeBridgeExchange,
-            MessageBusConfiguration.ZigbeeNetworkEventRoutingKey,
-            HandleNetworkEvent,
-            stoppingToken);
+        var network = BusRoutes.For(MessageTypes.ZigbeeNetworkEvent)!;
+        await _messageBus.SubscribeAsync<Envelope<ZigbeeNetworkEventV1>>(
+            "apigateway-zigbee-network-v1", network.Exchange, network.RoutingKey, HandleNetworkEvent, stoppingToken);
 
         _logger.LogInformation("ZigbeeBridgeCacheUpdater subscriptions active");
     }
 
-    private async Task HandleBridgeState(ZigbeeBridgeStateEvent ev)
+    private async Task HandleBridgeState(Envelope<ZigbeeBridgeStateV1> envelope)
     {
+        var ev = envelope.Data;
         _cache.ApplyBridgeState(ev);
-        await _hub.Clients.All.SendAsync("ZigbeeBridgeStateChanged", ev.IsOnline);
-        _logger.LogInformation("Zigbee bridge {State}", ev.IsOnline ? "online" : "offline");
+        await _hub.Clients.All.SendAsync("ZigbeeBridgeStateChanged", ev.Online);
+        _logger.LogInformation("Zigbee bridge {State}", ev.Online ? "online" : "offline");
     }
 
-    private async Task HandleBridgeInfo(ZigbeeBridgeInfoEvent ev)
+    private async Task HandleBridgeInfo(Envelope<ZigbeeBridgeInfoV1> envelope)
     {
+        var ev = envelope.Data;
         _cache.ApplyBridgeInfo(ev);
         await _hub.Clients.All.SendAsync("ZigbeeBridgeInfoUpdated", new
         {
@@ -153,8 +177,9 @@ public class ZigbeeBridgeCacheUpdater : BackgroundService
         });
     }
 
-    private async Task HandleNetworkEvent(ZigbeeNetworkEvent ev)
+    private async Task HandleNetworkEvent(Envelope<ZigbeeNetworkEventV1> envelope)
     {
+        var ev = envelope.Data;
         await _hub.Clients.All.SendAsync("ZigbeeNetworkEvent", new
         {
             ev.EventType,

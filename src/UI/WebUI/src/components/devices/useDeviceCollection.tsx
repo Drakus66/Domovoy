@@ -2,7 +2,7 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from 'i18next';
 import { HubConnection } from '@microsoft/signalr';
@@ -17,6 +17,7 @@ import {
 import type { CommandFn } from './CapabilityControls';
 import { deviceLabel, proposeZoneName } from './deviceNaming';
 import { useDeviceRename } from './useDeviceRename';
+import { apiErrorMessage } from '../../api/errors';
 
 /**
  * Одна коллекция устройств на всё приложение: список, зоны, живое состояние по SignalR и действия
@@ -30,33 +31,70 @@ import { useDeviceRename } from './useDeviceRename';
 
 // Один хаб на приложение: подписчики считаются, последний уходящий останавливает соединение.
 // Раньше каждая страница поднимала своё соединение и получала весь поток состояний независимо.
-let hub: HubConnection | null = null;
+//
+// Флаг отмены живёт в замыкании КОНКРЕТНОГО соединения, а не в модуле. С общим флагом переход между
+// страницами ломался: уходящая страница гасила соединение, приходящая сразу заводила новое и
+// сбрасывала флаг — и onclose старого соединения, сработавший позже, видел «не отменено» и
+// перезапускал остановленное соединение. Получалось осиротевшее второе соединение с хабом.
+interface HubLease {
+  conn: HubConnection;
+  cancel: () => void;
+}
+
+let hub: HubLease | null = null;
 let hubUsers = 0;
-let hubCancelled = false;
 
-function acquireHub(): () => void {
+/**
+ * События хаба, которые общий обработчик сознательно пропускает: их слушает только страница Zigbee
+ * (через дополнительные обработчики {@link acquireHub}). Без пустого обработчика SignalR пишет
+ * предупреждение на каждое такое событие на любой другой странице.
+ */
+const IGNORED_HUB_EVENTS = ['ZigbeeBridgeStateChanged', 'ZigbeeBridgeInfoUpdated', 'ZigbeeNetworkEvent'];
+
+function openHub(): HubLease {
+  let cancelled = false;
+  const isCancelled = () => cancelled;
+  const conn = buildDeviceHubConnection();
+
+  conn.on('DeviceStateUpdated', (deviceId: string, state: Record<string, unknown>) => {
+    applyDeviceState(deviceId, state);
+  });
+  // Новое устройство в доме — перечитываем список: описания capability по хабу не приходят.
+  conn.on('DeviceDiscovered', () => { capabilityDevices.refresh(); });
+  // Без обработчика SignalR пишет предупреждение на каждое такое событие.
+  IGNORED_HUB_EVENTS.forEach((name) => conn.on(name, () => undefined));
+  conn.onclose(() => { if (!isCancelled()) startDeviceHub(conn, isCancelled); });
+
+  startDeviceHub(conn, isCancelled);
+  return {
+    conn,
+    cancel: () => {
+      cancelled = true;
+      void conn.stop();
+    },
+  };
+}
+
+/**
+ * Подписаться на общий хаб устройств; `onEvent` — дополнительные обработчики экрана (снимаются при
+ * отписке). Возвращает функцию отписки.
+ */
+export function acquireHub(onEvents?: Record<string, (...args: never[]) => void>): () => void {
   hubUsers += 1;
-  if (hubUsers === 1) {
-    hubCancelled = false;
-    const conn = buildDeviceHubConnection();
+  if (hubUsers === 1) hub = openHub();
+  const lease = hub!;
+  const extra = Object.entries(onEvents ?? {}) as Array<[string, (...args: unknown[]) => void]>;
+  extra.forEach(([name, handler]) => lease.conn.on(name, handler));
 
-    conn.on('DeviceStateUpdated', (deviceId: string, state: Record<string, unknown>) => {
-      applyDeviceState(deviceId, state);
-    });
-    // Новое устройство в доме — перечитываем список: описания capability по хабу не приходят.
-    conn.on('DeviceDiscovered', () => { capabilityDevices.refresh(); });
-    conn.onclose(() => { if (!hubCancelled) startDeviceHub(conn, () => hubCancelled); });
-
-    startDeviceHub(conn, () => hubCancelled);
-    hub = conn;
-  }
-
+  let released = false;
   return () => {
+    if (released) return;
+    released = true;
+    extra.forEach(([name, handler]) => lease.conn.off(name, handler));
     hubUsers -= 1;
     if (hubUsers === 0) {
-      hubCancelled = true;
-      hub?.stop();
-      hub = null;
+      lease.cancel();
+      if (hub === lease) hub = null;
     }
   };
 }
@@ -85,8 +123,8 @@ export function useDeviceCollection(): DeviceCollection {
 
   const devicesState = capabilityDevices.use();
   const zonesState = zonesResource.use();
-  const devices = devicesState.data ?? [];
-  const zones = zonesState.data ?? [];
+  const devices = useMemo(() => devicesState.data ?? [], [devicesState.data]);
+  const zones = useMemo(() => zonesState.data ?? [], [zonesState.data]);
 
   useEffect(() => acquireHub(), []);
 
@@ -107,7 +145,12 @@ export function useDeviceCollection(): DeviceCollection {
   const handleCommand = useCallback<CommandFn>((deviceId, set) => {
     applyDeviceCommand(deviceId, set); // оптимистично: контрол отражает намерение сразу
     capabilityDevicesApi.sendCommand(deviceId, set)
-      .catch(() => setError(i18n.t('devices:errors.command')));
+      .catch((err) => {
+        // Отказ (403 по политике доступа, 503 «нет данных доступа») или сбой: команда не ушла, а
+        // плитка уже показывает новое состояние — перечитываем реестр, чтобы вернуть правду.
+        setError(apiErrorMessage(err, i18n.t('devices:errors.command')));
+        void capabilityDevices.refresh();
+      });
   }, []);
 
   const { dialog: renameDialog, requestRename } = useDeviceRename(patchAliases);
@@ -116,7 +159,7 @@ export function useDeviceCollection(): DeviceCollection {
     const device = devices.find((d) => d.id === deviceId);
     patchDevice(deviceId, { zoneId: zoneId ?? '' });
     capabilityDevicesApi.assignZone(deviceId, zoneId)
-      .catch(() => setError(i18n.t('devices:errors.assignZone')));
+      .catch((err) => { setError(apiErrorMessage(err, i18n.t('devices:errors.assignZone'))); void capabilityDevices.refresh(); });
 
     if (device) {
       const newZoneName = zoneId ? (zones.find((z) => z.id === zoneId)?.name ?? null) : null;
@@ -128,13 +171,13 @@ export function useDeviceCollection(): DeviceCollection {
   const handleSetAlias = useCallback((deviceId: string, alias: string | null) => {
     patchDevice(deviceId, { alias });
     capabilityDevicesApi.setAlias(deviceId, alias)
-      .catch(() => setError(i18n.t('devices:errors.setAlias')));
+      .catch((err) => { setError(apiErrorMessage(err, i18n.t('devices:errors.setAlias'))); void capabilityDevices.refresh(); });
   }, []);
 
   const handleSetArchetype = useCallback((deviceId: string, archetype: string | null) => {
     patchDevice(deviceId, { archetype });
     capabilityDevicesApi.setArchetype(deviceId, archetype)
-      .catch(() => setError(i18n.t('devices:errors.setArchetype')));
+      .catch((err) => { setError(apiErrorMessage(err, i18n.t('devices:errors.setArchetype'))); void capabilityDevices.refresh(); });
   }, []);
 
   return {

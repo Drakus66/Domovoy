@@ -2,6 +2,8 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+using Domovoy.DbGateway.Serializers;
+
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization.Attributes;
 
@@ -33,10 +35,13 @@ public class DeviceEventLog
     /// <summary>Capability whose value changed (on_off, brightness, temperature, …); empty for whole-device commands.</summary>
     public string CapabilityId { get; set; } = string.Empty;
 
-    /// <summary>Previous value (state delta), null if unknown / first observation.</summary>
+    /// <summary>Previous value (state delta), null if unknown / first observation. A map or a list (a colour
+    /// <c>{x, y}</c>) is stored as plain BSON, see <see cref="PlainValueSerializer"/>.</summary>
+    [BsonSerializer(typeof(PlainValueSerializer))]
     public object? OldValue { get; set; }
 
     /// <summary>New value the capability changed to (or the commanded value).</summary>
+    [BsonSerializer(typeof(PlainValueSerializer))]
     public object? NewValue { get; set; }
 
     /// <summary>What caused the change: <c>user</c> | <c>rule</c> | <c>device</c> | <c>ml</c> | <c>block</c> | <c>presence</c> | <c>scene</c> | <c>assistant</c>.</summary>

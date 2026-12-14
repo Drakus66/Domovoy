@@ -13,6 +13,7 @@ import { blocksApi, BlockCatalogEntry } from '../../api/blocks';
 import { CapabilityDevice, effectiveArchetype, isUnassignedZone } from '../../api/capabilityDevices';
 import { MlTask } from '../../api/ml';
 import type { Zone } from '../../api/zones';
+import { deviceLabel } from '../devices/deviceNaming';
 import {
   applicableTypesFor, boundOutputOf, governorTypesFor, measuredInputOf, measuredSourceCandidates,
   suitableDevicesFor,
@@ -102,7 +103,7 @@ export default function MlApplyWizard({
     setError(null);
     try {
       await blocksApi.createBlock({
-        name: name.trim() || t('apply.defaultName', { type: type.title, device: governed.name }),
+        name: name.trim() || t('apply.defaultName', { type: type.title, device: deviceLabel(governed) }),
         typeId: type.typeId,
         enabled: true,
         params: {
@@ -128,7 +129,7 @@ export default function MlApplyWizard({
   return (
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
       <DialogTitle>
-        {task ? t('apply.titleFromTask', { name: task.name }) : t('apply.titleFromDevice', { name: device?.name ?? '' })}
+        {task ? t('apply.titleFromTask', { name: task.name }) : t('apply.titleFromDevice', { name: device ? deviceLabel(device) : '' })}
       </DialogTitle>
       <DialogContent>
         <Stepper activeStep={step} sx={{ my: 2 }}>
@@ -194,7 +195,7 @@ export default function MlApplyWizard({
                       {governable.map((d) => (
                         <MenuItem key={d.id} value={d.id}>
                           <Stack direction="row" spacing={1} alignItems="center" width="100%">
-                            <span>{d.name}</span>
+                            <span>{deviceLabel(d)}</span>
                             <Box flex={1} />
                             <Chip size="small" variant="outlined" label={effectiveArchetype(d).replace(/_/g, ' ')} />
                             <Chip size="small" variant="outlined" label={zoneName(d.zoneId)} />
@@ -220,7 +221,7 @@ export default function MlApplyWizard({
                 {sources.map((d) => (
                   <MenuItem key={d.id} value={d.id}>
                     <Stack direction="row" spacing={1} alignItems="center" width="100%">
-                      <span>{d.name}</span>
+                      <span>{deviceLabel(d)}</span>
                       <Box flex={1} />
                       {d.id === governed?.id && <Chip size="small" color="primary" variant="outlined" label={t('apply.sameDevice')} />}
                       <Chip size="small" variant="outlined" label={zoneName(d.zoneId)} />
@@ -236,7 +237,7 @@ export default function MlApplyWizard({
           <Stack spacing={2}>
             <TextField
               fullWidth label={t('apply.name')} value={name}
-              placeholder={t('apply.defaultName', { type: type.title, device: governed.name })}
+              placeholder={t('apply.defaultName', { type: type.title, device: deviceLabel(governed) })}
               onChange={(e) => setName(e.target.value)}
             />
             <TextField select fullWidth label={t('apply.stage')} value={stage}
@@ -248,7 +249,7 @@ export default function MlApplyWizard({
             </TextField>
             <Alert severity="info" icon={false}>
               <Typography variant="body2">
-                {t('apply.summary', { device: governed.name, capability: output, signal: sources.find((s) => s.id === sourceId)?.name ?? '—' })}
+                {t('apply.summary', { device: deviceLabel(governed), capability: output, signal: (() => { const src = sources.find((x) => x.id === sourceId); return src ? deviceLabel(src) : '—'; })() })}
               </Typography>
               {effectiveTask && (effectiveTask.clampMin != null || effectiveTask.clampMax != null) && (
                 <Typography variant="caption" display="block" mt={0.5}>

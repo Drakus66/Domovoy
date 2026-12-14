@@ -2,6 +2,7 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+using Domovoy.Common.Versioning;
 using Domovoy.Updater.Model;
 using Domovoy.Updater.Services;
 
@@ -81,6 +82,9 @@ public static class UpdateEndpoints
             UpdateExecutor executor,
             CancellationToken ct) =>
         {
+            // Занятость проверяем до похода в реестр — и окончательно ниже, захватывая замок.
+            if (executor.IsBusy) return Busy();
+
             var snapshot = await catalog.BuildAsync(ct);
             var resolver = new DependencyResolver(snapshot.Installed, snapshot.Available);
 
@@ -95,8 +99,11 @@ public static class UpdateEndpoints
                 return Results.Ok(new { status = "up-to-date" });
 
             // Обновление длится минуты и по дороге перезапускает api-gateway и webui, поэтому
-            // отвечаем сразу, а ход выполнения UI дочитывает из /api/updates/status.
-            RunDetached(background, "обновление", () => executor.ApplyAsync(plan, snapshot, request.Backup, CancellationToken.None));
+            // отвечаем сразу, а ход выполнения UI дочитывает из /api/updates/status. Замок берётся здесь,
+            // до ответа: «started» при уже идущем прогоне было неправдой, а отказ уходил только в журнал.
+            var started = executor.TryStartApply(plan, snapshot, request.Backup);
+            if (started is null) return Busy();
+            Observe(background, "обновление", started);
 
             return Results.Accepted("/api/updates/status", new { status = "started", plan = ToDto(plan, snapshot.Channel) });
         });
@@ -110,33 +117,43 @@ public static class UpdateEndpoints
         app.MapGet("/api/updates/history", (UpdateExecutor executor) =>
             Results.Ok(executor.GetHistory().Reverse()));
 
+        // Откат последнего успешного прогона — к снимку, снятому этим прогоном перед стартом.
         app.MapPost("/api/updates/rollback", (UpdateExecutor executor) =>
         {
-            RunDetached(background, "откат", () => executor.RollbackAsync(CancellationToken.None));
-            return Results.Accepted("/api/updates/status", new { status = "started" });
+            if (executor.IsBusy) return Busy();
+
+            var target = executor.FindRollbackTarget();
+            if (target is null)
+                return Results.Conflict(new
+                {
+                    status = "nothing-to-rollback",
+                    error = "Нет успешного обновления, к которому можно откатиться.",
+                });
+
+            var started = executor.TryStartRollback(target);
+            if (started is null) return Busy();
+            Observe(background, "откат", started);
+
+            return Results.Accepted("/api/updates/status", new { status = "started", rollbackOf = target.Id });
         });
     }
 
+    /// <summary>409: an update or a rollback already holds the executor. Nothing was started.</summary>
+    private static IResult Busy() =>
+        Results.Conflict(new { status = "busy", error = UpdateExecutor.BusyMessage });
+
     /// <summary>
-    /// Запускает долгую операцию в фоне, отвечая клиенту сразу. Наблюдаемость обязательна: голый
-    /// <c>_ = Task.Run(...)</c> терял бы исключение целиком — прогон бы просто не начался, а в журнале
-    /// не осталось бы ни строки. Сам ход выполнения пишется в state/current-run.json, поэтому здесь
-    /// нужно поймать ровно то, что не дошло даже до него.
+    /// Наблюдает за долгой операцией, запущенной в фоне. Обязательно: голый <c>_ = task</c> терял бы
+    /// исключение целиком — прогон бы просто не начался, а в журнале не осталось бы ни строки. Сам ход
+    /// выполнения пишется в state/current-run.json, поэтому здесь нужно поймать ровно то, что не дошло
+    /// даже до него.
     /// </summary>
-    private static void RunDetached(ILogger logger, string what, Func<Task> operation)
-    {
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await operation();
-            }
-            catch (Exception ex)
-            {
-                logger.LogError(ex, "Фоновая операция «{What}» завершилась с ошибкой", what);
-            }
-        });
-    }
+    private static void Observe(ILogger logger, string what, Task operation) =>
+        operation.ContinueWith(
+            t => logger.LogError(t.Exception, "Фоновая операция «{What}» завершилась с ошибкой", what),
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted,
+            TaskScheduler.Default);
 
     private static object ToDto(UpdatePlan plan, string channel) => new
     {

@@ -117,8 +117,8 @@ public sealed class HistoryBatchTests
         var d = Guid.NewGuid().ToString();
         var now = DateTime.UtcNow;
 
-        // Counter reset mid-bucket (device reboot): last < first ⇒ delta reads as "restarted, then climbed
-        // to last" (never a spurious negative).
+        // Counter reset mid-bucket (device reboot): a drop reads as "restarted from zero, then climbed to the
+        // new value" (never a spurious negative), and the growth before the reset still counts.
         await Readings.InsertManyAsync(new[]
         {
             Reading(d, "energy", 40, now.AddSeconds(-6)),
@@ -128,8 +128,69 @@ public sealed class HistoryBatchTests
 
         var delta = await Store.AggregateBatchAsync(
             new[] { new SeriesSpec(d, "energy") }, null, null, "hour", "delta", null, default);
-        Assert.Equal(3, Assert.Single(delta.Single().Buckets).Value, 3); // reset → last (3)
+        Assert.Equal(5, Assert.Single(delta.Single().Buckets).Value, 3); // 42 − 40, then reset → +3
     }
+
+    [Fact]
+    public async Task AggregateBatch_Delta_CountsGrowthBetweenBuckets()
+    {
+        var d = Guid.NewGuid().ToString();
+        var hour = TruncHour(DateTime.UtcNow).AddHours(-5);
+
+        // One reading per hour: the old in-bucket last − first read every hour as 0.
+        await Readings.InsertManyAsync(new[]
+        {
+            Reading(d, "energy", 10, hour.AddMinutes(30)),
+            Reading(d, "energy", 12, hour.AddHours(1).AddMinutes(30)),
+            Reading(d, "energy", 15, hour.AddHours(2).AddMinutes(30)),
+        });
+
+        var buckets = (await Store.AggregateBatchAsync(
+            new[] { new SeriesSpec(d, "energy") }, hour, null, "hour", "delta", null, default)).Single().Buckets;
+
+        Assert.Equal(new[] { 0d, 2d, 3d }, buckets.Select(b => Math.Round(b.Value, 3)));
+        Assert.Equal(hour.AddHours(1), buckets[1].Timestamp);
+
+        var growth = await Store.GrowthBySeriesAsync(new[] { new SeriesSpec(d, "energy") }, hour, null, default);
+        Assert.Equal(5, Assert.Single(growth).Total, 3);
+    }
+
+    [Fact]
+    public async Task AggregateBatch_LimitsBucketsPerSeries_NotAcrossAllSeries()
+    {
+        // 8 devices × 720 hourly readings = 5760 buckets — over the old single $limit of 5000, which cut the
+        // devices sorting last and under-reported a month of energy.
+        var start = TruncHour(DateTime.UtcNow).AddHours(-720);
+        var devices = Enumerable.Range(0, 8).Select(_ => Guid.NewGuid().ToString()).ToList();
+        await Readings.InsertManyAsync(devices.SelectMany(dev =>
+            Enumerable.Range(0, 720).Select(h => Reading(dev, "energy", h, start.AddHours(h).AddMinutes(10)))));
+
+        var specs = devices.Select(dev => new SeriesSpec(dev, "energy")).ToList();
+        var series = await Store.AggregateBatchAsync(specs, start, null, "hour", "delta", int.MaxValue, default);
+
+        Assert.Equal(8, series.Count);
+        Assert.All(series, s =>
+        {
+            Assert.Equal(720, s.Buckets.Count);
+            Assert.Equal(719, s.Buckets.Sum(b => b.Value), 3); // +1 kWh an hour, the first reading has no predecessor
+        });
+
+        // maxPoints keeps the newest buckets of each series.
+        var capped = await Store.AggregateBatchAsync(specs, start, null, "hour", "delta", 24, default);
+        Assert.All(capped, s =>
+        {
+            Assert.Equal(24, s.Buckets.Count);
+            Assert.Equal(start.AddHours(719), s.Buckets[^1].Timestamp);
+        });
+
+        var totals = await Store.GrowthBySeriesAsync(specs, start, null, default);
+        Assert.All(totals, t => Assert.Equal(719, t.Total, 3));
+
+        var hourly = await Store.GrowthByBucketAsync(specs, start, null, "hour", default);
+        Assert.Equal(8 * 719, hourly.Sum(b => b.Total), 3);
+    }
+
+    private static DateTime TruncHour(DateTime t) => new(t.Year, t.Month, t.Day, t.Hour, 0, 0, DateTimeKind.Utc);
 
     [Fact]
     public async Task AggregateBatch_RejectsBadBucket_AndEmptySeriesIsEmpty()

@@ -2,7 +2,6 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-using Domovoy.Common.Configuration;
 using Domovoy.Common.Logging;
 using Domovoy.CommutePlugin;
 using Domovoy.CommutePlugin.Services;

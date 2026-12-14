@@ -9,13 +9,13 @@ using MongoDB.Driver;
 
 namespace Domovoy.DbGateway.Stores.Mongo;
 
-/// <summary>MongoDB implementation of <see cref="IFirmwareStore"/> (collection <c>firmware_targets</c>).</summary>
+/// <summary>MongoDB implementation of <see cref="IFirmwareStore"/> (collection <c>firmware_targets</c>; its index by
+/// device is in <see cref="Services.IndexInitializer"/>).</summary>
 public sealed class MongoFirmwareStore : IFirmwareStore
 {
     public const string Collection = "firmware_targets";
 
     private readonly IMongoDatabase _db;
-    private int _indexed;
 
     public MongoFirmwareStore(IMongoDatabase db) => _db = db;
 
@@ -42,19 +42,8 @@ public sealed class MongoFirmwareStore : IFirmwareStore
 
     private IMongoCollection<TargetDocument> Targets => _db.GetCollection<TargetDocument>(Collection);
 
-    private async Task EnsureIndexAsync(CancellationToken ct)
-    {
-        if (Interlocked.Exchange(ref _indexed, 1) == 1) return;
-        await Targets.Indexes.CreateOneAsync(
-            new CreateIndexModel<TargetDocument>(
-                Builders<TargetDocument>.IndexKeys.Ascending(x => x.DeviceIds),
-                new CreateIndexOptions { Name = "device_ids" }),
-            cancellationToken: ct);
-    }
-
     public async Task UpsertAsync(FirmwareTargetV1 target, DateTime reportedAt, CancellationToken ct = default)
     {
-        await EnsureIndexAsync(ct);
         var update = Builders<TargetDocument>.Update
             .Set(x => x.AdapterSource, target.AdapterSource)
             .Set(x => x.Name, target.Name)

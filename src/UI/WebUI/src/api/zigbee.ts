@@ -65,3 +65,67 @@ export const zigbeeApi = {
       .delete(`/api/zigbee/devices/${encodeURIComponent(friendlyName)}`)
       .then((r) => r.data),
 };
+
+/** Источник адаптера Zigbee2MQTT в реестре capability-устройств (`DeviceIdentity.AdapterSource`). */
+export const ZIGBEE_ADAPTER_SOURCE = 'Zigbee2Mqtt';
+
+/**
+ * Capability-устройство, соответствующее устройству Zigbee. Адаптер публикует устройство под именем
+ * `friendly_name` (а id выводит из IEEE-адреса хешем на сервере), поэтому сопоставление — по источнику
+ * и имени; IEEE-адрес — запасной вариант для устройств, которые ещё не переименованы.
+ */
+export function findCapabilityDeviceId(
+  devices: ReadonlyArray<{ id: string; name: string; adapterSource: string }>,
+  zigbee: Pick<ZigbeeDevice, 'friendlyName' | 'ieeeAddress'>,
+): string | null {
+  const own = devices.filter((d) => d.adapterSource === ZIGBEE_ADAPTER_SOURCE);
+  return own.find((d) => d.name === zigbee.friendlyName)?.id
+    ?? own.find((d) => d.name === zigbee.ieeeAddress)?.id
+    ?? null;
+}
+
+/**
+ * Перевод правки состояния в терминах zigbee2mqtt (`state: 'ON'`, яркость 0..254) в команду общего
+ * контура устройств (`on_off`, `brightness` в процентах) — так же, как её кодирует адаптер.
+ */
+export function toCapabilityCommand(updates: Record<string, unknown>): Record<string, unknown> {
+  const set: Record<string, unknown> = {};
+  if (typeof updates.state === 'string') set.on_off = updates.state.toUpperCase() === 'ON';
+  if (typeof updates.brightness === 'number') {
+    set.brightness = Math.round((Math.min(254, Math.max(0, updates.brightness)) / 254) * 100);
+  }
+  return set;
+}
+
+/** Что шлюз присылает в `ZigbeeBridgeInfoUpdated` (плоский объект, см. ZigbeeBridgeStateCache). */
+export interface ZigbeeBridgeInfoEvent {
+  version?: string;
+  coordinatorType?: string;
+  channel?: number;
+  panId?: number;
+  permitJoin?: boolean;
+  permitJoinTimeout?: number;
+}
+
+/** Влить плоское событие о мосте во вложенную модель страницы. */
+export function applyBridgeInfo(prev: ZigbeeBridge | null, info: ZigbeeBridgeInfoEvent): ZigbeeBridge | null {
+  if (!prev) return prev;
+  return {
+    ...prev,
+    version: info.version ?? prev.version,
+    coordinator: { ...prev.coordinator, type: info.coordinatorType ?? prev.coordinator.type },
+    network: {
+      channel: info.channel ?? prev.network.channel,
+      panId: info.panId ?? prev.network.panId,
+    },
+    permitJoin: info.permitJoin ?? prev.permitJoin,
+    permitJoinTimeout: info.permitJoinTimeout ?? prev.permitJoinTimeout,
+  };
+}
+
+/** Что шлюз присылает в `ZigbeeNetworkEvent`. */
+export interface ZigbeeNetworkEventPayload {
+  eventType: string;
+  friendlyName: string;
+  ieeeAddress?: string;
+}

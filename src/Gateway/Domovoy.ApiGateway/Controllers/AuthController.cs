@@ -2,7 +2,6 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-using System.Collections.Concurrent;
 using System.Net.Http.Json;
 
 using Domovoy.ApiGateway.Services;
@@ -28,23 +27,23 @@ public class AuthController : ControllerBase
 {
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly JwtTokenService _jwt;
+    private readonly UserInfoClient _users;
+    private readonly LoginThrottle _throttle;
     private readonly bool _enabled;
     private readonly ILogger<AuthController> _logger;
-
-    // Lightweight in-memory login throttle. Single-process gateway, single household — a static map keyed by
-    // username+client-ip is enough to blunt online guessing; a lost restart just clears the counters.
-    private static readonly ConcurrentDictionary<string, (int Failures, DateTime LockedUntil)> Attempts = new();
-    private const int MaxFailures = 5;
-    private static readonly TimeSpan LockoutWindow = TimeSpan.FromMinutes(5);
 
     public AuthController(
         IHttpClientFactory httpClientFactory,
         JwtTokenService jwt,
+        UserInfoClient users,
+        LoginThrottle throttle,
         IConfiguration config,
         ILogger<AuthController> logger)
     {
         _httpClientFactory = httpClientFactory;
         _jwt = jwt;
+        _users = users;
+        _throttle = throttle;
         _enabled = config.GetSection("JwtSettings").GetValue<bool>("Enabled");
         _logger = logger;
     }
@@ -59,10 +58,12 @@ public class AuthController : ControllerBase
         if (string.IsNullOrWhiteSpace(req.Username) || string.IsNullOrWhiteSpace(req.Password))
             return Unauthorized(new { error = "invalid credentials" });
 
-        var throttleKey = $"{req.Username.Trim().ToLowerInvariant()}|{ClientIp()}";
-        if (IsLockedOut(throttleKey, out var retryAfter))
+        // The client address is the real one: UseForwardedHeaders takes it from the trusted proxy (nginx), so the
+        // key is not the same for everyone behind it and a stranger cannot lock the owner out.
+        var throttleKey = LoginThrottle.Key(req.Username, HttpContext.Connection.RemoteIpAddress?.ToString());
+        if (!_throttle.TryBegin(throttleKey, out var retryAfter))
         {
-            Response.Headers["Retry-After"] = ((int)retryAfter.TotalSeconds).ToString();
+            Response.Headers["Retry-After"] = ((int)Math.Ceiling(retryAfter.TotalSeconds)).ToString();
             return StatusCode(StatusCodes.Status429TooManyRequests, new { error = "too many attempts, try again later" });
         }
 
@@ -77,17 +78,15 @@ public class AuthController : ControllerBase
         }
         catch (Exception ex)
         {
+            _throttle.Refund(throttleKey);
             _logger.LogError(ex, "Credential verification failed to reach the DbGateway");
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "auth backend unavailable" });
         }
 
         if (verify is null || !verify.Success || verify.User is null)
-        {
-            RegisterFailure(throttleKey);
             return Unauthorized(new { error = "invalid credentials" });
-        }
 
-        RegisterSuccess(throttleKey);
+        _throttle.Succeeded(throttleKey);
         return Ok(BuildSession(verify.User));
     }
 
@@ -102,24 +101,18 @@ public class AuthController : ControllerBase
         if (userId is null)
             return Unauthorized(new { error = "invalid refresh token" });
 
-        var client = _httpClientFactory.CreateClient("db-gateway");
-        AuthUserInfo? user;
-        try
+        // Always the live account, never a cached one: refresh is where a disabled user or a removed role ends.
+        var lookup = await _users.LookupAsync(userId, ct);
+        switch (lookup.Status)
         {
-            var upstream = await client.GetAsync($"api/auth/user-info/{Uri.EscapeDataString(userId)}", ct);
-            if (!upstream.IsSuccessStatusCode)
+            case UserLookupStatus.Found:
+                return Ok(BuildSession(lookup.User!));
+            case UserLookupStatus.Unavailable:
+                _logger.LogError("Refresh failed to reach the DbGateway");
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "auth backend unavailable" });
+            default:
                 return Unauthorized(new { error = "user no longer valid" });
-            user = await upstream.Content.ReadFromJsonAsync<AuthUserInfo>(cancellationToken: ct);
         }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Refresh failed to reach the DbGateway");
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "auth backend unavailable" });
-        }
-
-        return user is null
-            ? Unauthorized(new { error = "user no longer valid" })
-            : Ok(BuildSession(user));
     }
 
     // Protected by the fallback policy when enforcement is on; open (and synthetic) when it's off.
@@ -203,31 +196,4 @@ public class AuthController : ControllerBase
         return new LoginResponse(string.Empty, string.Empty, DateTime.UtcNow.AddYears(1), user);
     }
 
-    private string ClientIp() => HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-
-    private static bool IsLockedOut(string key, out TimeSpan retryAfter)
-    {
-        retryAfter = TimeSpan.Zero;
-        if (Attempts.TryGetValue(key, out var state) && state.Failures >= MaxFailures)
-        {
-            var remaining = state.LockedUntil - DateTime.UtcNow;
-            if (remaining > TimeSpan.Zero)
-            {
-                retryAfter = remaining;
-                return true;
-            }
-            Attempts.TryRemove(key, out _);
-        }
-        return false;
-    }
-
-    private static void RegisterFailure(string key)
-    {
-        Attempts.AddOrUpdate(
-            key,
-            _ => (1, DateTime.UtcNow.Add(LockoutWindow)),
-            (_, prev) => (prev.Failures + 1, DateTime.UtcNow.Add(LockoutWindow)));
-    }
-
-    private static void RegisterSuccess(string key) => Attempts.TryRemove(key, out _);
 }

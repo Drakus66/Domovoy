@@ -510,6 +510,9 @@ public sealed class PluginSupervisor : BackgroundService
             return;
         }
 
+        entry.RestartCount = RestartsBeforeExit(
+            entry.RestartCount, entry.LastStartedAt, now, TimeSpan.FromSeconds(_options.RestartStableSeconds));
+
         if (entry.Manifest.AutoStart && entry.RestartCount < _options.MaxRestarts)
         {
             entry.RestartCount++;
@@ -531,6 +534,14 @@ public sealed class PluginSupervisor : BackgroundService
                 $"Завершился с кодом {exitCode}; перезапусков больше не будет (было {entry.RestartCount})", now);
         }
     }
+
+    /// <summary>
+    /// The crash count to judge an exit by. "Consecutive crashes" is what <see cref="SupervisorOptions.MaxRestarts"/>
+    /// caps: a process that stayed up for <paramref name="stableWindow"/> before exiting broke the streak, so the
+    /// count starts over — otherwise rare crashes would add up over weeks into a permanent <c>Failed</c>.
+    /// </summary>
+    public static int RestartsBeforeExit(int restartCount, DateTime? lastStartedAt, DateTime exitedAt, TimeSpan stableWindow) =>
+        lastStartedAt is { } started && exitedAt - started >= stableWindow ? 0 : restartCount;
 
     /// <summary>
     /// Stops the plugin's process: asks first (SIGTERM — a .NET host then stops its services and logs it), kills

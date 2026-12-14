@@ -68,14 +68,7 @@ public class PluginsController : ProxyController
         };
         request.Content.Headers.TryAddWithoutValidation("Content-Type", "application/zip");
 
-        using var upstream = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
-        var body = await upstream.Content.ReadAsStringAsync(ct);
-        return new ContentResult
-        {
-            StatusCode = (int)upstream.StatusCode,
-            Content = string.IsNullOrEmpty(body) ? null : body,
-            ContentType = upstream.Content.Headers.ContentType?.ToString() ?? "application/json",
-        };
+        return await SendUpstreamAsync(client, request, ct);
     }
 
     [HttpDelete("{id}")]

@@ -20,6 +20,12 @@
     "отдавать состояние устройств в SignalR. Поднятый understands приводит решатель к",
     "«обновить всё» — это вывод модели, а не отдельный режим.",
     "",
+    "Шина v7 (ревью 2026-12): контракт моста Zigbee2MQTT (permit-join, rename, remove; состояние, сведения и",
+    "сетевые события моста) переехал из Domovoy.Common в Domovoy.Contracts.Zigbee — в конверте, по BusRoutes, на",
+    "обменнике domovoy.zigbee вместо zigbee.bridge, вид команды строкой вместо числа. Изменение ЛОМАЮЩЕЕ: старый",
+    "шлюз не увидел бы ни состояния моста, ни ответа на permit-join. understands 7 у его участников",
+    "(connectivity, api-gateway, db-gateway), speaks 7 у всех — релиз обновляется целиком.",
+    "",
     "ВАЖНО: правила обновления этого файла — docs/architecture/coding_standards_ru.md,",
     "раздел «Контракты и совместимость». Незаявленное изменение контракта роняет CI",
     "(job contract-guard) и, для публичной поверхности Domovoy.Contracts, локальную сборку.",
@@ -46,7 +52,7 @@
   "topology": {
     "image": "topology",
     "_comment": "Держать в согласии с build/topology/manifest.json — там же и обоснование версии.",
-    "version": 11,
+    "version": 12,
     "minCompat": 1,
     "_pathsComment": [
       "Инструменты сборки бандла входят сюда наравне с его содержимым: они определяют не только",
@@ -70,7 +76,7 @@
       "dockerfile": "src/Gateway/Domovoy.DbGateway/Dockerfile",
       "context": ".",
       "runtime": "dotnet",
-      "version": "1.3",
+      "version": "1.4",
       "_comment": [
         "Шина v5: принимает инвентарь прошивок (FirmwareInventoryReportedV1, Эпик 4O Ф1) — добавление.",
         "db-api 8: GET /api/firmware/targets и /api/firmware/targets/by-device/{id}.",
@@ -82,10 +88,16 @@
         "minCompat db-api остаётся 1 сознательно, вопреки правилу «изменили семантику → minCompat = версии»: source=system",
         "читает только api-gateway, а он требует db-api 9. Старый api-gateway с новым db-gateway просто не покажет записи",
         "плагинов в «Системе» — ухудшение показа, не поломка. minCompat 9 заставил бы обновлять automation-service, updater",
-        "и assistant-service, которые /api/activity не вызывают."
+        "и assistant-service, которые /api/activity не вызывают.",
+        "1.4 / db-api 10 (ревью 2026-12): PUT зон и узлов электросети отвечает 400 на родителя из своего поддерева;",
+        "GET /api/energy/consumption — 400 на bucket вне minute|hour|day; delta в /api/history — прирост от",
+        "предыдущего замера (сброс счётчика учитывается), maxPoints — на серию; объекты и массивы в состоянии",
+        "устройств сохраняются (раньше \"\"), числа — double; одобрение предложения атомарно (409 на повтор);",
+        "PUT /api/variables/{id} меняет только определение, значение — лишь при смене типа. Всё добавочное или",
+        "уточняет смысл без смены формы: потребители (api-gateway, automation, updater, assistant) не требуют 10."
       ],
-      "bus": { "speaks": 6, "understands": 3 },
-      "provides": { "db-api": { "version": 9, "minCompat": 1 }, "ops-log-intake": { "version": 1, "minCompat": 1 } },
+      "bus": { "speaks": 7, "understands": 7 },
+      "provides": { "db-api": { "version": 10, "minCompat": 1 }, "ops-log-intake": { "version": 1, "minCompat": 1 } },
       "requires": {},
       "paths": ["src/Gateway/Domovoy.DbGateway/**"]
     },
@@ -95,8 +107,8 @@
       "dockerfile": "src/Services/Domovoy.AutomationService/Dockerfile",
       "context": ".",
       "runtime": "dotnet",
-      "version": "1.2",
-      "bus": { "speaks": 3, "understands": 3 },
+      "version": "1.3",
+      "bus": { "speaks": 7, "understands": 3 },
       "provides": { "automation-api": { "version": 1, "minCompat": 1 } },
       "requires": { "db-api": 1 },
       "paths": ["src/Services/Domovoy.AutomationService/**"]
@@ -107,9 +119,9 @@
       "dockerfile": "src/Services/Domovoy.Connectivity/Dockerfile",
       "context": ".",
       "runtime": "dotnet",
-      "version": "1.2",
+      "version": "1.3",
       "_comment": "Шина v5: публикует инвентарь прошивок плат (FirmwareInventoryReportedV1, Эпик 4O Ф1) — добавление.",
-      "bus": { "speaks": 5, "understands": 3 },
+      "bus": { "speaks": 7, "understands": 7 },
       "provides": {},
       "requires": { "topology": 2 },
       "paths": ["src/Services/Domovoy.Connectivity/**"]
@@ -120,9 +132,14 @@
       "dockerfile": "src/Services/Domovoy.Updater/Dockerfile",
       "context": ".",
       "runtime": "dotnet",
-      "version": "1.2",
-      "bus": { "speaks": 3, "understands": 3 },
-      "provides": { "updater-api": { "version": 1, "minCompat": 1 } },
+      "version": "1.4",
+      "bus": { "speaks": 7, "understands": 3 },
+      "_comment": [
+        "1.4 / updater-api 2 (ревью 2026-12, добавочно, minCompat 1): apply и rollback отвечают 409 {status:busy},",
+        "rollback — ещё 409 {status:nothing-to-rollback} и rollbackOf в 202; у прогонов поля snapshot и rollbackOf.",
+        "Релизы топологии раскладываются в releases/topology-<версия>, откат — к снимку прогона."
+      ],
+      "provides": { "updater-api": { "version": 2, "minCompat": 1 } },
       "requires": { "db-api": 1 },
       "paths": ["src/Services/Domovoy.Updater/**"]
     },
@@ -132,8 +149,8 @@
       "dockerfile": "src/Gateway/Domovoy.ApiGateway/Dockerfile",
       "context": ".",
       "runtime": "dotnet",
-      "version": "1.5",
-      "bus": { "speaks": 4, "understands": 3 },
+      "version": "1.7",
+      "bus": { "speaks": 7, "understands": 7 },
       "_comment": [
         "rest-api 5: GET /api/firmware/targets[/by-device/{id}] — инвентарь прошивок (Эпик 4O Ф1), из db-api 8.",
         "rest-api 6: /api/firmware/builder/{session,access} — пропуск хозяина в сборщик ESPHome (кука на /esphome)",
@@ -144,9 +161,15 @@
         "эндпоинты с областью плагина (GET /api/settings/location, /api/settings/geocode); /api/plugins отдаёт",
         "access и uid плагина. Токен проверяется у супервизора (plugin-api 2: /internal/plugin-tokens/introspect).",
         "Супервизор — через Unix-сокет из тома plugin_supervisor_api, если он есть (топология 11), иначе по TCP:",
-        "requires.topology не поднят."
+        "requires.topology не поднят.",
+        "1.7 / rest-api 11 (ревью 2026-12): права проверяются на каждом изменяющем эндпоинте (403), управление",
+        "устройством, сценой и device_command из уведомления — ещё и по AccessPolicy: 403 {error,reason,deviceId,zoneId},",
+        "503 {reason:unavailable}, если данных доступа нет; ownTracksToken без system.admin — null; прокси отвечают",
+        "502/504 ProblemDetails и пробрасывают заголовки; /api/auth/refresh — 503 при сбое db-gateway; у хаба",
+        "/hub/devices сняты клиентские методы Send* (UI их не вызывал). minCompat 1: старый WebUI работает, на",
+        "отказе показывает общую ошибку вместо причины."
       ],
-      "provides": { "rest-api": { "version": 9, "minCompat": 1 } },
+      "provides": { "rest-api": { "version": 11, "minCompat": 1 } },
       "requires": { "db-api": 9, "automation-api": 1, "updater-api": 1, "plugin-api": 2, "topology": 3 },
       "paths": ["src/Gateway/Domovoy.ApiGateway/**"]
     },
@@ -156,7 +179,7 @@
       "dockerfile": "src/Services/Domovoy.PluginSupervisor/Dockerfile",
       "context": ".",
       "runtime": "dotnet",
-      "version": "2.0",
+      "version": "2.1",
       "_busComment": "bus.speaks 5: встроенный плагин Shelly (Ш4) публикует инвентарь прошивок FirmwareInventoryReportedV1 (шина v5). bus.speaks 6: логи плагинов пачками OpsLogBatchV1 в db-gateway (Л2) — требует ops-log-intake 1, иначе их некому принять.",
       "_comment": [
         "plugin-api — HTTP супервизора, который проксирует api-gateway. Объявлен с версией 1 вместе с первым",
@@ -171,7 +194,7 @@
         "дома по токену плагина. Шина: новых типов сообщений нет, плагины говорят те же, супервизор переотправляет их",
         "на прежние маршруты — bus не поднимался."
       ],
-      "bus": { "speaks": 6, "understands": 3 },
+      "bus": { "speaks": 7, "understands": 3 },
       "provides": { "plugin-api": { "version": 2, "minCompat": 1 } },
       "requires": { "rest-api": 9, "ops-log-intake": 1, "topology": 11 },
       "_pathsComment": [
@@ -208,15 +231,18 @@
       "dockerfile": "src/Services/Domovoy.AssistantService/Dockerfile",
       "context": ".",
       "runtime": "dotnet",
-      "version": "1.0",
+      "version": "1.1",
       "_comment": [
         "«Инструменты дома» ассистента (Ф1): каталог инструментов + MCP-сервер, без моделей.",
         "Необязательный: compose-профиль assistant. assistant-api — MCP на /mcp (через nginx webui).",
-        "Говорит на шине v4: пишет инициатора в конверт команды сцены."
+        "Говорит на шине v4: пишет инициатора в конверт команды сцены.",
+        "1.1 (ревью 2026-12): чтение по зонам доступа, защита MCP от DNS-rebinding по Host/Origin. requires",
+        "topology 12: список имён хоста задаётся ASSISTANT_ALLOWED_HOSTS — на старой топологии его нечем задать, и",
+        "клиенты, приходящие по имени хоста, получили бы 403."
       ],
-      "bus": { "speaks": 4, "understands": 3 },
+      "bus": { "speaks": 7, "understands": 3 },
       "provides": { "assistant-api": { "version": 1, "minCompat": 1 } },
-      "requires": { "db-api": 6, "topology": 6 },
+      "requires": { "db-api": 6, "topology": 12 },
       "paths": ["src/Services/Domovoy.AssistantService/**"]
     }
   ]

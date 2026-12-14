@@ -32,6 +32,10 @@ public sealed class PluginSettingsRegistry : BackgroundService
     private readonly IMessageBus _bus;
     private readonly ILogger<PluginSettingsRegistry> _logger;
     private readonly object _fileLock = new();
+
+    // Объявление схемы (шина) и сохранение из UI (HTTP) — оба «прочитать — слить — записать» один файл. Без общего
+    // замка одно из них терялось: схема, пришедшая во время сохранения, возвращала прежние значения владельца.
+    private readonly object _updateLock = new();
     private readonly ConcurrentDictionary<string, IReadOnlyList<PluginSettingDescriptor>> _schemas = new();
 
     public PluginSettingsRegistry(
@@ -85,17 +89,23 @@ public sealed class PluginSettingsRegistry : BackgroundService
     {
         if (!_schemas.TryGetValue(pluginId, out var schema) || schema.Count == 0) return false;
 
-        var stored = Load(pluginId) ?? new StoredSettings(schema.ToList(), new());
-        var byKey = schema.ToDictionary(d => d.Key, d => d, StringComparer.Ordinal);
-        foreach (var (key, value) in incoming)
+        Dictionary<string, object?> effective;
+        lock (_updateLock)
         {
-            if (!byKey.TryGetValue(key, out var d)) continue;    // ignore keys not in the schema
-            if (d.Secret && IsBlank(value)) continue;            // keep the stored secret when left blank
-            stored.Values[key] = value;
+            var stored = Load(pluginId) ?? new StoredSettings(schema.ToList(), new());
+            var byKey = schema.ToDictionary(d => d.Key, d => d, StringComparer.Ordinal);
+            foreach (var (key, value) in incoming)
+            {
+                if (!byKey.TryGetValue(key, out var d)) continue;    // ignore keys not in the schema
+                if (d.Secret && IsBlank(value)) continue;            // keep the stored secret when left blank
+                stored.Values[key] = value;
+            }
+
+            Save(pluginId, stored);
+            effective = EffectiveValues(stored);
         }
 
-        Save(pluginId, stored);
-        _ = PublishAppliedAsync(pluginId, EffectiveValues(stored), CancellationToken.None);
+        _ = PublishAppliedAsync(pluginId, effective, CancellationToken.None);
         _logger.LogInformation("Updated settings for plugin {PluginId}", pluginId);
         return true;
     }
@@ -111,10 +121,14 @@ public sealed class PluginSettingsRegistry : BackgroundService
             return;
         }
 
-        var stored = Load(data.PluginId);
-        var merged = new StoredSettings(data.Settings.ToList(), stored?.Values ?? new());
-        Save(data.PluginId, merged);
-        _schemas[data.PluginId] = merged.Settings;
+        StoredSettings merged;
+        lock (_updateLock)
+        {
+            var stored = Load(data.PluginId);
+            merged = new StoredSettings(data.Settings.ToList(), stored?.Values ?? new());
+            Save(data.PluginId, merged);
+            _schemas[data.PluginId] = merged.Settings;
+        }
 
         _logger.LogInformation("Cached settings schema for plugin {PluginId} ({Count} setting(s))",
             data.PluginId, merged.Settings.Count);

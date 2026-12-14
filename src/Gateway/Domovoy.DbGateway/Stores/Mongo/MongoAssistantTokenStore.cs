@@ -9,13 +9,13 @@ using MongoDB.Driver;
 
 namespace Domovoy.DbGateway.Stores.Mongo;
 
-/// <summary>MongoDB implementation of <see cref="IAssistantTokenStore"/> (collection <c>assistant_tokens</c>).</summary>
+/// <summary>MongoDB implementation of <see cref="IAssistantTokenStore"/> (collection <c>assistant_tokens</c>; its unique
+/// index on the secret hash is in <see cref="Services.IndexInitializer"/>).</summary>
 public sealed class MongoAssistantTokenStore : IAssistantTokenStore
 {
     public const string Collection = "assistant_tokens";
 
     private readonly IMongoDatabase _db;
-    private int _indexed;
 
     public MongoAssistantTokenStore(IMongoDatabase db) => _db = db;
 
@@ -38,16 +38,6 @@ public sealed class MongoAssistantTokenStore : IAssistantTokenStore
 
     private IMongoCollection<TokenDocument> Tokens => _db.GetCollection<TokenDocument>(Collection);
 
-    private async Task EnsureIndexAsync(CancellationToken ct)
-    {
-        if (Interlocked.Exchange(ref _indexed, 1) == 1) return;
-        await Tokens.Indexes.CreateOneAsync(
-            new CreateIndexModel<TokenDocument>(
-                Builders<TokenDocument>.IndexKeys.Ascending(x => x.SecretHash),
-                new CreateIndexOptions { Unique = true, Name = "secret_hash" }),
-            cancellationToken: ct);
-    }
-
     public async Task<IReadOnlyList<AssistantToken>> ListAsync(CancellationToken ct = default)
     {
         var docs = await Tokens.Find(FilterDefinition<TokenDocument>.Empty)
@@ -63,7 +53,6 @@ public sealed class MongoAssistantTokenStore : IAssistantTokenStore
 
     public async Task InsertAsync(AssistantToken token, string secretHash, CancellationToken ct = default)
     {
-        await EnsureIndexAsync(ct);
         await Tokens.InsertOneAsync(new TokenDocument
         {
             Id = token.Id,

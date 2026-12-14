@@ -22,9 +22,13 @@ import SchoolRoundedIcon from '@mui/icons-material/SchoolRounded';
 import AutoAwesomeRoundedIcon from '@mui/icons-material/AutoAwesomeRounded';
 import AutoDeleteRoundedIcon from '@mui/icons-material/AutoDeleteRounded';
 import { proposalsApi, Proposal, ProposalKind, ProposalStatus } from '../api/proposals';
-import { automationsApi, AutomationRule } from '../api/automations';
-import { capabilityDevicesApi } from '../api/capabilityDevices';
+import { automationsApi } from '../api/automations';
 import { replayApi } from '../api/replay';
+import { apiErrorMessage } from '../api/errors';
+import { useLatestRequest } from '../hooks/useLatestRequest';
+import { useDeviceNames } from '../components/devices/useDeviceNames';
+import { automationRules, pendingProposals } from '../store/liveData';
+import { useCan } from '../store/permissions';
 import { fmtDateTime } from '../i18n/format';
 import { proposalTitle, effectText, evidenceText, sourceKey } from '../components/proposals/proposalText';
 
@@ -58,10 +62,13 @@ const targetLink = (p: Proposal): { to: string; label: string } | null => {
  */
 export default function Proposals() {
   // 'devices' is loaded alongside: proposalText resolves capability labels from that namespace.
-  const { t } = useTranslation(['proposals', 'devices']);
+  const { t, i18n } = useTranslation(['proposals', 'devices']);
   const [proposals, setProposals] = useState<Proposal[]>([]);
-  const [rules, setRules] = useState<Map<string, AutomationRule>>(new Map());
-  const [deviceNames, setDeviceNames] = useState<Map<string, string>>(new Map());
+  const rulesData = automationRules.use().data;
+  const rules = useMemo(() => new Map((rulesData ?? []).map((r) => [r.id, r])), [rulesData]);
+  const { nameOf: deviceName } = useDeviceNames();
+  // Решение по предложению — право proposals.approve (иначе шлюз ответит 403).
+  const canApprove = useCan('proposals.approve');
   const [filter, setFilter] = useState<'Proposed' | 'all'>('Proposed');
   const [helpOpen, setHelpOpen] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -71,29 +78,35 @@ export default function Proposals() {
   // Inline 1F replay result per rule proposal, keyed by proposal id.
   const [sims, setSims] = useState<Record<string, string>>({});
 
+  // Переключение фильтра перезапускает запрос; применяется только ответ на ПОСЛЕДНИЙ фильтр —
+  // иначе медленный ответ «Все» мог прийти после быстрого «Ожидают» и показать не тот список.
+  const nextRequest = useLatestRequest();
   const load = useCallback(async () => {
+    const ticket = nextRequest();
     setError(null);
     try {
-      const [rows, allRules, devices] = await Promise.all([
-        proposalsApi.list(filter === 'Proposed' ? 'Proposed' : undefined),
-        automationsApi.getRules().catch(() => [] as AutomationRule[]),
-        capabilityDevicesApi.getDevices().catch(() => []),
-      ]);
+      const rows = await proposalsApi.list(filter === 'Proposed' ? 'Proposed' : undefined, ticket.signal);
+      if (!ticket.isCurrent()) return;
       setProposals(rows);
-      setRules(new Map(allRules.map((r) => [r.id, r])));
-      setDeviceNames(new Map(devices.map((d) => [d.id, d.name || d.id])));
-    } catch {
-      setError(t('errors.load'));
+    } catch (err) {
+      if (!ticket.isCurrent()) return;
+      setError(apiErrorMessage(err, i18n.t('proposals:errors.load')));
     } finally {
-      setLoading(false);
+      if (ticket.isCurrent()) setLoading(false);
     }
-  }, [filter, t]);
+  }, [filter, nextRequest, i18n]);
 
   useEffect(() => { setLoading(true); load(); }, [load]);
 
+  // После решения или сканирования меняется не только эта страница: счётчик очереди в навигации,
+  // очаге и рельсе читает общий ресурс, а одобренное правило появляется в общем списке правил.
+  const reloadAll = useCallback(async () => {
+    await Promise.all([load(), pendingProposals.refresh(), automationRules.refresh()]);
+  }, [load]);
+
   const nameOf = useCallback(
-    (id?: string | null) => (id ? deviceNames.get(id) ?? id : '—'),
-    [deviceNames],
+    (id?: string | null) => (id ? deviceName(id) : '—'),
+    [deviceName],
   );
 
   // One button, all three scanners (2C heuristic, 2F discovery, 2P ML-task scan) — the user shouldn't
@@ -116,7 +129,7 @@ export default function Proposals() {
     } else {
       setInfo(t('scanResult', { suggested: created(suggest), discovered: created(discover), tasks: created(tasks) }));
     }
-    await load();
+    await reloadAll();
     setBusy(false);
   };
 
@@ -125,9 +138,9 @@ export default function Proposals() {
     try {
       const updated = await proposalsApi.approve(p.id);
       setInfo(t('approved', { title: proposalTitle(updated, rules.get(updated.ruleId ?? ''), nameOf), id: updated.decisionId.slice(0, 8) }));
-      await load();
-    } catch {
-      setError(t('errors.approve'));
+      await reloadAll();
+    } catch (err) {
+      setError(apiErrorMessage(err, t('errors.approve')));
     } finally {
       setBusy(false);
     }
@@ -137,9 +150,9 @@ export default function Proposals() {
     setBusy(true); setError(null); setInfo(null);
     try {
       await proposalsApi.reject(p.id);
-      await load();
-    } catch {
-      setError(t('errors.reject'));
+      await reloadAll();
+    } catch (err) {
+      setError(apiErrorMessage(err, t('errors.reject')));
     } finally {
       setBusy(false);
     }
@@ -158,8 +171,8 @@ export default function Proposals() {
         [p.id]: t('simResult', { count: result.fires, events: result.eventsScanned })
           + (result.notes.length ? t('simNotes', { notes: result.notes.join('; ') }) : ''),
       }));
-    } catch {
-      setError(t('errors.simulate'));
+    } catch (err) {
+      setError(apiErrorMessage(err, t('errors.simulate')));
     } finally {
       setBusy(false);
     }
@@ -301,7 +314,7 @@ export default function Proposals() {
                             color="success"
                             startIcon={<CheckCircleRoundedIcon />}
                             onClick={() => approve(p)}
-                            disabled={busy}
+                            disabled={busy || !canApprove}
                           >
                             {t('actions.approve')}
                           </Button>
@@ -312,7 +325,7 @@ export default function Proposals() {
                               color="inherit"
                               startIcon={<CancelRoundedIcon />}
                               onClick={() => reject(p)}
-                              disabled={busy}
+                              disabled={busy || !canApprove}
                             >
                               {t('actions.reject')}
                             </Button>

@@ -37,6 +37,7 @@ public sealed class ProxyUpstreamTests
         ["NotificationsController"] = "db-gateway",
         ["PluginsController"] = "plugin-supervisor",
         ["PowerTopologyController"] = "db-gateway",
+        ["PresenceController"] = "automation-service",
         ["ProposalsController"] = "db-gateway",
         ["ResidentsController"] = "db-gateway",
         ["RolesController"] = "db-gateway",

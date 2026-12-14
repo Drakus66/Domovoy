@@ -2,11 +2,10 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-using System.Text.Json;
-
 using Domovoy.Access;
 using Domovoy.AssistantService.Gateway;
 using Domovoy.AssistantService.Resolution;
+using Domovoy.Contracts.Capabilities;
 using Domovoy.Contracts.Security;
 
 namespace Domovoy.AssistantService.Tools.Control;
@@ -19,8 +18,13 @@ namespace Domovoy.AssistantService.Tools.Control;
 public sealed class ActivateSceneTool : HouseToolBase
 {
     private readonly ToolKit _kit;
+    private readonly ILogger<ActivateSceneTool> _logger;
 
-    public ActivateSceneTool(ToolKit kit) => _kit = kit;
+    public ActivateSceneTool(ToolKit kit, ILogger<ActivateSceneTool> logger)
+    {
+        _kit = kit;
+        _logger = logger;
+    }
 
     public override string Name => "activate_scene";
     public override string Title => "Сцена";
@@ -46,7 +50,8 @@ public sealed class ActivateSceneTool : HouseToolBase
         var name = call.Args.String("name");
         if (string.IsNullOrWhiteSpace(name)) return ToolAnswer.Problem("Укажите имя сцены (name).");
 
-        var house = await _kit.House.GetFreshAsync(ct);
+        // A scene is listed only when all its devices are visible, so the targets below are the whole scene.
+        var house = await _kit.HouseForAsync(call.Caller, ct);
         var matches = house.Scenes.Where(s => string.Equals(s.Id, name, StringComparison.OrdinalIgnoreCase)).ToList();
         if (matches.Count == 0) matches = house.Scenes.Where(s => Vocabulary.Key(s.Name) == Vocabulary.Key(name)).ToList();
         if (matches.Count == 0) matches = house.Scenes.Where(s => Resolver.NameMatches(s.Name, name)).ToList();
@@ -64,6 +69,10 @@ public sealed class ActivateSceneTool : HouseToolBase
             .Where(x => x.Device is not null && x.Target.Set is { Count: > 0 })
             .ToList();
         if (targets.Count == 0) return ToolAnswer.Problem($"В сцене «{scene.Name}» нет действующих устройств.");
+        // Whole or not at all: a device the bus cannot address fails the scene before anything is sent.
+        if (targets.FirstOrDefault(x => !Guid.TryParse(x.Device!.Id, out _)) is { Device: { } unaddressable })
+            return ToolAnswer.Problem(
+                $"Сцену «{scene.Name}» запустить нельзя: у «{HouseSnapshot.DisplayName(unaddressable)}» нет адреса для команд.");
 
         var confirmed = call.Args.Bool("confirm");
         var zones = targets.Select(x => x.Device!.ZoneId).Distinct(StringComparer.Ordinal).ToList();
@@ -92,23 +101,29 @@ public sealed class ActivateSceneTool : HouseToolBase
                 "Спросите его и повторите вызов с confirm: true. Ничего не отправлено.");
 
         var initiator = AssistantSource.Of(call.Caller);
+        var sent = 0;
         foreach (var (target, device) in targets)
         {
-            if (!Guid.TryParse(device!.Id, out var deviceId)) continue;
-            var set = target.Set!.ToDictionary(kv => kv.Key, kv => Primitive(kv.Value), StringComparer.Ordinal);
-            await _kit.Commands.SendAsync(deviceId, set, $"scene:{scene.Id}", initiator, scene.Id, ct);
+            // Stored scene values as bus values — the same shared normalisation the gateway applies.
+            var set = target.Set!.ToDictionary(kv => kv.Key, kv => CapabilityValue.FromJson(kv.Value), StringComparer.Ordinal);
+            try
+            {
+                await _kit.Commands.SendAsync(Guid.Parse(device!.Id), set, $"scene:{scene.Id}", initiator, scene.Id, ct);
+                sent++;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                _logger.LogWarning(ex, "Scene {SceneId}: command to device {DeviceId} was not published", scene.Id, device!.Id);
+                // Publishing is not atomic: say which part went out, so a retry does not repeat it blindly.
+                var done = targets.Take(sent).Select(x => $"«{HouseSnapshot.DisplayName(x.Device!)}»");
+                var left = targets.Skip(sent).Select(x => $"«{HouseSnapshot.DisplayName(x.Device!)}»");
+                return ToolAnswer.Problem(
+                    $"Сцена «{scene.Name}» запущена не полностью — дом перестал принимать команды." +
+                    (sent > 0 ? $" Уже отправлено: {string.Join(", ", done)}." : "") +
+                    $" Не отправлено: {string.Join(", ", left)}.");
+            }
         }
 
         return ToolAnswer.Ok($"Запустил сцену «{scene.Name}» ({targets.Count} устр.).");
     }
-
-    /// <summary>Stored scene values as bus primitives (the same normalisation the gateway applies).</summary>
-    private static object? Primitive(JsonElement value) => value.ValueKind switch
-    {
-        JsonValueKind.True => true,
-        JsonValueKind.False => false,
-        JsonValueKind.Number => value.TryGetInt64(out var l) ? l : value.GetDouble(),
-        JsonValueKind.String => value.GetString(),
-        _ => null,
-    };
 }

@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Text.Json;
 
 using Domovoy.AutomationService.Services;
+using Domovoy.Contracts.Capabilities;
 
 namespace Domovoy.AutomationService.Blocks;
 
@@ -32,21 +33,9 @@ public static class BlockStateJson
 
         var result = new Dictionary<string, object?>();
         foreach (var prop in doc.RootElement.EnumerateObject())
-            result[prop.Name] = FromElement(prop.Value);
+            result[prop.Name] = CapabilityValue.FromJson(prop.Value);
         return result;
     }
-
-    private static object? FromElement(JsonElement e) => e.ValueKind switch
-    {
-        JsonValueKind.True => true,
-        JsonValueKind.False => false,
-        JsonValueKind.Number => e.GetDouble(),
-        JsonValueKind.String => e.GetString(),
-        JsonValueKind.Null => null,
-        JsonValueKind.Array => e.EnumerateArray().Select(FromElement).ToList(),
-        JsonValueKind.Object => e.EnumerateObject().ToDictionary(p => p.Name, p => FromElement(p.Value)),
-        _ => null,
-    };
 }
 
 /// <summary>

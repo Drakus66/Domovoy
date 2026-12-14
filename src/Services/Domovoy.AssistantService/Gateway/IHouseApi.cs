@@ -2,6 +2,7 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+using Domovoy.Contracts.Home;
 using Domovoy.Contracts.Security;
 
 namespace Domovoy.AssistantService.Gateway;
@@ -13,11 +14,11 @@ namespace Domovoy.AssistantService.Gateway;
 /// </summary>
 public interface IHouseApi
 {
-    Task<IReadOnlyList<ZoneDto>?> GetZonesAsync(CancellationToken ct);
+    Task<IReadOnlyList<ZoneView>?> GetZonesAsync(CancellationToken ct);
     Task<IReadOnlyList<DeviceDto>?> GetDevicesAsync(CancellationToken ct);
     Task<IReadOnlyList<SceneDto>?> GetScenesAsync(CancellationToken ct);
 
-    Task<ModeDto?> GetModeAsync(CancellationToken ct);
+    Task<HomeModeView?> GetModeAsync(CancellationToken ct);
     Task<IReadOnlyList<string>> GetModeOptionsAsync(CancellationToken ct);
 
     /// <summary>Sets the house mode with an actor-string source; false when the gateway refused.</summary>

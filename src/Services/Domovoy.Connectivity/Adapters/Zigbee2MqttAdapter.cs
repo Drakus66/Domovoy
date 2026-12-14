@@ -4,12 +4,10 @@
 
 using System.Collections.Concurrent;
 using System.Text.Json;
-using Domovoy.Common.Configuration;
-using Domovoy.Common.Models.Commands;
-using Domovoy.Common.Models.Events;
 using Domovoy.Connectivity.Services;
 using Domovoy.Contracts.Devices;
 using Domovoy.Contracts.Messaging;
+using Domovoy.Contracts.Zigbee;
 using Domovoy.MessageBus;
 using MQTTnet;
 
@@ -56,10 +54,11 @@ public class Zigbee2MqttAdapter : IProtocolAdapter
 
         await SubscribeAsync(mqttClient, token);
 
-        await _messageBus.SubscribeAsync<ZigbeeBridgeCommand>(
-            MessageBusConfiguration.ZigbeeBridgeCommandsQueue,
-            MessageBusConfiguration.ZigbeeBridgeExchange,
-            MessageBusConfiguration.ZigbeeBridgeCommandRoutingKey,
+        var commands = BusRoutes.For(MessageTypes.ZigbeeBridgeCommand)!;
+        await _messageBus.SubscribeAsync<Envelope<ZigbeeBridgeCommandV1>>(
+            "connectivity-zigbee-bridge-commands-v1",
+            commands.Exchange,
+            commands.RoutingKey,
             HandleBridgeCommandAsync,
             token);
 
@@ -150,11 +149,7 @@ public class Zigbee2MqttAdapter : IProtocolAdapter
         _cache.UpdateBridgeState(isOnline);
         _bridgeStateReceived = true;
 
-        var ev = new ZigbeeBridgeStateEvent { IsOnline = isOnline, Source = Name };
-        await _messageBus.PublishAsync(
-            MessageBusConfiguration.ZigbeeBridgeExchange,
-            MessageBusConfiguration.ZigbeeBridgeStateRoutingKey,
-            ev);
+        await PublishBridgeAsync(MessageTypes.ZigbeeBridgeState, new ZigbeeBridgeStateV1(isOnline));
 
         _logger.LogInformation("Zigbee bridge is {State}", isOnline ? "ONLINE" : "OFFLINE");
     }
@@ -177,25 +172,8 @@ public class Zigbee2MqttAdapter : IProtocolAdapter
 
                 var info = _cache.GetBridgeInfo();
 
-                await _messageBus.PublishAsync(
-                    MessageBusConfiguration.ZigbeeBridgeExchange,
-                    MessageBusConfiguration.ZigbeeBridgeStateRoutingKey,
-                    new ZigbeeBridgeStateEvent { IsOnline = info.IsOnline, Source = Name });
-
-                await _messageBus.PublishAsync(
-                    MessageBusConfiguration.ZigbeeBridgeExchange,
-                    MessageBusConfiguration.ZigbeeBridgeInfoRoutingKey,
-                    new ZigbeeBridgeInfoEvent
-                    {
-                        Version = info.Version,
-                        CoordinatorType = info.CoordinatorType,
-                        CoordinatorAddress = info.CoordinatorAddress,
-                        Channel = info.Channel,
-                        PanId = info.PanId,
-                        PermitJoin = info.PermitJoin,
-                        PermitJoinTimeout = info.PermitJoinTimeout,
-                        Source = Name,
-                    });
+                await PublishBridgeAsync(MessageTypes.ZigbeeBridgeState, new ZigbeeBridgeStateV1(info.IsOnline));
+                await PublishBridgeAsync(MessageTypes.ZigbeeBridgeInfo, InfoV1(info));
             }
             catch (OperationCanceledException)
             {
@@ -233,23 +211,19 @@ public class Zigbee2MqttAdapter : IProtocolAdapter
         }
 
         _cache.UpdateBridgeInfo(info);
+        await PublishBridgeAsync(MessageTypes.ZigbeeBridgeInfo, InfoV1(info));
+    }
 
-        var ev = new ZigbeeBridgeInfoEvent
-        {
-            Version = info.Version,
-            CoordinatorType = info.CoordinatorType,
-            CoordinatorAddress = info.CoordinatorAddress,
-            Channel = info.Channel,
-            PanId = info.PanId,
-            PermitJoin = info.PermitJoin,
-            PermitJoinTimeout = info.PermitJoinTimeout,
-            Source = Name,
-        };
+    private static ZigbeeBridgeInfoV1 InfoV1(ZigbeeBridgeInfo info) => new(
+        info.Version, info.CoordinatorType, info.CoordinatorAddress, info.Channel, info.PanId,
+        info.PermitJoin, info.PermitJoinTimeout);
 
-        await _messageBus.PublishAsync(
-            MessageBusConfiguration.ZigbeeBridgeExchange,
-            MessageBusConfiguration.ZigbeeBridgeInfoRoutingKey,
-            ev);
+    // Bridge reports go in the envelope on their BusRoutes route, like every other bus message.
+    private Task PublishBridgeAsync<T>(string messageType, T data, string? subject = null)
+    {
+        var route = BusRoutes.For(messageType)!;
+        return _messageBus.PublishAsync(route.Exchange, route.RoutingKey,
+            Envelope<T>.Create(messageType, $"connectivity/{Name}", data, subject));
     }
 
     private async Task HandleBridgeEvent(string payload)
@@ -267,18 +241,8 @@ public class Zigbee2MqttAdapter : IProtocolAdapter
             ? ia.GetString() ?? ""
             : "";
 
-        var ev = new ZigbeeNetworkEvent
-        {
-            EventType = eventType,
-            FriendlyName = friendly,
-            IeeeAddress = ieee,
-            Source = Name,
-        };
-
-        await _messageBus.PublishAsync(
-            MessageBusConfiguration.ZigbeeBridgeExchange,
-            MessageBusConfiguration.ZigbeeNetworkEventRoutingKey,
-            ev);
+        await PublishBridgeAsync(MessageTypes.ZigbeeNetworkEvent, new ZigbeeNetworkEventV1(eventType, friendly, ieee),
+            subject: string.IsNullOrEmpty(ieee) ? null : ieee);
 
         _logger.LogInformation("Zigbee network event: {Type} device={FriendlyName}", eventType, friendly);
     }
@@ -287,8 +251,6 @@ public class Zigbee2MqttAdapter : IProtocolAdapter
     {
         using var doc = JsonDocument.Parse(payload);
         if (doc.RootElement.ValueKind != JsonValueKind.Array) return;
-
-        var cacheDevices = new List<ZigbeeDeviceInfo>();
 
         foreach (var device in doc.RootElement.EnumerateArray())
         {
@@ -303,29 +265,15 @@ public class Zigbee2MqttAdapter : IProtocolAdapter
 
             var interviewCompleted = !device.TryGetProperty("interview_completed", out var ic) || ic.GetBoolean();
 
+            if (!interviewCompleted) continue;
+
             var model = "";
             var vendor = "";
-            var description = "";
             if (device.TryGetProperty("definition", out var def))
             {
                 model = def.TryGetProperty("model", out var m) ? m.GetString() ?? "" : "";
                 vendor = def.TryGetProperty("vendor", out var vn) ? vn.GetString() ?? "" : "";
-                description = def.TryGetProperty("description", out var ds) ? ds.GetString() ?? "" : "";
             }
-
-            cacheDevices.Add(new ZigbeeDeviceInfo
-            {
-                IeeeAddress = ieee,
-                FriendlyName = friendlyName,
-                Type = device.TryGetProperty("type", out var dt) ? dt.GetString() ?? "" : "",
-                Supported = device.TryGetProperty("supported", out var sup) && sup.GetBoolean(),
-                Model = model,
-                Vendor = vendor,
-                Description = description,
-                InterviewCompleted = interviewCompleted,
-            });
-
-            if (!interviewCompleted) continue;
 
             await PublishCapabilityDiscoveryAsync(device, friendlyName, ieee, model, vendor);
 
@@ -333,24 +281,10 @@ public class Zigbee2MqttAdapter : IProtocolAdapter
             if (Zigbee2MqttFirmware.TryRead(device, Name) is { } target)
                 await _firmware.ReportAsync(target, $"connectivity/{Name}");
         }
-
-        _cache.UpdateDevices(cacheDevices);
     }
 
-    private async Task HandleDeviceState(string topic, string payload)
-    {
-        var friendlyName = topic.Replace("zigbee2mqtt/", "");
-
-        try
-        {
-            var state = JsonSerializer.Deserialize<Dictionary<string, object>>(payload);
-            if (state != null)
-                _cache.UpdateDeviceState(friendlyName, state);
-        }
-        catch { /* non-JSON payloads are fine to ignore */ }
-
-        await PublishNormalizedStateAsync(friendlyName, payload);
-    }
+    private Task HandleDeviceState(string topic, string payload) =>
+        PublishNormalizedStateAsync(topic["zigbee2mqtt/".Length..], payload);
 
     /// <summary>
     /// Handles a per-device availability message (<c>zigbee2mqtt/&lt;friendly&gt;/availability</c>, z2m
@@ -507,43 +441,45 @@ public class Zigbee2MqttAdapter : IProtocolAdapter
         }
     }
 
-    private async Task HandleBridgeCommandAsync(ZigbeeBridgeCommand command)
+    private async Task HandleBridgeCommandAsync(Envelope<ZigbeeBridgeCommandV1> envelope)
     {
         if (_mqttClient == null) return;
+        var command = envelope.Data;
 
-        switch (command.CommandType)
+        var sent = command.Command switch
         {
-            case ZigbeeBridgeCommandType.PermitJoin:
-                await PublishMqttAsync("zigbee2mqtt/bridge/request/permit_join",
-                    new Dictionary<string, object> { { "time", command.PermitJoinDuration } });
-                break;
+            ZigbeeBridgeCommandKind.PermitJoin => await PublishMqttAsync("zigbee2mqtt/bridge/request/permit_join",
+                new Dictionary<string, object> { { "time", Math.Clamp(command.PermitJoinSeconds, 0, 254) } }, "bridge"),
 
-            case ZigbeeBridgeCommandType.RenameDevice:
+            ZigbeeBridgeCommandKind.RenameDevice when !string.IsNullOrEmpty(command.Device) && !string.IsNullOrEmpty(command.NewName) =>
                 await PublishMqttAsync("zigbee2mqtt/bridge/request/device/rename",
-                    new Dictionary<string, object>
-                    {
-                        { "from", command.TargetDevice },
-                        { "to", command.NewName }
-                    });
-                break;
+                    new Dictionary<string, object> { { "from", command.Device }, { "to", command.NewName } }, "bridge"),
 
-            case ZigbeeBridgeCommandType.RemoveDevice:
+            ZigbeeBridgeCommandKind.RemoveDevice when !string.IsNullOrEmpty(command.Device) =>
                 await PublishMqttAsync("zigbee2mqtt/bridge/request/device/remove",
-                    new Dictionary<string, object> { { "id", command.TargetDevice } });
-                break;
-        }
+                    new Dictionary<string, object> { { "id", command.Device } }, "bridge"),
 
-        _logger.LogInformation("Z2M Bridge command sent: {Type}", command.CommandType);
+            _ => Invalid(),
+        };
+
+        if (sent) _logger.LogInformation("Z2M bridge command sent: {Command} (from {Source})", command.Command, envelope.Source);
+
+        bool Invalid()
+        {
+            _logger.LogWarning("Z2M bridge command ignored, device or new name missing: {Command} (from {Source})",
+                command.Command, envelope.Source);
+            return false;
+        }
     }
 
-    private async Task PublishMqttAsync(string topic, Dictionary<string, object> payload)
+    // Sends a command, or drops it with a warning while the broker link is down (MqttCommandGuard: no DLQ for it).
+    private async Task<bool> PublishMqttAsync(string topic, Dictionary<string, object> payload, string subject)
     {
         var json = JsonSerializer.Serialize(payload);
-        await _mqttClient!.PublishAsync(new MqttApplicationMessageBuilder()
-            .WithTopic(topic)
-            .WithPayload(json)
-            .Build());
+        var message = new MqttApplicationMessageBuilder().WithTopic(topic).WithPayload(json).Build();
+        if (!await _mqttClient!.TryPublishCommandAsync(message, _logger, Name, subject)) return false;
         _logger.LogDebug("Z2M → {Topic}: {Payload}", topic, json);
+        return true;
     }
 
     /// <summary>
@@ -565,7 +501,7 @@ public class Zigbee2MqttAdapter : IProtocolAdapter
             return;
         }
 
-        await PublishMqttAsync(binding.CommandTopic, payload);
+        if (!await PublishMqttAsync(binding.CommandTopic, payload, command.DeviceId.ToString())) return;
         _logger.LogInformation("Z2M: encoded capability command for {DeviceId} → {Topic}", command.DeviceId, binding.CommandTopic);
     }
 

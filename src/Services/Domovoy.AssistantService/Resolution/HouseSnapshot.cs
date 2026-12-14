@@ -4,22 +4,39 @@
 
 using Domovoy.Access;
 using Domovoy.AssistantService.Gateway;
+using Domovoy.Contracts.Home;
 
 namespace Domovoy.AssistantService.Resolution;
 
 /// <summary>
 /// An immutable picture of the house the tools resolve against: zones, devices with their state, scenes
 /// and the zone access map. Replaced as a whole on refresh, so a tool always sees one consistent moment.
+/// A tool works on <see cref="For"/> — the part of the picture its caller may see — never on the whole one.
 /// </summary>
 public sealed class HouseSnapshot
 {
+    /// <summary>The whole zone tree, hidden zones included: <see cref="Subtree"/> walks it, so a visible zone
+    /// under a hidden one still counts as inside the visible zone above both.</summary>
+    private readonly IReadOnlyList<ZoneView> _tree;
+
     public HouseSnapshot(
-        IReadOnlyList<ZoneDto> zones, IReadOnlyList<DeviceDto> devices, IReadOnlyList<SceneDto> scenes, DateTime loadedAt)
+        IReadOnlyList<ZoneView> zones, IReadOnlyList<DeviceDto> devices, IReadOnlyList<SceneDto> scenes, DateTime loadedAt)
+        : this(zones, devices, scenes, loadedAt,
+            new ZoneAccessMap(zones.Select(z => new ZoneAccessNode(z.Id, z.ParentZoneId, z.Access))), zones, isWholeHouse: true)
+    {
+    }
+
+    private HouseSnapshot(
+        IReadOnlyList<ZoneView> zones, IReadOnlyList<DeviceDto> devices, IReadOnlyList<SceneDto> scenes, DateTime loadedAt,
+        ZoneAccessMap access, IReadOnlyList<ZoneView> tree, bool isWholeHouse)
     {
         Zones = zones;
         Devices = devices;
         Scenes = scenes;
         LoadedAt = loadedAt;
+        Access = access;
+        IsWholeHouse = isWholeHouse;
+        _tree = tree;
 
         ZonesById = zones.Where(z => !string.IsNullOrEmpty(z.Id))
             .GroupBy(z => z.Id, StringComparer.Ordinal)
@@ -27,22 +44,48 @@ public sealed class HouseSnapshot
         DevicesById = devices.Where(d => !string.IsNullOrEmpty(d.Id))
             .GroupBy(d => d.Id, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
-        Access = new ZoneAccessMap(zones.Select(z => new ZoneAccessNode(z.Id, z.ParentZoneId, z.Access)));
     }
 
-    public static HouseSnapshot Empty { get; } =
-        new(Array.Empty<ZoneDto>(), Array.Empty<DeviceDto>(), Array.Empty<SceneDto>(), DateTime.MinValue);
+    /// <summary>
+    /// The house as <paramref name="caller"/> may see it (<see cref="ReadAccess"/>): only visible zones and
+    /// devices, and only the scenes all of whose devices are visible. What is hidden does not exist for the
+    /// tools — a hidden device is "not found" even by its id, so a refusal never confirms it is there. The access
+    /// map stays the whole house's: inheritance runs through hidden zones too.
+    /// </summary>
+    public HouseSnapshot For(Caller caller)
+    {
+        if (caller.IsOwner) return this;
 
-    public IReadOnlyList<ZoneDto> Zones { get; }
+        var devices = Devices.Where(d => ReadAccess.SeesDevice(caller, Access, d)).ToList();
+        var zones = Zones.Where(z => ReadAccess.SeesZone(caller, Access, z.Id)).ToList();
+        if (devices.Count == Devices.Count && zones.Count == Zones.Count) return this;
+
+        var visible = devices.Select(d => d.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var scenes = Scenes.Where(s =>
+        {
+            var existing = (s.Targets ?? new()).Where(t => Device(t.DeviceId) is not null).ToList();
+            return existing.Count > 0 && existing.All(t => visible.Contains(t.DeviceId));
+        }).ToList();
+
+        return new HouseSnapshot(zones, devices, scenes, LoadedAt, Access, _tree, isWholeHouse: false);
+    }
+
+    /// <summary>False when this is a caller's view with something of the house hidden from it.</summary>
+    public bool IsWholeHouse { get; }
+
+    public static HouseSnapshot Empty { get; } =
+        new(Array.Empty<ZoneView>(), Array.Empty<DeviceDto>(), Array.Empty<SceneDto>(), DateTime.MinValue);
+
+    public IReadOnlyList<ZoneView> Zones { get; }
     public IReadOnlyList<DeviceDto> Devices { get; }
     public IReadOnlyList<SceneDto> Scenes { get; }
     public DateTime LoadedAt { get; }
 
-    public IReadOnlyDictionary<string, ZoneDto> ZonesById { get; }
+    public IReadOnlyDictionary<string, ZoneView> ZonesById { get; }
     public IReadOnlyDictionary<string, DeviceDto> DevicesById { get; }
     public ZoneAccessMap Access { get; }
 
-    public ZoneDto? Zone(string? id) => id is not null && ZonesById.TryGetValue(id, out var zone) ? zone : null;
+    public ZoneView? Zone(string? id) => id is not null && ZonesById.TryGetValue(id, out var zone) ? zone : null;
 
     public DeviceDto? Device(string? id) => id is not null && DevicesById.TryGetValue(id, out var device) ? device : null;
 
@@ -72,14 +115,14 @@ public sealed class HouseSnapshot
         while (frontier.Count > 0)
         {
             var id = frontier.Dequeue();
-            foreach (var child in Zones.Where(z => string.Equals(z.ParentZoneId, id, StringComparison.Ordinal)))
+            foreach (var child in _tree.Where(z => string.Equals(z.ParentZoneId, id, StringComparison.Ordinal)))
                 if (result.Add(child.Id)) frontier.Enqueue(child.Id);
         }
 
         return result;
     }
 
-    public IEnumerable<ZoneDto> Children(string? parentId) =>
+    public IEnumerable<ZoneView> Children(string? parentId) =>
         Zones.Where(z => string.IsNullOrEmpty(parentId)
                 ? string.IsNullOrEmpty(z.ParentZoneId) || !ZonesById.ContainsKey(z.ParentZoneId!)
                 : string.Equals(z.ParentZoneId, parentId, StringComparison.Ordinal))

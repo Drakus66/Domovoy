@@ -11,6 +11,7 @@ import i18n from 'i18next';
 import { Proposal } from '../../api/proposals';
 import { AutomationRule, RuleAction, RuleCondition, RuleTrigger } from '../../api/automations';
 import { capabilityLabel } from '../devices/deviceVisuals';
+import { formatValue } from '../../i18n/format';
 
 const t = (key: string, options?: Record<string, unknown>) => i18n.t(`proposals:${key}`, options ?? {});
 
@@ -26,8 +27,7 @@ export const sourceKey = (source: string): string =>
 export const stageName = (s?: number | null): string =>
   t(`stageName.${s === 2 ? 'full' : s === 1 ? 'bounded' : 'shadow'}`);
 
-const fmtValue = (v: unknown): string =>
-  v === true ? t('rule.on') : v === false ? t('rule.off') : v == null ? '—' : String(v);
+const fmtValue = (v: unknown): string => formatValue(v, { empty: '—' });
 
 const opSymbol = (op?: string | null): string =>
   op === 'lt' ? '<' : op === 'gt' ? '>' : op === 'lte' ? '≤' : op === 'gte' ? '≥' : op === 'ne' ? '≠' : '=';

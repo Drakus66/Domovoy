@@ -10,6 +10,11 @@ namespace Domovoy.AutomationService.Services;
 /// In-memory view of devices the rule engine evaluates against: current capability values (kept live
 /// from the bus) plus each device's zone (from the DbGateway read-model, since adapters announce no
 /// zone). Values are normalized (<see cref="ValueOps.Normalize"/>) on ingest so comparisons are uniform.
+///
+/// <para>Written concurrently: the state consumer, the device-command consumer (variables, blocks mirroring their
+/// outputs) and the timers all run in parallel, so swapping a value and reading back the previous one is atomic per
+/// device — otherwise two writers could both be handed the same "previous" value and a crossing would be seen twice
+/// or not at all.</para>
 /// </summary>
 public sealed class DeviceRegistry
 {
@@ -17,8 +22,8 @@ public sealed class DeviceRegistry
 
     private sealed class Entry
     {
-        public string ZoneId = string.Empty;
-        public ConcurrentDictionary<string, object?> State = new();
+        public volatile string ZoneId = string.Empty;
+        public readonly ConcurrentDictionary<string, object?> State = new();
     }
 
     private Entry GetOrAdd(Guid id) => _devices.GetOrAdd(id, _ => new Entry());
@@ -29,9 +34,13 @@ public sealed class DeviceRegistry
     public object? SetValue(Guid id, string capabilityId, object? value)
     {
         var entry = GetOrAdd(id);
-        entry.State.TryGetValue(capabilityId, out var old);
-        entry.State[capabilityId] = ValueOps.Normalize(value);
-        return old;
+        var normalized = ValueOps.Normalize(value);
+        lock (entry)
+        {
+            entry.State.TryGetValue(capabilityId, out var old);
+            entry.State[capabilityId] = normalized;
+            return old;
+        }
     }
 
     /// <summary>Seed a value only if not already present (don't clobber newer live state with a snapshot).</summary>

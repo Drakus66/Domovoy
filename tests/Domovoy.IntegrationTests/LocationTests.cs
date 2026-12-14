@@ -41,7 +41,7 @@ public sealed class LocationTests
         // sign pushed noon to ~14:30 UTC, producing a sunrise inconsistent with the site timezone. This
         // pins the direction so that can't regress; the other tests only check relative daylight length.
         var sun = new SunCalculator(55.7558, 37.6173); // Moscow, 37.6°E
-        var (rise, set) = sun.ForDate(new DateTime(2026, 6, 21, 0, 0, 0, DateTimeKind.Utc));
+        var (rise, set) = sun.ForDate(new DateOnly(2026, 6, 21));
         Assert.NotNull(rise);
         Assert.NotNull(set);
 
@@ -54,7 +54,7 @@ public sealed class LocationTests
     [Fact]
     public void SunCalculator_Update_ChangesSunriseSunset()
     {
-        var day = new DateTime(2026, 6, 21, 0, 0, 0, DateTimeKind.Utc); // northern summer solstice
+        var day = new DateOnly(2026, 6, 21);                            // northern summer solstice
         var sun = new SunCalculator(55.7558, 37.6173);                  // Moscow: long day
         var (moscowRise, moscowSet) = sun.ForDate(day);
 

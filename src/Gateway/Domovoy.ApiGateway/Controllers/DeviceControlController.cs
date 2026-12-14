@@ -4,6 +4,8 @@
 
 using System.Text.Json;
 
+using Domovoy.ApiGateway.Services;
+using Domovoy.Contracts.Capabilities;
 using Domovoy.Contracts.Messaging;
 using Domovoy.Contracts.Security;
 using Domovoy.MessageBus;
@@ -15,7 +17,8 @@ namespace Domovoy.ApiGateway.Controllers;
 /// <summary>
 /// Capability-addressed device control. Publishes <see cref="DeviceCommandV1"/> on the canonical bus
 /// topology; the owning adapter (Zigbee2MQTT, Domovoy Native) encodes the capability set into the
-/// device's protocol and applies it.
+/// device's protocol and applies it. Besides the <c>devices.control</c> permission every command passes the access
+/// policy (<see cref="DeviceAccessGuard"/>: the device's zone, the risk class — locks and gates for the owner only).
 /// </summary>
 [ApiController]
 [Route("api/device-control")]
@@ -23,26 +26,37 @@ namespace Domovoy.ApiGateway.Controllers;
 public class DeviceControlController : ControllerBase
 {
     private readonly IMessageBus _messageBus;
+    private readonly DeviceAccessGuard _access;
     private readonly ILogger<DeviceControlController> _logger;
 
-    public DeviceControlController(IMessageBus messageBus, ILogger<DeviceControlController> logger)
+    public DeviceControlController(IMessageBus messageBus, DeviceAccessGuard access, ILogger<DeviceControlController> logger)
     {
         _messageBus = messageBus;
+        _access = access;
         _logger = logger;
     }
 
     /// <summary>
     /// Apply a capability set to a device, e.g. body: <c>{ "on_off": true, "brightness": 50 }</c>.
+    /// 403 with a <c>reason</c> when the access policy refuses (see <see cref="DeviceAccessResults"/>).
     /// </summary>
     [HttpPost("{id}/set")]
-    public async Task<IActionResult> SetCapabilities(string id, [FromBody] Dictionary<string, JsonElement> set)
+    public async Task<IActionResult> SetCapabilities(string id, [FromBody] Dictionary<string, JsonElement> set, CancellationToken ct)
     {
         if (!Guid.TryParse(id, out var deviceId))
             return BadRequest(new { error = $"deviceId '{id}' is not a valid GUID" });
         if (set is null || set.Count == 0)
             return BadRequest(new { error = "a non-empty capability set is required" });
 
-        var normalized = set.ToDictionary(kv => kv.Key, kv => Normalize(kv.Value));
+        var verdict = await _access.CheckAsync(User, [new DeviceWrite(deviceId, set.Keys.ToList())], ct);
+        if (verdict.ToRefusal() is { } refusal)
+        {
+            _logger.LogWarning("Device command for {DeviceId} refused by the access policy: {Reason}", deviceId,
+                verdict.Denial ?? "unavailable");
+            return refusal;
+        }
+
+        var normalized = set.ToDictionary(kv => kv.Key, kv => CapabilityValue.FromJson(kv.Value));
 
         var envelope = Envelope<DeviceCommandV1>.Create(
             MessageTypes.DeviceCommand,
@@ -50,7 +64,7 @@ public class DeviceControlController : ControllerBase
             data: new DeviceCommandV1(deviceId, normalized),
             subject: id);
 
-        await _messageBus.PublishAsync(BusTopology.CommandsExchange, BusTopology.DeviceCommandKey, envelope);
+        await _messageBus.PublishAsync(BusTopology.CommandsExchange, BusTopology.DeviceCommandKey, envelope, ct);
 
         _logger.LogInformation("Capability command published for {DeviceId}: {Caps}", deviceId, string.Join(", ", set.Keys));
         return Accepted(new { deviceId = id, capabilities = set.Keys });
@@ -61,13 +75,4 @@ public class DeviceControlController : ControllerBase
     /// falling back to the anonymous <c>apigateway</c>.
     /// </summary>
     private string CommandSource() => CommandActor.User(this) ?? "apigateway";
-
-    private static object? Normalize(JsonElement value) => value.ValueKind switch
-    {
-        JsonValueKind.True => true,
-        JsonValueKind.False => false,
-        JsonValueKind.Number => value.TryGetInt64(out var l) ? l : value.GetDouble(),
-        JsonValueKind.String => value.GetString(),
-        _ => null
-    };
 }

@@ -5,11 +5,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Alert, Box, Button, Checkbox, Divider, FormControlLabel, Stack, Switch, Table, TableBody,
+  Box, Button, Checkbox, Divider, FormControlLabel, Stack, Switch, Table, TableBody,
   TableCell, TableHead, TableRow, TextField, Typography,
 } from '@mui/material';
 import SaveRoundedIcon from '@mui/icons-material/SaveRounded';
 import { notificationsApi, NOTIFICATION_CATEGORIES, NotificationSettings } from '../../api/notifications';
+import { useSettingsDocument } from './useSettingsDocument';
+import SettingsDocumentAlerts from './SettingsDocumentAlerts';
 
 /**
  * Notification discipline (roadmap Epic 3F). Per-category channel routing as an opt-out matrix (uncheck a cell to
@@ -23,20 +25,23 @@ export default function NotificationSettingsEditor() {
   const [muted, setMuted] = useState<Record<string, string[]>>({});
   const [intervals, setIntervals] = useState<Record<string, number>>({});
   const [safetyFloor, setSafetyFloor] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     notificationsApi.getChannels()
       .then((c) => setChannels(c.all))
       .catch(() => { /* no channels reachable — the matrix just shows none */ });
-    notificationsApi.getSettings()
-      .then((s) => { setMuted(s.mutedChannels ?? {}); setIntervals(s.minIntervalSeconds ?? {}); setSafetyFloor(s.safetyFloorEnabled); })
-      .catch(() => { /* keep defaults; a save creates the document */ });
   }, []);
 
-  const touched = () => setSaved(false);
+  const doc = useSettingsDocument<NotificationSettings>(
+    notificationsApi.getSettings,
+    () => notificationsApi.saveSettings({
+      mutedChannels: muted,
+      minIntervalSeconds: intervals,
+      safetyFloorEnabled: safetyFloor,
+    }),
+    (s) => { setMuted(s.mutedChannels ?? {}); setIntervals(s.minIntervalSeconds ?? {}); setSafetyFloor(s.safetyFloorEnabled); },
+  );
+  const { touched } = doc;
 
   const isDelivered = (category: string, channel: string) => !(muted[category] ?? []).includes(channel);
 
@@ -58,28 +63,9 @@ export default function NotificationSettingsEditor() {
     () => ({ reactive: 60, proactive: 900, optimization: 3600 }), [],
   );
 
-  const save = async () => {
-    setSaving(true); setError(null); setSaved(false);
-    try {
-      const payload: NotificationSettings = {
-        mutedChannels: muted,
-        minIntervalSeconds: intervals,
-        safetyFloorEnabled: safetyFloor,
-      };
-      const s = await notificationsApi.saveSettings(payload);
-      setMuted(s.mutedChannels ?? {}); setIntervals(s.minIntervalSeconds ?? {}); setSafetyFloor(s.safetyFloorEnabled);
-      setSaved(true);
-    } catch {
-      setError(t('errors.save'));
-    } finally {
-      setSaving(false);
-    }
-  };
-
   return (
     <Stack spacing={2}>
-      {saved && <Alert severity="success" onClose={() => setSaved(false)}>{t('notifications.saved')}</Alert>}
-      {error && <Alert severity="warning" onClose={() => setError(null)}>{error}</Alert>}
+      <SettingsDocumentAlerts doc={doc} savedText={t('notifications.saved')} />
 
       <Typography variant="body2" color="text.secondary">{t('notifications.hint')}</Typography>
 
@@ -145,7 +131,7 @@ export default function NotificationSettingsEditor() {
       </Typography>
 
       <Box>
-        <Button variant="contained" startIcon={<SaveRoundedIcon />} onClick={save} disabled={saving}>
+        <Button variant="contained" startIcon={<SaveRoundedIcon />} onClick={doc.save} disabled={doc.saving || !doc.canSave}>
           {t('notifications.save')}
         </Button>
       </Box>

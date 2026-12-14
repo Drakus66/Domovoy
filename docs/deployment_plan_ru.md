@@ -117,7 +117,8 @@
 Текущий `docker-compose.yml` — dev-ориентированный; перед боем нужны правки (влить в репозиторий):
 
 1. **MongoDB:** ✅ пин `mongo:8.0` (2026-10-22, топология v4; `latest` уехал на 9.0, драйвер 3.9 проверен с
-   8.0). Осталось: `--wiredTigerCacheSizeGB 1` + `mem_limit`.
+   8.0). ✅ Топология v12: `--wiredTigerCacheSizeGB ${MONGO_CACHE_GB:-1}` и `mem_limit` (`DOMOVOY_MEM_MONGODB`,
+   по умолчанию 2g); потолки памяти — у всех сервисов (`DOMOVOY_MEM_<СЕРВИС>`).
 2. ✅ **RabbitMQ (сделано 2026-10-22, топология v4):** `bitnami/rabbitmq:latest` → официальный
    `rabbitmq:4.2-management`, плагины (`management`, `mqtt`, `prometheus`) — inline-config в compose, том
    `rabbitmq4_data` на `/var/lib/rabbitmq`, `hostname: rabbitmq` (имя узла = каталог данных). Порт 15675

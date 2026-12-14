@@ -35,6 +35,10 @@ public static class BusRoutes
         [MessageTypes.SystemControl] = new(BusTopology.EventsExchange, BusTopology.SystemControlKey),
         [MessageTypes.FirmwareInventoryReported] = new(BusTopology.FirmwareExchange, BusTopology.FirmwareInventoryReportedKey),
         [MessageTypes.OpsLogBatch] = new(BusTopology.LogsExchange, BusTopology.OpsLogKeyPrefix, PerSender: true),
+        [MessageTypes.ZigbeeBridgeCommand] = new(BusTopology.ZigbeeExchange, BusTopology.ZigbeeBridgeCommandKey),
+        [MessageTypes.ZigbeeBridgeState] = new(BusTopology.ZigbeeExchange, BusTopology.ZigbeeBridgeStateKey),
+        [MessageTypes.ZigbeeBridgeInfo] = new(BusTopology.ZigbeeExchange, BusTopology.ZigbeeBridgeInfoKey),
+        [MessageTypes.ZigbeeNetworkEvent] = new(BusTopology.ZigbeeExchange, BusTopology.ZigbeeNetworkEventKey),
     };
 
     /// <summary>All routes by message type.</summary>
@@ -60,7 +64,8 @@ public static class BusRoutes
 
     /// <summary>
     /// Message types a plugin may never publish, whatever its manifest says: they speak for the core (restarts, the
-    /// journal, the supervisor's own replies, the dispatcher's output).
+    /// journal, the supervisor's own replies, the dispatcher's output, the Zigbee bridge — whose commands remove
+    /// devices from the network and whose reports the journal trusts to mark Zigbee devices offline).
     /// </summary>
     public static readonly IReadOnlySet<string> CoreOnly = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -68,5 +73,9 @@ public static class BusRoutes
         MessageTypes.OpsLogBatch,
         MessageTypes.PluginSettingsApplied,
         MessageTypes.NotificationRaised,
+        MessageTypes.ZigbeeBridgeCommand,
+        MessageTypes.ZigbeeBridgeState,
+        MessageTypes.ZigbeeBridgeInfo,
+        MessageTypes.ZigbeeNetworkEvent,
     };
 }

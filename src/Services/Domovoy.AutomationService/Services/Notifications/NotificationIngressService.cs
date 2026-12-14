@@ -19,18 +19,21 @@ namespace Domovoy.AutomationService.Services.Notifications;
 /// never reach ntfy/Telegram/webhook, with no mute, no rate-limit and no safety floor applied. So an
 /// external source publishes <see cref="NotificationRequestV1"/> here and gets the same treatment as an
 /// in-process one.</para>
+///
+/// <para>Delivery goes through <see cref="NotificationQueue"/>: the handler only queues the message, so a slow
+/// channel never holds up the bus consumer the whole service shares.</para>
 /// </summary>
 public sealed class NotificationIngressService : BackgroundService
 {
     private readonly IMessageBus _bus;
-    private readonly NotificationDispatcher _dispatcher;
+    private readonly NotificationQueue _queue;
     private readonly ILogger<NotificationIngressService> _logger;
 
     public NotificationIngressService(
-        IMessageBus bus, NotificationDispatcher dispatcher, ILogger<NotificationIngressService> logger)
+        IMessageBus bus, NotificationQueue queue, ILogger<NotificationIngressService> logger)
     {
         _bus = bus;
-        _dispatcher = dispatcher;
+        _queue = queue;
         _logger = logger;
     }
 
@@ -40,16 +43,16 @@ public sealed class NotificationIngressService : BackgroundService
             "automation-notification-requests",
             BusTopology.EventsExchange,
             BusTopology.NotificationRequestedKey,
-            envelope => HandleAsync(envelope, stoppingToken));
+            envelope => HandleAsync(envelope));
 
         _logger.LogInformation(
             "NotificationIngressService ready — out-of-process notifications go through the 3F discipline");
     }
 
-    private async Task HandleAsync(Envelope<NotificationRequestV1> envelope, CancellationToken ct)
+    private Task HandleAsync(Envelope<NotificationRequestV1> envelope)
     {
         var request = envelope.Data;
-        if (request is null || string.IsNullOrWhiteSpace(request.Title)) return;
+        if (request is null || string.IsNullOrWhiteSpace(request.Title)) return Task.CompletedTask;
 
         var message = new NotificationMessage(
             request.Title,
@@ -59,9 +62,8 @@ public sealed class NotificationIngressService : BackgroundService
             request.Actions,
             request.DedupKey);
 
-        var delivered = await _dispatcher.DispatchAsync(message, ct);
-        _logger.LogDebug(
-            "Notification request from {Source} delivered to {Count} channel(s): {Title}",
-            envelope.Source, delivered, request.Title);
+        if (_queue.Enqueue(message))
+            _logger.LogDebug("Notification request from {Source} queued: {Title}", envelope.Source, request.Title);
+        return Task.CompletedTask;
     }
 }

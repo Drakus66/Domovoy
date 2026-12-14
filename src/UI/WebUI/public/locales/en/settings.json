@@ -3,7 +3,10 @@
   "caption": "Installation-wide configuration",
   "errors": {
     "load": "Could not load settings.",
-    "save": "Could not save. Please try again."
+    "save": "Could not save. Please try again.",
+    "loadDocument": "Could not load the current settings. Saving is disabled so they aren't overwritten with defaults.",
+    "retry": "Retry",
+    "readOnly": "View only: changing these settings needs the matching permission (usually the owner)."
   },
   "location": {
     "title": "Location",
@@ -75,7 +78,8 @@
     "busy": "A backup or restore is already running — try again shortly.",
     "error": "The backup operation failed.",
     "esphomeFiles": "ESPHome configs: {{count}}",
-    "esphomeSecrets": "Bundles with ESPHome configs carry the boards' secrets in the clear: the Wi-Fi password and the encryption and OTA keys. Keep downloaded bundles as carefully as passwords."
+    "esphomeSecrets": "Bundles with ESPHome configs carry the boards' secrets in the clear: the Wi-Fi password and the encryption and OTA keys. Keep downloaded bundles as carefully as passwords.",
+    "downloadError": "Could not download the backup"
   },
   "appearance": {
     "title": "Appearance",

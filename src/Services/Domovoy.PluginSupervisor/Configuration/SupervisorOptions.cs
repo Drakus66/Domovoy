@@ -37,6 +37,12 @@ public class SupervisorOptions
     public int MaxRestarts { get; set; } = 5;
 
     /// <summary>
+    /// A plugin that ran at least this long before exiting is considered to have been stable: its crash count
+    /// starts over. Without it a plugin crashing once a week would be given up on for good after five weeks.
+    /// </summary>
+    public int RestartStableSeconds { get; set; } = 600;
+
+    /// <summary>
     /// How long a plugin asked to stop (SIGTERM) may take to finish and say its last words before it is killed.
     /// Kept well under Docker's 10 s stop timeout: on host shutdown all plugins are asked at once.
     /// </summary>

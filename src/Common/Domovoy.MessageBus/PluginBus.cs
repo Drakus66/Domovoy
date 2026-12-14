@@ -60,15 +60,7 @@ public static class PluginBusExtensions
         var environment = PluginEnvironment.From(builder.Configuration);
         builder.Services.AddSingleton(environment);
         var bus = builder.Configuration.GetSection("RabbitMQ");
-        builder.Services.Configure<RabbitMqConfig>(c =>
-        {
-            c.HostName = bus["HostName"] ?? c.HostName;
-            c.UserName = bus["UserName"] ?? c.UserName;
-            c.Password = bus["Password"] ?? c.Password;
-            c.VirtualHost = bus["VirtualHost"] ?? c.VirtualHost;
-            if (int.TryParse(bus["Port"], out var port)) c.Port = port;
-            if (bool.TryParse(bus["DeclareTopology"], out var declare)) c.DeclareTopology = declare;
-        });
+        builder.Services.Configure<RabbitMqConfig>(c => c.ReadFrom(bus));
         builder.Services.AddSingleton<RabbitMqConnection>();
         builder.Services.AddSingleton<IMessageBus>(sp => new PluginBus(sp.GetRequiredService<RabbitMqConnection>(), environment.PluginId));
         return builder;

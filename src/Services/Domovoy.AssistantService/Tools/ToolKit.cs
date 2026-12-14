@@ -4,6 +4,7 @@
 
 using System.Text.Json;
 
+using Domovoy.Access;
 using Domovoy.AssistantService.Configuration;
 using Domovoy.AssistantService.Gateway;
 using Domovoy.AssistantService.Resolution;
@@ -33,6 +34,10 @@ public sealed class ToolKit
     public AssistantOptions Options { get; }
 
     public AnswerWriter Writer() => new(Options.AnswerBudgetChars);
+
+    /// <summary>The fresh house as <paramref name="caller"/> may see it — what every tool resolves against.</summary>
+    public async Task<HouseSnapshot> HouseForAsync(Caller caller, CancellationToken ct) =>
+        (await House.GetFreshAsync(ct)).For(caller);
 
     /// <summary>Capabilities worth showing in a one-line summary, in this order.</summary>
     private static readonly string[] KeyCapabilities =
@@ -69,5 +74,5 @@ public sealed class ToolKit
     /// <summary>True when the device is a person's presence device and says they are home.</summary>
     public static bool IsPersonHome(DeviceDto device) =>
         string.Equals(device.EffectiveArchetype, DeviceArchetypes.Person, StringComparison.OrdinalIgnoreCase)
-        && device.TryGetState(CapabilityIds.Presence, out var v) && v.ValueKind == JsonValueKind.True;
+        && device.TryGetState(CapabilityIds.Presence, out var v) && CapabilityValue.AsBool(v) == true;
 }

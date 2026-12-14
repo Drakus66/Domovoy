@@ -63,6 +63,30 @@ public sealed class ExpressionProgram
         return new ExpressionProgram(statements, outputs);
     }
 
+    /// <summary>Name of the single output a <see cref="ParseCondition"/> program assigns.</summary>
+    public const string ConditionOutput = "OUT1";
+
+    /// <summary>
+    /// Parse a standalone <b>boolean</b> expression over named inputs — <c>&amp;&amp; || ! ( )</c> and the names in
+    /// <paramref name="identifiers"/> only, nothing else (no numbers, arithmetic, comparisons or calls) — into a
+    /// program with one output, <see cref="ConditionOutput"/>. Each name is read through
+    /// <see cref="IExprEnv.Input"/>; non-zero is true. This is the rule engine's "required expression" gate
+    /// (Epic 3E, <c>C0 &amp;&amp; (C1 || !C2)</c>): one grammar and one evaluator instead of a second parser. Throws
+    /// <see cref="FormatException"/> on bad syntax, a stray token or an unknown name.
+    /// </summary>
+    public static ExpressionProgram ParseCondition(string expression, IReadOnlyCollection<string> identifiers)
+    {
+        if (string.IsNullOrWhiteSpace(expression)) throw new FormatException("empty expression");
+        if (expression.Length > MaxScriptLength) throw new FormatException($"expression exceeds {MaxScriptLength} chars");
+
+        var names = new HashSet<string>(identifiers, StringComparer.OrdinalIgnoreCase);
+        var nodes = 0;
+        var parser = new Parser(expression, () => { if (++nodes > MaxNodes) throw new FormatException("expression too large"); }, names);
+        parser.RequireBoolean(names);
+        var expr = parser.ParseStandalone();
+        return new ExpressionProgram(new[] { new Statement(ConditionOutput, true, expr) }, new[] { ConditionOutput });
+    }
+
     /// <summary>
     /// Evaluate the program against <paramref name="env"/>. Returns output name → value. Returns an empty map
     /// when a referenced input is unbound (the block then holds/emits nothing) so a program waits for its data.
@@ -119,6 +143,14 @@ public sealed class ExpressionProgram
                 return s.Env.Input(_name) ?? throw new MissingInputException();
             throw new FormatException($"unknown identifier '{_name}'");
         }
+    }
+
+    /// <summary>A name declared as an input of a <see cref="ParseCondition"/> program, read through the env.</summary>
+    private sealed class InputNode : Node
+    {
+        private readonly string _name;
+        public InputNode(string name) => _name = name;
+        public override double Eval(Scope s) => s.Env.Input(_name) ?? throw new MissingInputException();
     }
 
     private sealed class UnaryNode : Node
@@ -218,12 +250,38 @@ public sealed class ExpressionProgram
     {
         private readonly List<Tok> _toks;
         private readonly Action _count;
+        private readonly IReadOnlySet<string>? _inputs;
         private int _i;
 
-        public Parser(string line, Action countNode)
+        public Parser(string line, Action countNode, IReadOnlySet<string>? inputs = null)
         {
             _toks = Lex(line);
             _count = countNode;
+            _inputs = inputs;
+        }
+
+        /// <summary>Reject everything but <c>&amp;&amp; || ! ( )</c> and the declared names (a boolean-only expression).</summary>
+        public void RequireBoolean(IReadOnlySet<string> names)
+        {
+            foreach (var t in _toks)
+            {
+                var ok = t.Kind switch
+                {
+                    TokKind.Ident => names.Contains(t.Text),
+                    TokKind.Op => t.Text is "&&" or "||" or "!" or "(" or ")",
+                    _ => false,
+                };
+                if (!ok) throw new FormatException($"unexpected token '{t.Text}'");
+            }
+        }
+
+        /// <summary>A whole line that is one expression (no <c>target =</c>).</summary>
+        public Node ParseStandalone()
+        {
+            if (_toks.Count == 0) throw new FormatException("empty expression");
+            var expr = ParseTernary();
+            if (Peek().Kind != TokKind.End) throw new FormatException($"unexpected token '{Peek().Text}'");
+            return expr;
         }
 
         public Statement ParseStatement()
@@ -327,6 +385,7 @@ public sealed class ExpressionProgram
                     ExpectOp(")");
                     return N(new CallNode(t.Text, args));
                 }
+                if (_inputs is not null && _inputs.Contains(t.Text)) return N(new InputNode(t.Text));
                 return N(new VarNode(t.Text));
             }
             throw new FormatException($"unexpected token '{t.Text}'");

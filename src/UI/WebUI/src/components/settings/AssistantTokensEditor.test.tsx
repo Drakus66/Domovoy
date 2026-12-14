@@ -14,8 +14,6 @@ vi.mock('../../api/assistant', async (importOriginal) => {
     ...original,
     assistantApi: {
       getStatus: vi.fn(),
-      authorRule: vi.fn(),
-      explain: vi.fn(),
       listTokens: vi.fn(),
       createToken: vi.fn(),
       revokeToken: vi.fn(),

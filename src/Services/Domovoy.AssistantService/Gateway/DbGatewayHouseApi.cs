@@ -6,6 +6,8 @@ using System.Globalization;
 using System.Net.Http.Json;
 using System.Text.Json;
 
+using Domovoy.Common.Http;
+using Domovoy.Contracts.Home;
 using Domovoy.Contracts.Security;
 
 namespace Domovoy.AssistantService.Gateway;
@@ -18,7 +20,7 @@ namespace Domovoy.AssistantService.Gateway;
 public sealed class DbGatewayHouseApi : IHouseApi
 {
     /// <summary>Name of the configured <see cref="HttpClient"/>.</summary>
-    public const string ClientName = "db-gateway";
+    public const string ClientName = DbGatewayHttp.ClientName;
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -35,14 +37,14 @@ public sealed class DbGatewayHouseApi : IHouseApi
     // one connection pool (and its DNS answer) for the life of the process.
     private HttpClient Http => _clients.CreateClient(ClientName);
 
-    public Task<IReadOnlyList<ZoneDto>?> GetZonesAsync(CancellationToken ct) => GetListOrNull<ZoneDto>("api/zones", ct);
+    public Task<IReadOnlyList<ZoneView>?> GetZonesAsync(CancellationToken ct) => GetListOrNull<ZoneView>("api/zones", ct);
 
     public Task<IReadOnlyList<DeviceDto>?> GetDevicesAsync(CancellationToken ct) =>
         GetListOrNull<DeviceDto>("api/capability-devices", ct);
 
     public Task<IReadOnlyList<SceneDto>?> GetScenesAsync(CancellationToken ct) => GetListOrNull<SceneDto>("api/scenes", ct);
 
-    public Task<ModeDto?> GetModeAsync(CancellationToken ct) => GetOrNull<ModeDto>("api/mode", ct);
+    public Task<HomeModeView?> GetModeAsync(CancellationToken ct) => GetOrNull<HomeModeView>("api/mode", ct);
 
     public async Task<IReadOnlyList<string>> GetModeOptionsAsync(CancellationToken ct) =>
         await GetListOrNull<string>("api/mode/options", ct) ?? Array.Empty<string>();
@@ -51,7 +53,7 @@ public sealed class DbGatewayHouseApi : IHouseApi
     {
         try
         {
-            using var response = await Http.PutAsJsonAsync("api/mode", new { mode, source }, Json, ct);
+            using var response = await Http.PutAsJsonAsync("api/mode", new HomeModeUpdate(mode, source), Json, ct);
             if (response.IsSuccessStatusCode) return true;
             _logger.LogWarning("Mode change to {Mode} refused by db-gateway: {Status}", mode, (int)response.StatusCode);
             return false;
@@ -92,7 +94,7 @@ public sealed class DbGatewayHouseApi : IHouseApi
         ?? Array.Empty<HomeStoryDto>();
 
     public async Task<string?> GetSiteTimeZoneAsync(CancellationToken ct) =>
-        (await GetOrNull<LocationDto>("api/settings/location", ct))?.TimeZoneId;
+        (await GetOrNull<SiteLocation>("api/settings/location", ct))?.TimeZoneId;
 
     public async Task<string?> GetNameAsync(string kind, string id, CancellationToken ct)
     {

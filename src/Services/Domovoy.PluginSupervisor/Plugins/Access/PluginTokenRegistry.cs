@@ -21,18 +21,30 @@ public sealed class PluginTokenRegistry
     private readonly ConcurrentDictionary<string, PluginTokenInfo> _byHash = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _hashByPlugin = new(StringComparer.Ordinal);
 
+    // Выдача и отзыв — пара записей в два словаря. Без замка два одновременных Issue одного плагина оставляли
+    // действующими оба токена: второй отзыв мог пройти раньше первой записи. Чтение (Introspect) замка не ждёт.
+    private readonly object _gate = new();
+
     /// <summary>A new token for <paramref name="pluginId"/>; the previous one stops working.</summary>
     public string Issue(string pluginId, IReadOnlyList<string> scopes)
     {
-        Revoke(pluginId);
         var token = RabbitMqProvisioner.NewPassword();
         var hash = Hash(token);
-        _byHash[hash] = new PluginTokenInfo(pluginId, scopes);
-        _hashByPlugin[pluginId] = hash;
+        lock (_gate)
+        {
+            RevokeLocked(pluginId);
+            _byHash[hash] = new PluginTokenInfo(pluginId, scopes);
+            _hashByPlugin[pluginId] = hash;
+        }
         return token;
     }
 
     public void Revoke(string pluginId)
+    {
+        lock (_gate) RevokeLocked(pluginId);
+    }
+
+    private void RevokeLocked(string pluginId)
     {
         if (_hashByPlugin.TryRemove(pluginId, out var hash)) _byHash.TryRemove(hash, out _);
     }

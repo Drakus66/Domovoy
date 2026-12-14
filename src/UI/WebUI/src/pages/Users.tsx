@@ -19,6 +19,8 @@ import LockRoundedIcon from '@mui/icons-material/LockRounded';
 import KeyRoundedIcon from '@mui/icons-material/KeyRounded';
 import { securityApi, Role, RoleInput, User, UserInput } from '../api/security';
 import { confirmAction } from '../store/confirmStore';
+import { apiErrorMessage } from '../api/errors';
+import { useSubmit } from '../hooks/useSubmit';
 
 const EMPTY_ROLE: RoleInput = { name: '', description: '', permissions: [] };
 const EMPTY_USER: UserInput = { displayName: '', email: '', username: '', roleIds: [], enabled: true };
@@ -53,6 +55,11 @@ export default function Users() {
   const [pwUser, setPwUser] = useState<User | null>(null);
   const [pwValue, setPwValue] = useState('');
   const [pwError, setPwError] = useState<string | null>(null);
+  // Отдельный флаг отправки и ошибка у каждого диалога: двойной клик не создаёт двух пользователей,
+  // а отказ показывается в самом диалоге, а не за модалкой.
+  const userSubmit = useSubmit();
+  const roleSubmit = useSubmit();
+  const pwSubmit = useSubmit();
 
   const fetchAll = useCallback(async () => {
     setError(null);
@@ -65,8 +72,8 @@ export default function Users() {
       setUsers(u);
       setRoles(r);
       setPermissions(p);
-    } catch {
-      setError(t('errors.load'));
+    } catch (err) {
+      setError(apiErrorMessage(err, i18n.t('users:errors.load')));
     } finally {
       setLoading(false);
     }
@@ -77,24 +84,27 @@ export default function Users() {
   const roleName = useMemo(() => new Map(roles.map((r) => [r.id, roleLabel(r)])), [roles]);
 
   // --- user dialog ---
-  const openCreateUser = () => { setEditingUser(null); setUserDraft({ ...EMPTY_USER }); };
+  const openCreateUser = () => { userSubmit.reset(); setEditingUser(null); setUserDraft({ ...EMPTY_USER }); };
   const openEditUser = (u: User) => {
+    userSubmit.reset();
     setEditingUser(u);
     setUserDraft({ displayName: u.displayName, email: u.email ?? '', username: u.username ?? '', roleIds: [...u.roleIds], enabled: u.enabled });
   };
   const closeUser = () => { setUserDraft(null); setEditingUser(null); };
   const saveUser = async () => {
     if (!userDraft || !userDraft.displayName.trim()) return;
-    try {
+    const ok = await userSubmit.run(async () => {
       if (editingUser) await securityApi.updateUser(editingUser.id, userDraft);
       else await securityApi.createUser(userDraft);
-      closeUser();
-      await fetchAll();
-    } catch { setError(t('errors.save')); }
+    }, t('errors.save'));
+    if (!ok) return;
+    closeUser();
+    await fetchAll();
   };
   const removeUser = async (u: User) => {
     if (!await confirmAction({ message: i18n.t('users:deleteUserConfirm', { name: u.displayName }) })) return;
-    try { await securityApi.deleteUser(u.id); await fetchAll(); } catch { setError(t('errors.delete')); }
+    try { await securityApi.deleteUser(u.id); await fetchAll(); }
+    catch (err) { setError(apiErrorMessage(err, t('errors.delete'))); }
   };
   const toggleUserRole = (id: string) => {
     if (!userDraft) return;
@@ -103,36 +113,38 @@ export default function Users() {
   };
 
   // --- set-password dialog ---
-  const openPassword = (u: User) => { setPwUser(u); setPwValue(''); setPwError(null); };
+  const openPassword = (u: User) => { pwSubmit.reset(); setPwUser(u); setPwValue(''); setPwError(null); };
   const closePassword = () => { setPwUser(null); setPwValue(''); setPwError(null); };
   const savePassword = async () => {
     if (!pwUser) return;
     if (pwValue.length < 8) { setPwError(t('passwordDialog.tooShort')); return; }
-    try {
-      await securityApi.setUserPassword(pwUser.id, pwValue);
-      closePassword();
-    } catch { setPwError(t('passwordDialog.error')); }
+    setPwError(null);
+    const ok = await pwSubmit.run(() => securityApi.setUserPassword(pwUser.id, pwValue), t('passwordDialog.error'));
+    if (ok) closePassword();
   };
 
   // --- role dialog ---
-  const openCreateRole = () => { setEditingRole(null); setRoleDraft({ ...EMPTY_ROLE }); };
+  const openCreateRole = () => { roleSubmit.reset(); setEditingRole(null); setRoleDraft({ ...EMPTY_ROLE }); };
   const openEditRole = (r: Role) => {
+    roleSubmit.reset();
     setEditingRole(r);
     setRoleDraft({ name: r.name, description: r.description ?? '', permissions: [...r.permissions] });
   };
   const closeRole = () => { setRoleDraft(null); setEditingRole(null); };
   const saveRole = async () => {
     if (!roleDraft || !roleDraft.name.trim()) return;
-    try {
+    const ok = await roleSubmit.run(async () => {
       if (editingRole) await securityApi.updateRole(editingRole.id, roleDraft);
       else await securityApi.createRole(roleDraft);
-      closeRole();
-      await fetchAll();
-    } catch { setError(t('errors.save')); }
+    }, t('errors.save'));
+    if (!ok) return;
+    closeRole();
+    await fetchAll();
   };
   const removeRole = async (r: Role) => {
     if (!await confirmAction({ message: i18n.t('users:deleteRoleConfirm', { name: roleLabel(r) }) })) return;
-    try { await securityApi.deleteRole(r.id); await fetchAll(); } catch { setError(t('errors.deleteRole')); }
+    try { await securityApi.deleteRole(r.id); await fetchAll(); }
+    catch (err) { setError(apiErrorMessage(err, t('errors.deleteRole'))); }
   };
   const toggleRolePerm = (perm: string) => {
     if (!roleDraft) return;
@@ -257,6 +269,7 @@ export default function Users() {
         <DialogContent>
           {userDraft && (
             <Stack spacing={2} mt={1}>
+              {userSubmit.error && <Alert severity="error">{userSubmit.error}</Alert>}
               <TextField
                 label={t('userDialog.displayName')} value={userDraft.displayName} autoFocus required fullWidth
                 onChange={(e) => setUserDraft({ ...userDraft, displayName: e.target.value })}
@@ -295,7 +308,7 @@ export default function Users() {
         </DialogContent>
         <DialogActions>
           <Button onClick={closeUser}>{t('actions.cancel')}</Button>
-          <Button variant="contained" onClick={saveUser} disabled={!userDraft?.displayName.trim()}>{t('actions.save')}</Button>
+          <Button variant="contained" onClick={saveUser} disabled={!userDraft?.displayName.trim() || userSubmit.busy}>{t('actions.save')}</Button>
         </DialogActions>
       </Dialog>
 
@@ -305,6 +318,7 @@ export default function Users() {
         <DialogContent>
           {roleDraft && (
             <Stack spacing={2} mt={1}>
+              {roleSubmit.error && <Alert severity="error">{roleSubmit.error}</Alert>}
               <TextField
                 label={t('roleDialog.name')} value={roleDraft.name} autoFocus required fullWidth
                 disabled={editingRole?.isBuiltIn}
@@ -336,7 +350,7 @@ export default function Users() {
         </DialogContent>
         <DialogActions>
           <Button onClick={closeRole}>{t('actions.cancel')}</Button>
-          <Button variant="contained" onClick={saveRole} disabled={!roleDraft?.name.trim()}>{t('actions.save')}</Button>
+          <Button variant="contained" onClick={saveRole} disabled={!roleDraft?.name.trim() || roleSubmit.busy}>{t('actions.save')}</Button>
         </DialogActions>
       </Dialog>
 
@@ -345,7 +359,7 @@ export default function Users() {
         <DialogTitle>{t('passwordDialog.title', { name: pwUser?.displayName ?? '' })}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} mt={1}>
-            {pwError && <Alert severity="error">{pwError}</Alert>}
+            {(pwError ?? pwSubmit.error) && <Alert severity="error">{pwError ?? pwSubmit.error}</Alert>}
             <TextField
               label={t('passwordDialog.new')} type="password" value={pwValue} autoFocus fullWidth
               autoComplete="new-password" onChange={(e) => setPwValue(e.target.value)}
@@ -354,7 +368,7 @@ export default function Users() {
         </DialogContent>
         <DialogActions>
           <Button onClick={closePassword}>{t('actions.cancel')}</Button>
-          <Button variant="contained" onClick={savePassword} disabled={pwValue.length < 8}>{t('passwordDialog.submit')}</Button>
+          <Button variant="contained" onClick={savePassword} disabled={pwValue.length < 8 || pwSubmit.busy}>{t('passwordDialog.submit')}</Button>
         </DialogActions>
       </Dialog>
     </Container>

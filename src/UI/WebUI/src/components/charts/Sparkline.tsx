@@ -2,6 +2,7 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+import { memo } from 'react';
 import { Box } from '@mui/material';
 import { ResponsiveContainer, LineChart, Line, YAxis } from 'recharts';
 import type { AggregateBucket } from '../../api/history';
@@ -11,7 +12,8 @@ import type { AggregateBucket } from '../../api/history';
  * just the shape of the last N samples. Renders nothing below two points (no trend to show). Data comes
  * pre-loaded from the batch loader (useTelemetryBatch), so the sparkline itself fetches nothing.
  */
-export default function Sparkline({
+/** Мемоизирована: Recharts дорог, а серия меняется раз в минуту, не на каждое событие плитки. */
+const Sparkline = memo(function Sparkline({
   buckets, color, height = 24,
 }: { buckets: AggregateBucket[] | null; color: string; height?: number }) {
   if (!buckets || buckets.length < 2) return null;
@@ -31,4 +33,6 @@ export default function Sparkline({
       </ResponsiveContainer>
     </Box>
   );
-}
+});
+
+export default Sparkline;

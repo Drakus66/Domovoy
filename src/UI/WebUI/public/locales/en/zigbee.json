@@ -58,5 +58,7 @@
     "success": "\"{{name}}\" removed from network",
     "error": "Remove failed"
   },
-  "commandError": "Command failed"
+  "commandError": "Command failed",
+  "commandNotMapped": "Device “{{name}}” is not in the device registry yet, so the command has nowhere to go. Refresh in a minute.",
+  "brightnessLabel": "Brightness"
 }

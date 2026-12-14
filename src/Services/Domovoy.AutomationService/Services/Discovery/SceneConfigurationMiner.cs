@@ -311,16 +311,7 @@ public static class SceneConfigurationMiner
         _ => v.ToString() ?? "",
     };
 
-    private static object? ToPrimitive(JsonElement? value)
-    {
-        if (value is not { } e) return null;
-        return e.ValueKind switch
-        {
-            JsonValueKind.True => true,
-            JsonValueKind.False => false,
-            JsonValueKind.Number => e.TryGetInt64(out var l) ? l : e.GetDouble(),
-            JsonValueKind.String => e.GetString(),
-            _ => null,
-        };
-    }
+    // Scalars only: a scene target and the grouping key are plain values; an object/array reading is not keyed.
+    private static object? ToPrimitive(JsonElement? value) =>
+        value is { } e && CapabilityValue.FromJson(e) is var v && v is bool or double or string ? v : null;
 }

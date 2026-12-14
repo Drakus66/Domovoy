@@ -2,6 +2,8 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+using Domovoy.Updater.Services;
+
 namespace Domovoy.Updater.Model;
 
 /// <summary>Release channel the installation is subscribed to.</summary>
@@ -12,9 +14,6 @@ public static class UpdateChannels
 
     public static bool IsKnown(string? channel) =>
         channel is Dev or Release;
-
-    public static string Normalize(string? channel) =>
-        IsKnown(channel) ? channel! : Release;
 }
 
 /// <summary>The pseudo-interface the topology bundle provides; a component requires it like any other.</summary>
@@ -121,6 +120,29 @@ public sealed record UpdateRunState
 
     /// <summary>Keys added to the host <c>.env</c> from the template, shown to the owner.</summary>
     public List<string> EnvKeysAdded { get; init; } = new();
+
+    /// <summary>
+    /// What this run changed things from — taken at preflight, kept with the run. A rollback of this run
+    /// and the automatic restore after its failure both return here. Null on runs recorded before the
+    /// snapshot existed, and on a run that failed before preflight finished (it changed nothing).
+    /// </summary>
+    public RunSnapshot? Snapshot { get; init; }
+
+    /// <summary>For a rollback: the id of the run it undid.</summary>
+    public string? RollbackOf { get; init; }
+}
+
+/// <summary>
+/// Pins and topology as they stood before a run. Per run on purpose: one shared snapshot file was
+/// overwritten by every run's preflight, failed ones included, so rolling back after a failed run mixed
+/// the failed run's images with the last good run's topology.
+/// </summary>
+public sealed record RunSnapshot
+{
+    /// <summary>The pin overlay, service → image reference; null when there was no overlay at all.</summary>
+    public Dictionary<string, string>? Pins { get; init; }
+
+    public TopologySnapshot? Topology { get; init; }
 }
 
 public sealed record UpdateStep(

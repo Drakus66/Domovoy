@@ -5,7 +5,6 @@
 using Docker.DotNet;
 using Docker.DotNet.Models;
 
-using Domovoy.Updater.Configuration;
 using Domovoy.Updater.Model;
 
 using Microsoft.Extensions.Logging;
@@ -20,14 +19,14 @@ namespace Domovoy.Updater.Services;
 /// the source of truth about itself, so a container recreated by hand still reports honestly.
 /// </para>
 /// </summary>
-public sealed class DockerInventory : IDisposable
+public sealed class DockerInventory
 {
-    private readonly DockerClient _docker;
+    private readonly IDockerClient _docker;
     private readonly ILogger<DockerInventory> _logger;
 
-    public DockerInventory(UpdaterOptions options, ILogger<DockerInventory> logger)
+    public DockerInventory(IDockerClient docker, ILogger<DockerInventory> logger)
     {
-        _docker = new DockerClientConfiguration(new Uri(options.DockerSocket)).CreateClient();
+        _docker = docker;
         _logger = logger;
     }
 
@@ -112,16 +111,6 @@ public sealed class DockerInventory : IDisposable
             ct);
     }
 
-    /// <summary>
-    /// Tag a pulled digest with a local name. The generated pin overlay refers to images by
-    /// <c>repo@sha256:…</c>, so this is only used where a readable name helps in logs.
-    /// </summary>
-    public Task TagAsync(string repository, string digest, string tag, CancellationToken ct) =>
-        _docker.Images.TagImageAsync(
-            $"{ReleaseSource.Registry}/{repository}@{digest}",
-            new ImageTagParameters { RepositoryName = $"{ReleaseSource.Registry}/{repository}", Tag = tag },
-            ct);
-
     private static (string Repository, string Tag) SplitReference(string? reference)
     {
         if (string.IsNullOrWhiteSpace(reference)) return ("", "");
@@ -136,6 +125,4 @@ public sealed class DockerInventory : IDisposable
 
         return (withoutDigest, "latest");
     }
-
-    public void Dispose() => _docker.Dispose();
 }

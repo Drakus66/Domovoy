@@ -155,16 +155,30 @@ public static class MqttTopic
 {
     public static bool IsFilter(string topic) => topic.Contains('+') || topic.Contains('#');
 
+    /// <summary>
+    /// Whether <paramref name="topic"/> falls under <paramref name="filter"/>. Walks both level by level without
+    /// splitting: the ESPHome adapter runs it for every learned filter on every message of the broker.
+    /// </summary>
     public static bool Matches(string filter, string topic)
     {
-        var f = filter.Split('/');
-        var t = topic.Split('/');
-        for (var i = 0; i < f.Length; i++)
+        int fi = 0, ti = 0;
+        while (true)
         {
-            if (f[i] == "#") return i == f.Length - 1;
-            if (i >= t.Length) return false;
-            if (f[i] != "+" && !string.Equals(f[i], t[i], StringComparison.Ordinal)) return false;
+            var fEnd = filter.IndexOf('/', fi);
+            if (fEnd < 0) fEnd = filter.Length;
+            var level = filter.AsSpan(fi, fEnd - fi);
+            if (level is "#") return fEnd == filter.Length; // '#' matches the rest, and only as the last level
+
+            var tEnd = topic.IndexOf('/', ti);
+            if (tEnd < 0) tEnd = topic.Length;
+            if (level is not "+" && !level.SequenceEqual(topic.AsSpan(ti, tEnd - ti))) return false;
+
+            var filterEnds = fEnd == filter.Length;
+            if (tEnd == topic.Length) return filterEnds || filter.AsSpan(fEnd + 1) is "#"; // "a/#" matches "a" too
+            if (filterEnds) return false;
+
+            fi = fEnd + 1;
+            ti = tEnd + 1;
         }
-        return f.Length == t.Length;
     }
 }

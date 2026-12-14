@@ -5,6 +5,7 @@
 using Domovoy.Contracts.Home;
 using Domovoy.Contracts.Messaging;
 using Domovoy.DbGateway.Models;
+using Domovoy.DbGateway.Services;
 using Domovoy.MessageBus;
 
 using MongoDB.Driver;
@@ -24,8 +25,6 @@ public static class ModeEndpoints
 {
     public const string Collection = "home_state";
 
-    public record ModeUpdate(string Mode, string? Source);
-
     public static void MapModeEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/mode").WithTags("HomeMode").WithOpenApi();
@@ -42,7 +41,7 @@ public static class ModeEndpoints
 
         // Set the mode (manual UI switch or presence-driven). Idempotent: a no-op switch still returns the
         // current state but does not re-publish, so consumers and the event-log don't see phantom changes.
-        group.MapPut("/", async (ModeUpdate body, IMongoDatabase db, IMessageBus bus, CancellationToken ct) =>
+        group.MapPut("/", async (HomeModeUpdate body, IMongoDatabase db, IMessageBus bus, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.Mode))
                 return Results.BadRequest(new { error = "mode is required" });
@@ -55,8 +54,7 @@ public static class ModeEndpoints
             var changed = !string.Equals(previous, mode, StringComparison.OrdinalIgnoreCase);
 
             var state = new HomeState { Mode = mode, Source = source, UpdatedAt = DateTime.UtcNow };
-            await States(db).ReplaceOneAsync(
-                x => x.Id == HomeState.SingletonId, state, new ReplaceOptions { IsUpsert = true });
+            await SingletonStore.SaveAsync(db, Collection, HomeState.SingletonId, state);
 
             if (changed)
             {
@@ -72,12 +70,6 @@ public static class ModeEndpoints
         });
     }
 
-    private static async Task<HomeState> GetOrDefault(IMongoDatabase db)
-    {
-        var state = await States(db).Find(x => x.Id == HomeState.SingletonId).FirstOrDefaultAsync();
-        return state ?? new HomeState();
-    }
-
-    private static IMongoCollection<HomeState> States(IMongoDatabase db) =>
-        db.GetCollection<HomeState>(Collection);
+    private static Task<HomeState> GetOrDefault(IMongoDatabase db) =>
+        SingletonStore.GetOrDefaultAsync<HomeState>(db, Collection, HomeState.SingletonId);
 }

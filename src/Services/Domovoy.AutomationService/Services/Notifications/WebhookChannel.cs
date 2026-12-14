@@ -52,7 +52,7 @@ public sealed class WebhookChannel : INotificationChannel
             if (!string.IsNullOrWhiteSpace(_options.AuthHeader))
                 request.Headers.TryAddWithoutValidation("Authorization", _options.AuthHeader);
 
-            var response = await client.SendAsync(request, ct);
+            using var response = await client.SendAsync(request, ct);
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogWarning("Webhook delivery failed: {Status}", response.StatusCode);

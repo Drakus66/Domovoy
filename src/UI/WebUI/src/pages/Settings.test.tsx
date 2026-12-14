@@ -3,7 +3,8 @@
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '../test/utils';
+import { render, screen, waitFor, fireEvent, act } from '../test/utils';
+import i18n from 'i18next';
 import Settings from './Settings';
 import { settingsApi } from '../api/settings';
 import { backupsApi } from '../api/backups';
@@ -36,7 +37,7 @@ vi.mock('../api/backups', () => ({
     runNow: vi.fn(),
     restore: vi.fn(),
     remove: vi.fn(),
-    downloadUrl: vi.fn(() => '/api/backup/x/download'),
+    download: vi.fn(() => Promise.resolve()),
     upload: vi.fn(),
   },
 }));
@@ -116,6 +117,8 @@ describe('Settings page', () => {
     // Sections are collapsed by default — open Location to reach its save button.
     fireEvent.click(screen.getByText('Местоположение'));
     const saveButton = await screen.findByRole('button', { name: /Сохранить местоположение/i });
+    // Кнопка включается только после загрузки документа (иначе сохранили бы умолчания поверх настроек).
+    await waitFor(() => expect(saveButton).toBeEnabled(), { timeout: 5000 });
     fireEvent.click(saveButton);
 
     await waitFor(() =>
@@ -138,6 +141,8 @@ describe('Settings page', () => {
     // Sections are collapsed by default — open Calendar to reach its save button.
     fireEvent.click(screen.getByText('Календарь'));
     const saveButton = await screen.findByRole('button', { name: /Сохранить календарь/i });
+    // Кнопка включается только после загрузки документа (иначе сохранили бы умолчания поверх настроек).
+    await waitFor(() => expect(saveButton).toBeEnabled(), { timeout: 5000 });
     fireEvent.click(saveButton);
 
     await waitFor(() =>
@@ -176,6 +181,8 @@ describe('Settings page', () => {
 
     fireEvent.click(screen.getByText('Бэкапы'));
     const saveButton = await screen.findByRole('button', { name: /Сохранить расписание/i });
+    // Кнопка включается только после загрузки документа (иначе сохранили бы умолчания поверх настроек).
+    await waitFor(() => expect(saveButton).toBeEnabled(), { timeout: 5000 });
     fireEvent.click(saveButton);
 
     await waitFor(() =>
@@ -213,4 +220,28 @@ describe('Settings page', () => {
 
     expect(await screen.findByText('Berlin, Germany')).toBeInTheDocument();
   });
+
+  it('смена языка не перечитывает местоположение и не сбрасывает несохранённые правки', async () => {
+    render(<Settings />);
+    const label = await screen.findByDisplayValue('Moscow');
+    fireEvent.change(label, { target: { value: 'Дача' } });
+
+    try {
+      await act(async () => { await i18n.changeLanguage('en'); });
+      expect(screen.getByDisplayValue('Дача')).toBeInTheDocument();
+      expect(mockedApi.getLocation).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => { await i18n.changeLanguage('ru'); });
+    }
+  });
+
+  it('скачивает бэкап через API-клиент (с токеном), а не простой ссылкой', async () => {
+    render(<Settings />);
+    fireEvent.click(screen.getByText('Бэкапы'));
+    const download = await screen.findByRole('button', { name: /Скачать/i });
+    expect(download.getAttribute('href')).toBeNull();
+    fireEvent.click(download);
+    await waitFor(() => expect(mockedBackups.download).toHaveBeenCalledWith(sampleBackup.fileName));
+  });
 });
+

@@ -39,13 +39,8 @@ public sealed class FirmwareInventoryConsumer : BackgroundService
         var target = envelope.Data?.Target;
         if (target is null || string.IsNullOrWhiteSpace(target.TargetId)) return;
 
-        try
-        {
-            await _store.UpsertAsync(target, DateTime.UtcNow);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Firmware target {TargetId} not stored", target.TargetId);
-        }
+        // A transient Mongo failure is retried and then rethrown, so the report goes to the DLQ instead of vanishing.
+        await BusWrites.RunAsync(
+            () => _store.UpsertAsync(target, DateTime.UtcNow), _logger, "Firmware target {TargetId} not stored", target.TargetId);
     }
 }

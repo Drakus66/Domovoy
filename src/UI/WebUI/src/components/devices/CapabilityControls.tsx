@@ -18,6 +18,13 @@ export type CommandFn = (deviceId: string, set: Record<string, unknown>) => void
 
 const toHex = (v: unknown): string => {
   if (typeof v === 'string' && /^#?[0-9a-fA-F]{6}$/.test(v)) return v.startsWith('#') ? v : `#${v}`;
+  // Цвет может прийти объектом {r,g,b} (шлюз больше не сплющивает составные значения в строку).
+  if (v && typeof v === 'object') {
+    const { r, g, b } = v as { r?: unknown; g?: unknown; b?: unknown };
+    if ([r, g, b].every((c) => typeof c === 'number' && Number.isFinite(c))) {
+      return `#${[r, g, b].map((c) => Math.max(0, Math.min(255, Math.round(c as number))).toString(16).padStart(2, '0')).join('')}`;
+    }
+  }
   return '#ffffff';
 };
 

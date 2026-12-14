@@ -3,6 +3,11 @@
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
 import i18n from 'i18next';
+import { automationsApi, AutomationRule } from '../api/automations';
+import { activityApi, ActivityEntry } from '../api/activity';
+import { energyApi, EnergyCostResult } from '../api/energy';
+import { metricsApi, ServiceStatus } from '../api/metrics';
+import { scenesApi, Scene } from '../api/scenes';
 import { capabilityDevicesApi, CapabilityDevice } from '../api/capabilityDevices';
 import { modeApi, HomeState } from '../api/mode';
 import { Proposal, proposalsApi } from '../api/proposals';
@@ -28,6 +33,27 @@ export const pendingProposals = createSharedResource<Proposal[]>(
 /** Режим дома. Раньше — три независимых опроса, включая родителя и его же ребёнка. */
 export const homeMode = createSharedResource<HomeState>(() => modeApi.getMode(), 60_000);
 
+/** Список режимов (встроенные + свои). Меняется редко — опрос редкий, но общий для страницы и плитки. */
+export const homeModeOptions = createSharedResource<string[]>(() => modeApi.getOptions(), 10 * 60_000);
+
+/**
+ * Переключить режим дома: сразу показать выбранный всем подписчикам (очаг, полоса состояния, плитка,
+ * страница «Режимы»), затем записать ответ сервера. При ошибке — перечитать правду и пробросить
+ * ошибку вызывающему. Раньше страница и плитка держали каждая свою копию режима, и после
+ * переключения в одной другая показывала старый до следующего опроса.
+ */
+export async function switchHomeMode(mode: string): Promise<HomeState> {
+  homeMode.set((prev) => (prev ? { ...prev, mode } : prev));
+  try {
+    const next = await modeApi.setMode(mode);
+    homeMode.set(() => next);
+    return next;
+  } catch (err) {
+    void homeMode.refresh();
+    throw err;
+  }
+}
+
 /**
  * Реестр устройств — общий для всех страниц. Полл остаётся страховкой; живое состояние приходит
  * по SignalR и вливается сюда через {@link applyDeviceState}, поэтому подписчик видит дом
@@ -37,8 +63,29 @@ export const homeMode = createSharedResource<HomeState>(() => modeApi.getMode(),
 export const capabilityDevices = createSharedResource<CapabilityDevice[]>(
   () => capabilityDevicesApi.getDevices().then(announceNewDevices),
   20_000,
-  () => { knownDeviceIds = null; },
+  {
+    onReset: () => { knownDeviceIds = null; },
+    mergeStale: mergeStaleDevices,
+  },
 );
+
+/**
+ * Ответ опроса, ушедшего до очередного живого события: состав и описание устройств берём из ответа
+ * (новые устройства, имена, зоны), а состояние и признак «в сети» — из текущего значения, куда уже
+ * влились события SignalR, пришедшие, пока запрос летел. Иначе ответ откатывал бы только что
+ * пришедшее состояние, а в оживлённом доме опрос не применялся бы вовсе.
+ */
+export function mergeStaleDevices(
+  fetched: CapabilityDevice[],
+  current: CapabilityDevice[] | undefined,
+): CapabilityDevice[] {
+  if (!current) return fetched;
+  const live = new Map(current.map((d) => [d.id, d]));
+  return fetched.map((d) => {
+    const cur = live.get(d.id);
+    return cur ? { ...d, state: { ...d.state, ...cur.state }, isOnline: cur.isOnline } : d;
+  });
+}
 
 // Идентификаторы, известные по последней успешной загрузке; null до первой — иначе перезапуск
 // объявлял бы новосельем весь дом сразу. Живёт здесь, а не на странице: приветствие относится к
@@ -56,6 +103,61 @@ function announceNewDevices(list: CapabilityDevice[]): CapabilityDevice[] {
   knownDeviceIds = new Set(list.map((d) => d.id));
   return list;
 }
+
+/**
+ * Правила автоматизаций. Их читают не только «Автоматизации», но и очередь предложений (заголовок
+ * карточки), рельса главной и карточка устройства («какие правила трогают это устройство») —
+ * раньше каждый грузил полный список сам, а карточка устройства — на каждое открытие.
+ */
+export const automationRules = createSharedResource<AutomationRule[]>(() => automationsApi.getRules(), 60_000);
+
+/** Полночь сегодняшнего дня по местному времени — граница «сегодня» для сводок главной. */
+const todayStart = (): string => {
+  const midnight = new Date();
+  midnight.setHours(0, 0, 0, 0);
+  return midnight.toISOString();
+};
+
+/**
+ * Сводки главной и шапки. Раньше каждую держал свой `setInterval` в компоненте — без паузы на
+ * скрытой вкладке и с повторами при двух экземплярах (шапка видна на каждой странице). Окна
+ * («сегодня», «последняя минута») считаются на каждый запрос, а не застывают на монтировании.
+ */
+
+/** Состояние служб (очаг в шапке: «тлеет», «остыл»). */
+export const servicesStatus = createSharedResource<ServiceStatus[]>(() => metricsApi.getServicesStatus(), 30_000);
+
+/** Окно, в котором сработавшая автоматизация держит очаг «занятым» между опросами. */
+export const RECENT_AUTOMATION_WINDOW_MS = 60_000;
+
+/** Сработала ли автоматизация в последнюю минуту — очаг «за работой». */
+export const recentAutomationActivity = createSharedResource<ActivityEntry[]>(
+  () => activityApi.get({
+    source: 'automation', from: new Date(Date.now() - RECENT_AUTOMATION_WINDOW_MS).toISOString(), limit: 5,
+  }),
+  30_000,
+);
+
+/** Последние действия автоматизаций за сегодня (рельса главной). */
+export const automationActivityToday = createSharedResource<ActivityEntry[]>(
+  () => activityApi.get({ source: 'automation', from: todayStart(), limit: 6 }),
+  60_000,
+);
+
+/** Сколько раз автоматизации действовали сегодня (дайджест под заголовком) — счётчик, не выгрузка. */
+export const automationCountToday = createSharedResource<number>(
+  () => activityApi.count({ source: 'automation', from: todayStart() }),
+  60_000,
+);
+
+/** Энергия и деньги за сегодня (рельса главной). */
+export const energyCostToday = createSharedResource<EnergyCostResult>(
+  () => energyApi.getCost({ from: todayStart() }),
+  60_000,
+);
+
+/** Сцены — рельса главной, плитки сцен и редакторы правил читают один список. */
+export const scenes = createSharedResource<Scene[]>(() => scenesApi.getScenes(), 5 * 60_000);
 
 /** Зоны — необязательные метаданные группировки, но их читает почти каждая страница устройств. */
 export const zones = createSharedResource<Zone[]>(() => zonesApi.getZones(), 60_000);

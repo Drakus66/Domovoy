@@ -47,6 +47,21 @@ public static class MessageTypes
     /// плагинов» Л2): a service without its own way into the database hands its records to db-gateway.
     /// </summary>
     public const string OpsLogBatch = "domovoy.ops.log.batch.v1";
+
+    // Zigbee2MQTT bridge management (bus v7, payloads in Domovoy.Contracts.Zigbee): the gateway asks, the
+    // connectivity adapter answers with the bridge's state, info and network events.
+
+    /// <summary>Permit-join, rename or remove (payload <c>ZigbeeBridgeCommandV1</c>).</summary>
+    public const string ZigbeeBridgeCommand = "domovoy.zigbee.bridge.command.v1";
+
+    /// <summary>The bridge went online or offline (payload <c>ZigbeeBridgeStateV1</c>).</summary>
+    public const string ZigbeeBridgeState = "domovoy.zigbee.bridge.state.v1";
+
+    /// <summary>The bridge's version, coordinator, channel and permit-join state (payload <c>ZigbeeBridgeInfoV1</c>).</summary>
+    public const string ZigbeeBridgeInfo = "domovoy.zigbee.bridge.info.v1";
+
+    /// <summary>A device joined, announced itself, was interviewed or left (payload <c>ZigbeeNetworkEventV1</c>).</summary>
+    public const string ZigbeeNetworkEvent = "domovoy.zigbee.network.event.v1";
 }
 
 /// <summary>
@@ -75,6 +90,9 @@ public static class BusTopology
     /// (<see cref="BusRoutes.RelayedForPlugins"/>). Keys: <see cref="PluginIngressKey"/>.
     /// </summary>
     public const string PluginIngressExchange = "domovoy.plugins";
+
+    /// <summary>Zigbee2MQTT bridge management and its reports (bus v7; it used to be <c>zigbee.bridge</c>).</summary>
+    public const string ZigbeeExchange = "domovoy.zigbee";
 
     // Routing keys
     public const string DeviceDiscoveredKey = "device.discovered";
@@ -108,6 +126,18 @@ public static class BusTopology
 
     /// <summary>Firmware inventory snapshot of one target (payload <c>FirmwareInventoryReportedV1</c>).</summary>
     public const string FirmwareInventoryReportedKey = "firmware.inventory.reported";
+
+    /// <summary>Zigbee bridge request (<see cref="MessageTypes.ZigbeeBridgeCommand"/>).</summary>
+    public const string ZigbeeBridgeCommandKey = "zigbee.bridge.command";
+
+    /// <summary>Zigbee bridge online/offline (<see cref="MessageTypes.ZigbeeBridgeState"/>).</summary>
+    public const string ZigbeeBridgeStateKey = "zigbee.bridge.state";
+
+    /// <summary>Zigbee bridge info (<see cref="MessageTypes.ZigbeeBridgeInfo"/>).</summary>
+    public const string ZigbeeBridgeInfoKey = "zigbee.bridge.info";
+
+    /// <summary>Zigbee network event (<see cref="MessageTypes.ZigbeeNetworkEvent"/>).</summary>
+    public const string ZigbeeNetworkEventKey = "zigbee.network.event";
 
     /// <summary>Prefix of the log-batch keys; the collector binds <c>ops.log.#</c>.</summary>
     public const string OpsLogKeyPrefix = "ops.log";

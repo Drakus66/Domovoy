@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '../../test/utils';
 import TariffEditor from './TariffEditor';
 import { settingsApi } from '../../api/settings';
+import { useAuthStore } from '../../store/authStore';
 
 vi.mock('../../api/settings', () => ({
   settingsApi: {
@@ -53,5 +54,41 @@ describe('TariffEditor', () => {
         }),
       ),
     );
+  });
+
+  it('при сбое загрузки не даёт сохранить умолчания и показывает ошибку с «Повторить»', async () => {
+    mocked.getTariff.mockRejectedValueOnce(Object.assign(new Error('Network Error'), { isAxiosError: true }));
+    render(<TariffEditor />);
+
+    expect(await screen.findByText(/Не удалось загрузить текущие настройки/)).toBeInTheDocument();
+    const save = screen.getByRole('button', { name: /Сохранить тариф/i });
+    expect(save).toBeDisabled();
+    fireEvent.click(save);
+    expect(mocked.saveTariff).not.toHaveBeenCalled();
+
+    // «Повторить» перечитывает документ, и после успешной загрузки сохранение снова доступно.
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+    expect(await screen.findByDisplayValue('night')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: /Сохранить тариф/i })).toBeEnabled());
+  });
+
+  it('документа ещё нет (404) — форма с умолчаниями, сохранение разрешено', async () => {
+    mocked.getTariff.mockRejectedValueOnce(
+      Object.assign(new Error('Not Found'), { isAxiosError: true, response: { status: 404 } }),
+    );
+    render(<TariffEditor />);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Сохранить тариф/i })).toBeEnabled());
+    expect(screen.queryByText(/Не удалось загрузить текущие настройки/)).not.toBeInTheDocument();
+  });
+
+  it('без права администрирования — только просмотр: «Сохранить» выключена, причина видна', async () => {
+    useAuthStore.setState({
+      status: 'authenticated',
+      user: { id: 'u2', username: 'kid', displayName: 'Житель', roleIds: ['resident'], permissions: ['devices.control'] },
+    });
+    render(<TariffEditor />);
+    expect(await screen.findByText(/Только просмотр/)).toBeInTheDocument();
+    await waitFor(() => expect(mocked.getTariff).toHaveBeenCalled());
+    expect(screen.getByRole('button', { name: /Сохранить тариф/i })).toBeDisabled();
   });
 });

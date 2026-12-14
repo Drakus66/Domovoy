@@ -23,9 +23,10 @@ namespace Domovoy.DbGateway.Services;
 /// <c>.bson</c> framing) + optional <c>plugin-settings/*.json</c>, <c>esphome/**</c> and <c>extras/**</c>. Dump/restore go
 /// through the MongoDB driver — the DbGateway is the only service talking to Mongo, and needing no
 /// <c>mongodump</c> binary keeps the container unchanged. Restore is manifest-driven: listed collections
-/// are dropped and re-created (time-series with their original options), so a restore on a clean stack
-/// rebuilds the exact shape; secondary indexes/TTL are re-ensured by the post-restore service restart
-/// (<see cref="TimeSeriesInitializer"/> runs on EventInterceptor startup).
+/// are replaced (time-series re-created with their original options), so a restore on a clean stack
+/// rebuilds the exact shape; secondary indexes and the telemetry TTL are re-made right after
+/// (<see cref="IndexInitializer"/>). See <see cref="RestoreBackupAsync"/> for how a restore stays whole while
+/// the bus keeps writing.
 /// </summary>
 public sealed class BackupService
 {
@@ -33,6 +34,9 @@ public sealed class BackupService
 
     /// <summary>Operational side-channels that must not be bundled: capped Serilog log + Mongo internals.</summary>
     private static readonly string[] ExcludedCollections = { "ops_logs" };
+
+    /// <summary>Prefix of the collections a restore fills before swapping them in; never bundled.</summary>
+    public const string StagingPrefix = "restore_staging.";
 
     private static readonly Regex FileNamePattern = new(@"^domovoy-backup-[A-Za-z0-9\-]+\.zip$", RegexOptions.Compiled);
 
@@ -63,15 +67,19 @@ public sealed class BackupService
     private readonly BackupOptions _options;
     private readonly string _directory;
     private readonly IHttpClientFactory? _httpFactory;
+    private readonly int? _rawRetentionDays;
     private readonly ILogger<BackupService> _logger;
 
+    /// <param name="telemetry">The telemetry retention re-applied after a restore; without it the TTL is left as
+    /// the restore made it.</param>
     public BackupService(
         IMongoDatabase db, IOptions<BackupOptions> options, IHostEnvironment env, ILogger<BackupService> logger,
-        IHttpClientFactory? httpFactory = null)
+        IHttpClientFactory? httpFactory = null, IOptions<TelemetryOptions>? telemetry = null)
     {
         _db = db;
         _options = options.Value;
         _httpFactory = httpFactory;
+        _rawRetentionDays = telemetry?.Value.RawRetentionDays;
         _directory = Path.IsPathRooted(_options.Directory)
             ? _options.Directory
             : Path.Combine(env.ContentRootPath, _options.Directory);
@@ -178,9 +186,17 @@ public sealed class BackupService
     }
 
     /// <summary>
-    /// Restore a bundle in place: drop + re-create each manifest collection and re-insert its documents.
+    /// Restore a bundle in place. The services keep writing over the bus while it runs, so a collection is never
+    /// emptied and refilled under them: each ordinary collection is first filled into a staging collection, and
+    /// only when all of them loaded are they swapped in, one atomic <c>renameCollection</c> (dropTarget) each — a
+    /// concurrent upsert lands either in the old collection (replaced) or in the restored one, and can no longer
+    /// break the restore half-way with a duplicate key. A broken bundle fails before anything live is touched.
+    /// Time-series collections cannot be renamed: they are re-created in place and refilled with unordered
+    /// inserts (they have no unique key a concurrent write could collide with). Then every index is re-made.
     /// Plugin settings are written back to the mounted settings directory; extras only go to a staging
     /// folder. The caller is expected to restart the stack afterwards so every service reloads its state.
+    /// <para><paramref name="ct"/> can stop the restore only while it stages; from the swap on it runs to the end
+    /// — a restore stopped half-way would leave the database mixed.</para>
     /// </summary>
     public async Task<RestoreResult> RestoreBackupAsync(string fileName, CancellationToken ct = default)
     {
@@ -193,20 +209,53 @@ public sealed class BackupService
             var manifest = ReadValidManifest(zip);
             var esphomeTargets = ResolveEsphomeTargets(zip);
 
-            long totalDocs = 0;
             foreach (var info in manifest.Collections)
             {
-                if (string.IsNullOrWhiteSpace(info.Name) || info.Name.Contains('$') || info.Name.StartsWith("system."))
+                if (string.IsNullOrWhiteSpace(info.Name) || info.Name.Contains('$') || info.Name.StartsWith("system.")
+                    || info.Name.StartsWith(StagingPrefix, StringComparison.Ordinal))
                     throw new BackupFormatException($"illegal collection name '{info.Name}' in manifest");
-
-                await _db.DropCollectionAsync(info.Name, ct);
-                await CreateCollectionAsync(info, ct);
-
-                var entry = zip.GetEntry($"collections/{info.Name}.bson");
-                if (entry is null) continue; // listed but absent — treat as empty
-
-                totalDocs += await InsertFromEntryAsync(info.Name, entry, ct);
             }
+
+            var ordinary = manifest.Collections.Where(c => c.TimeSeries is null).ToList();
+            var timeSeries = manifest.Collections.Where(c => c.TimeSeries is not null).ToList();
+
+            // Time-series entries are loaded in place, after the swap — make sure they read whole before then.
+            foreach (var info in timeSeries)
+                if (zip.GetEntry(EntryName(info)) is { } entry)
+                    await CountEntryAsync(entry, ct);
+
+            long totalDocs = 0;
+            await DropStagingAsync(CancellationToken.None); // leftovers of a restore that died half-way
+            try
+            {
+                foreach (var info in ordinary)
+                {
+                    var staging = StagingPrefix + info.Name;
+                    await _db.CreateCollectionAsync(staging, cancellationToken: ct);
+                    if (zip.GetEntry(EntryName(info)) is { } entry) // listed but absent — treat as empty
+                        totalDocs += await InsertFromEntryAsync(staging, entry, ct);
+                }
+            }
+            catch
+            {
+                await DropStagingAsync(CancellationToken.None);
+                throw;
+            }
+
+            foreach (var info in ordinary)
+                await _db.RenameCollectionAsync(
+                    StagingPrefix + info.Name, info.Name, new RenameCollectionOptions { DropTarget = true });
+
+            foreach (var info in timeSeries)
+            {
+                await _db.DropCollectionAsync(info.Name);
+                await CreateCollectionAsync(info, CancellationToken.None);
+                if (zip.GetEntry(EntryName(info)) is { } entry)
+                    totalDocs += await InsertFromEntryAsync(info.Name, entry, CancellationToken.None);
+            }
+
+            if (!await IndexInitializer.EnsureAllAsync(_db, _logger, _rawRetentionDays))
+                _logger.LogWarning("Some indexes were not re-made after the restore; they are made on the next start");
 
             var settingsRestored = RestorePluginSettings(zip);
             var esphomeRestored = RestoreEsphome(esphomeTargets);
@@ -336,7 +385,8 @@ public sealed class BackupService
             var name = info["name"].AsString;
             var type = info.TryGetValue("type", out var t) ? t.AsString : "collection";
 
-            if (name.StartsWith("system.") || ExcludedCollections.Contains(name)) continue;
+            if (name.StartsWith("system.") || name.StartsWith(StagingPrefix, StringComparison.Ordinal)
+                || ExcludedCollections.Contains(name)) continue;
             // Views have no own data; the only view-like thing we keep is the time-series collection itself
             // (its hidden system.buckets storage is skipped above and rebuilt by CreateCollection on restore).
             if (type == "view") continue;
@@ -496,7 +546,58 @@ public sealed class BackupService
 
     // ----- restore helpers -----
 
+    private static string EntryName(BackupCollectionInfo info) => $"collections/{info.Name}.bson";
+
+    private async Task DropStagingAsync(CancellationToken ct)
+    {
+        var names = await (await _db.ListCollectionNamesAsync(cancellationToken: ct)).ToListAsync(ct);
+        foreach (var name in names.Where(n => n.StartsWith(StagingPrefix, StringComparison.Ordinal)))
+            await _db.DropCollectionAsync(name, ct);
+    }
+
+    /// <summary>Read an entry through without storing it: a truncated or corrupt one throws here.</summary>
+    private static async Task<long> CountEntryAsync(ZipArchiveEntry entry, CancellationToken ct)
+    {
+        long count = 0;
+        await using var stream = entry.Open();
+        while (await ReadBsonDocumentAsync(stream, ct) is not null) count++;
+        return count;
+    }
+
+    /// <summary>
+    /// Create a collection with its time-series options. A write that comes between the drop and this create
+    /// makes an ordinary collection in its place; then it is dropped again and the create repeated.
+    /// </summary>
     private async Task CreateCollectionAsync(BackupCollectionInfo info, CancellationToken ct)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await CreateCollectionOnceAsync(info, ct);
+                return;
+            }
+            catch (MongoCommandException ex) when (ex.Message.Contains("already exists") && attempt < 5)
+            {
+                if (info.TimeSeries is null || await IsTimeSeriesAsync(info.Name, ct))
+                {
+                    _logger.LogWarning("Collection {Collection} was re-created concurrently during restore", info.Name);
+                    return;
+                }
+                _logger.LogWarning("Collection {Collection} was re-created as an ordinary one during restore — again", info.Name);
+                await _db.DropCollectionAsync(info.Name, ct);
+            }
+        }
+    }
+
+    private async Task<bool> IsTimeSeriesAsync(string name, CancellationToken ct)
+    {
+        var infos = await (await _db.ListCollectionsAsync(
+            new ListCollectionsOptions { Filter = new BsonDocument("name", name) }, ct)).ToListAsync(ct);
+        return infos.Any(i => i.TryGetValue("type", out var t) && t.AsString == "timeseries");
+    }
+
+    private async Task CreateCollectionOnceAsync(BackupCollectionInfo info, CancellationToken ct)
     {
         CreateCollectionOptions? options = null;
         if (info.TimeSeries is { } ts)
@@ -509,16 +610,10 @@ public sealed class BackupService
             };
         }
 
-        try
-        {
-            await _db.CreateCollectionAsync(info.Name, options, ct);
-        }
-        catch (MongoCommandException ex) when (ex.Message.Contains("already exists"))
-        {
-            // A concurrent writer re-created it between drop and create; documents still insert fine.
-            _logger.LogWarning("Collection {Collection} was re-created concurrently during restore", info.Name);
-        }
+        await _db.CreateCollectionAsync(info.Name, options, ct);
     }
+
+    private static readonly InsertManyOptions Unordered = new() { IsOrdered = false };
 
     private async Task<long> InsertFromEntryAsync(string collectionName, ZipArchiveEntry entry, CancellationToken ct)
     {
@@ -542,14 +637,14 @@ public sealed class BackupService
 
             if (batch.Count >= FlushCount || batchBytes >= FlushBytes)
             {
-                await collection.InsertManyAsync(batch, cancellationToken: ct);
+                await collection.InsertManyAsync(batch, Unordered, ct);
                 batch.Clear();
                 batchBytes = 0;
             }
         }
 
         if (batch.Count > 0)
-            await collection.InsertManyAsync(batch, cancellationToken: ct);
+            await collection.InsertManyAsync(batch, Unordered, ct);
 
         return total;
     }

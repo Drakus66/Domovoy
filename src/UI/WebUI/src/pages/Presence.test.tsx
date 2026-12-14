@@ -3,11 +3,12 @@
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
 import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router-dom';
 import { server } from '../test/setup';
 import Presence from './Presence';
+import { useAuthStore } from '../store/authStore';
 
 const RESIDENTS = [
   { id: 'r1', displayName: 'Аня', userId: null, ownTracksId: 'anya', trackingEnabled: true },
@@ -58,5 +59,32 @@ describe('Presence page', () => {
     renderPage();
     expect(await screen.findByText('Геозона')).toBeInTheDocument();
     expect(screen.getByLabelText('Радиус дома')).toHaveValue(150);
+  });
+
+  it('житель: токен приходит null — показан «скрыт», а не пустым, и сохранить нельзя', async () => {
+    useAuthStore.setState({
+      status: 'authenticated',
+      user: { id: 'u2', username: 'kid', displayName: 'Житель', roleIds: ['resident'], permissions: ['devices.control'] },
+    });
+    renderPage();
+    const token = await screen.findByLabelText('Токен приёма');
+    expect(token).toHaveValue('');
+    expect(token).toHaveAttribute('placeholder', 'Скрыт');
+    expect(token).toBeDisabled();
+    expect(screen.getByText(/видит только администратор/)).toBeInTheDocument();
+    expect(screen.getByText(/Только просмотр/)).toBeInTheDocument();
+  });
+
+  it('ошибка сохранения жителя видна в диалоге, а отказ по правам назван прямо', async () => {
+    server.use(http.post('*/api/residents', () => new HttpResponse(null, { status: 403 })));
+    renderPage();
+    await screen.findByText('Аня');
+
+    fireEvent.click(screen.getByRole('button', { name: /Добавить жильца/i }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText(/Отображаемое имя/i), { target: { value: 'Вера' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить' }));
+
+    await waitFor(() => expect(dialog).toHaveTextContent('Недостаточно прав для этого действия'));
   });
 });

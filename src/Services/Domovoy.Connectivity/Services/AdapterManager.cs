@@ -79,12 +79,38 @@ public class AdapterManager : BackgroundService
 
         _logger.LogInformation("AdapterManager ready.");
 
-        try
-        {
-            while (!stoppingToken.IsCancellationRequested)
-                await Task.Delay(5000, stoppingToken);
-        }
+        // Everything else happens in the MQTT client's events; stay alive until shutdown.
+        try { await Task.Delay(Timeout.Infinite, stoppingToken); }
         catch (OperationCanceledException) { /* shutting down */ }
+    }
+
+    /// <summary>
+    /// Stops the adapters and leaves the broker with a clean DISCONNECT, so it does not wait for a keep-alive
+    /// timeout before dropping the session. Cancelling first keeps the disconnect handler from reconnecting.
+    /// </summary>
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await base.StopAsync(cancellationToken);
+
+        foreach (var adapter in _adapters)
+        {
+            try { await adapter.StopAsync(cancellationToken); }
+            catch (Exception ex) { _logger.LogWarning(ex, "Adapter {Adapter} did not stop cleanly", adapter.Name); }
+        }
+
+        if (_mqttClient is { IsConnected: true } client)
+        {
+            try
+            {
+                await client.DisconnectAsync(new MqttClientDisconnectOptionsBuilder()
+                    .WithReason(MqttClientDisconnectOptionsReason.NormalDisconnection)
+                    .Build(), cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "MQTT disconnect on shutdown failed");
+            }
+        }
     }
 
     private MqttClientOptions BuildMqttOptions()
@@ -94,7 +120,7 @@ public class AdapterManager : BackgroundService
 
         return new MqttClientOptionsBuilder()
             .WithTcpServer(_brokerHost, _brokerPort)
-            .WithClientId("Domovoy.Connectivity")
+            .WithClientId(string.IsNullOrWhiteSpace(_broker.ClientId) ? "Domovoy.Connectivity" : _broker.ClientId)
             .WithCredentials(_broker.UserName, _broker.Password)
             .WithCleanSession()
             .Build();

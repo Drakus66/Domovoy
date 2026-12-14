@@ -89,8 +89,8 @@ runtime-редактируемые задачи обучения (2P): что/н
 [Proposal](../../src/Common/Domovoy.Contracts/Proposals/Proposal.cs): `Kind` (Rule/MlPromotion/MlTask/…),
 `Evidence` (локализованное обоснование), `Status` (Pending/Approved/Rejected), `Source` (discovery/ml/…).
 
-### `users` / `roles` — модель ролей (2E, без enforcement)
-[User](../../src/Gateway/Domovoy.DbGateway/Models/User.cs) (без пароля/логина), [Role](../../src/Common/Domovoy.Contracts/Security/Role.cs)
+### `users` / `roles` — модель ролей (2E)
+[User](../../src/Common/Domovoy.Contracts/Security/User.cs), [Role](../../src/Common/Domovoy.Contracts/Security/Role.cs)
 (`WellKnownPermissions`, `IsBuiltIn`). Засеяно `SecuritySeeder` (admin/resident/guest, идемпотентно).
 
 ### `assistant_tokens` — токены инструментов дома (ассистент Ф1)

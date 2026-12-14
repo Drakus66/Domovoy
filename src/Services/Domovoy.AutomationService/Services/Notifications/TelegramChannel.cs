@@ -47,7 +47,7 @@ public sealed class TelegramChannel : INotificationChannel
             var url = $"https://api.telegram.org/bot{_options.BotToken}/sendMessage";
             var payload = new { chat_id = _options.ChatId, text, parse_mode = "Markdown" };
 
-            var response = await client.PostAsJsonAsync(url, payload, ct);
+            using var response = await client.PostAsJsonAsync(url, payload, ct);
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogWarning("Telegram delivery failed: {Status}", response.StatusCode);

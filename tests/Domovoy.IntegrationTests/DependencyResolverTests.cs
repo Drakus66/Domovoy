@@ -337,4 +337,102 @@ public class DependencyResolverTests
         var order = plan.All.Select(m => m.Component).ToList();
         for (var i = 0; i < 6; i++) Assert.Equal($"svc-{i}", order[i]);
     }
+
+    // ---------------------------------------------------------------- версия ниже уже выбранной
+
+    [Fact]
+    public void RequestedProvider_ThatNoLongerServesARequestedConsumer_IsRefused_NotSilentlyAccepted()
+    {
+        // Владелец просит обновить и ml, и db-gateway. Новейший db-gateway поднял minCompat до 5, а новый ml
+        // всё ещё требует db-api 4. Раньше решатель находил «подходящую» старую версию провайдера, видел, что
+        // она не новее выбранной, и молча шёл дальше — план с нерабочей парой уходил в исполнение.
+        var installed = new Dictionary<string, InstalledComponent>
+        {
+            ["db-gateway"] = Installed(Deps("db-gateway", "1.0.0", provides: ("db-api", 4, 1))),
+            ["ml"] = Installed(Deps("ml", "1.0.0", requires: ("db-api", 4))),
+        };
+
+        var available = Channel(
+            Deps("db-gateway", "1.0.0", provides: ("db-api", 4, 1)),
+            Deps("db-gateway", "2.0.0", provides: ("db-api", 6, 5)),
+            Deps("ml", "1.1.0", requires: ("db-api", 4)));
+
+        var plan = new DependencyResolver(installed, available).Resolve(new[] { "ml", "db-gateway" });
+
+        Assert.False(plan.Ok);
+        Assert.Contains("ml", plan.Conflict);
+        Assert.Contains("db-gateway", plan.Conflict);
+    }
+
+    [Fact]
+    public void PulledInProvider_GoesDownToTheNewestVersionServingEveryPlannedConsumer()
+    {
+        // a тянет db-gateway до 2.0 (ему нужен db-api 5), а b всё ещё требует db-api 4, которого 2.0 уже не
+        // обслуживает. Провайдер не запрошен владельцем — решатель вправе выбрать 1.5, которая годится обоим.
+        var installed = new Dictionary<string, InstalledComponent>
+        {
+            ["db-gateway"] = Installed(Deps("db-gateway", "1.0.0", provides: ("db-api", 4, 1))),
+            ["a"] = Installed(Deps("a", "1.0.0", requires: ("db-api", 4))),
+            ["b"] = Installed(Deps("b", "1.0.0", requires: ("db-api", 4))),
+        };
+
+        var available = Channel(
+            Deps("db-gateway", "1.0.0", provides: ("db-api", 4, 1)),
+            Deps("db-gateway", "1.5.0", provides: ("db-api", 5, 4)),
+            Deps("db-gateway", "2.0.0", provides: ("db-api", 6, 5)),
+            Deps("a", "2.0.0", requires: ("db-api", 5)),
+            Deps("b", "2.0.0", requires: ("db-api", 4)));
+
+        var plan = new DependencyResolver(installed, available).Resolve(new[] { "a", "b" });
+
+        Assert.True(plan.Ok, plan.Refusal);
+        var provider = Assert.Single(plan.All, m => m.Component == "db-gateway");
+        Assert.Equal("1.5.0", provider.ToVersion);
+    }
+
+    [Fact]
+    public void PulledInProvider_WithNoVersionServingEveryone_IsRefusedWithThePair()
+    {
+        var installed = new Dictionary<string, InstalledComponent>
+        {
+            ["db-gateway"] = Installed(Deps("db-gateway", "1.0.0", provides: ("db-api", 4, 1))),
+            ["a"] = Installed(Deps("a", "1.0.0", requires: ("db-api", 4))),
+            ["b"] = Installed(Deps("b", "1.0.0", requires: ("db-api", 4))),
+        };
+
+        // a требует 6, b — 4; версии, которая отдаёт оба, в канале нет.
+        var available = Channel(
+            Deps("db-gateway", "1.5.0", provides: ("db-api", 5, 4)),
+            Deps("db-gateway", "2.0.0", provides: ("db-api", 6, 5)),
+            Deps("a", "2.0.0", requires: ("db-api", 6)),
+            Deps("b", "2.0.0", requires: ("db-api", 4)));
+
+        var plan = new DependencyResolver(installed, available).Resolve(new[] { "a", "b" });
+
+        Assert.False(plan.Ok);
+        Assert.Contains("db-gateway", plan.Conflict);
+        Assert.Contains("b", plan.Conflict);
+    }
+
+    [Fact]
+    public void RequestedComponent_WhoseNewestVersionSpeaksAnOlderBus_IsRefused()
+    {
+        // Новый y понимает шину только с версии 2. Новейший x почему-то говорит на 1, на 2 говорит только
+        // более старая сборка. x запрошен владельцем — подменять его старой версией молча нельзя.
+        var installed = new Dictionary<string, InstalledComponent>
+        {
+            ["x"] = Installed(Deps("x", "1.0.0", bus: (1, 1))),
+            ["y"] = Installed(Deps("y", "1.0.0", bus: (1, 1))),
+        };
+
+        var available = Channel(
+            Deps("x", "1.5.0", bus: (2, 1)),
+            Deps("x", "2.0.0", bus: (1, 1)),
+            Deps("y", "2.0.0", bus: (2, 2)));
+
+        var plan = new DependencyResolver(installed, available).Resolve(new[] { "x", "y" });
+
+        Assert.False(plan.Ok);
+        Assert.Contains("x", plan.Conflict);
+    }
 }

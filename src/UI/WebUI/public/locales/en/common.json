@@ -109,7 +109,9 @@
     "unexpected": "An unexpected error occurred",
     "body": "We're sorry for the inconvenience. The application encountered an error and couldn't continue. You can try to reload the page or reset the application.",
     "tryAgain": "Try Again",
-    "reload": "Reload Page"
+    "reload": "Reload Page",
+    "chunkTitle": "Domovoy has been updated",
+    "chunkBody": "Part of the app failed to load — most likely a new version is out. Reload the page."
   },
   "notFound": {
     "title": "I haven't been in this room yet",
@@ -121,5 +123,29 @@
     "local": "Local access",
     "localHint": "No sign-in required",
     "settings": "Settings"
+  },
+  "apiError": {
+    "forbidden": "You don't have permission to do this",
+    "upstream": "The service isn't responding right now — try again later",
+    "accessUnavailable": "Access rules are unavailable — the command was not sent. Try again shortly",
+    "access": {
+      "owner_only": "Only the owner can do this",
+      "zone": "You can't control devices in this zone",
+      "guest": "Not available to guests",
+      "never": "This device can't be controlled remotely",
+      "read_only": "This device is read-only",
+      "risk_above_door": "You don't have permission to do this",
+      "permission": "You don't have permission to do this"
+    },
+    "parentLoop": "An item can't be placed inside itself or its own descendant — pick another parent"
+  },
+  "authUnavailable": {
+    "title": "Domovoy isn't responding",
+    "body": "Couldn't reach the server. Your session is kept — try again once it's back.",
+    "retry": "Retry"
+  },
+  "copy": {
+    "done": "Copied",
+    "failed": "The browser blocked copying — select the text and copy it manually (Ctrl+C)"
   }
 }

@@ -80,7 +80,7 @@ public sealed class EspHomeBuilderAccessTests
     {
         var clock = new ManualClock(DateTimeOffset.UtcNow);
         var handler = new StubDbGateway(User(WellKnownPermissions.SystemAdmin));
-        var access = new BuilderAccess(new Factory(handler), NullLogger<BuilderAccess>.Instance, clock);
+        var access = new BuilderAccess(new UserInfoClient(new Factory(handler)), NullLogger<BuilderAccess>.Instance, clock);
 
         Assert.True(await access.IsAllowedAsync("u1", default));
 
@@ -101,7 +101,7 @@ public sealed class EspHomeBuilderAccessTests
     public async Task BackendDown_Closed_AndNotCached()
     {
         var handler = new StubDbGateway(User(WellKnownPermissions.SystemAdmin)) { Fail = true };
-        var access = new BuilderAccess(new Factory(handler), NullLogger<BuilderAccess>.Instance);
+        var access = new BuilderAccess(new UserInfoClient(new Factory(handler)), NullLogger<BuilderAccess>.Instance);
 
         Assert.False(await access.IsAllowedAsync("u1", default));
         handler.Fail = false;

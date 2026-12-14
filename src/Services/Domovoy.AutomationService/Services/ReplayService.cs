@@ -30,14 +30,16 @@ public sealed class ReplayService
 {
     private readonly DbGatewayClient _db;
     private readonly SunCalculator _sun;
+    private readonly SiteContext _site;
     private readonly ILogger<ReplayService> _logger;
 
     private const int MaxEvents = 5000;
 
-    public ReplayService(DbGatewayClient db, SunCalculator sun, ILogger<ReplayService> logger)
+    public ReplayService(DbGatewayClient db, SunCalculator sun, SiteContext site, ILogger<ReplayService> logger)
     {
         _db = db;
         _sun = sun;
+        _site = site;
         _logger = logger;
     }
 
@@ -70,7 +72,7 @@ public sealed class ReplayService
 
         // Fresh registry + evaluator bound to the reconstructed state (not the live engine's).
         var registry = new DeviceRegistry();
-        var evaluator = new RuleEvaluator(registry, _sun);
+        var evaluator = new RuleEvaluator(registry, _sun, _site);
         var hits = new List<ReplayHit>();
 
         foreach (var e in events)
@@ -80,13 +82,17 @@ public sealed class ReplayService
             registry.SetZone(deviceId, e.ZoneId);
             var newValue = e.NewValue.HasValue ? (object?)e.NewValue.Value : null;
             var oldValue = registry.SetValue(deviceId, e.CapabilityId, newValue);
+            // The window's first delta for a capability has no reconstructed predecessor — the event itself says
+            // what the value was, so a trigger fires on a real crossing there too, exactly like the live engine.
+            if (oldValue is null && e.OldValue is { } recordedOld) oldValue = ValueOps.Normalize(recordedOld);
             var current = registry.GetValue(deviceId, e.CapabilityId);
 
             if (!deviceTriggers.Any(t => evaluator.DeviceTriggerMatches(t, deviceId, e.CapabilityId, current, oldValue)))
                 continue;
 
-            // Evaluate conditions at the historical moment (local time + the mode stamped on the event).
-            var at = new DateTimeOffset(DateTime.SpecifyKind(e.Timestamp, DateTimeKind.Utc)).ToLocalTime();
+            // Evaluate conditions at the historical moment (the evaluator reads it on the site clock) with the mode
+            // stamped on the event.
+            var at = new DateTimeOffset(DateTime.SpecifyKind(e.Timestamp, DateTimeKind.Utc));
             var conditionsMet = evaluator.ConditionsHold(rule.Conditions, at, e.Mode);
 
             hits.Add(new ReplayHit(e.Timestamp, $"{e.CapabilityId}={Display(current)} on {e.DeviceId}", conditionsMet));

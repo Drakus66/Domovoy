@@ -12,10 +12,8 @@ using Domovoy.AssistantService.Tokens;
 using Domovoy.AssistantService.Tools;
 using Domovoy.AssistantService.Tools.Control;
 using Domovoy.AssistantService.Tools.Read;
-using Domovoy.Common.Logging;
-using Domovoy.MessageBus;
-
-using Serilog;
+using Domovoy.Common.Hosting;
+using Domovoy.Common.Http;
 
 /// <summary>
 /// «Инструменты дома» (assistant, phase 1): one catalog of house tools over the existing APIs, served over
@@ -27,48 +25,27 @@ using Serilog;
 /// </summary>
 public static class Program
 {
-    public static int Main(string[] args)
+    public static Task<int> Main(string[] args) => DomovoyHost.RunAsync(args, "AssistantService", async args =>
     {
-        SerilogBootstrap.Initialize("AssistantService");
-        try
-        {
-            var builder = WebApplication.CreateBuilder(args);
-            builder.Host.ConfigureSerilog();
-            builder.WebHost.ConfigureKestrel(o => o.ListenAnyIP(8080));
+        var builder = WebApplication.CreateBuilder(args);
+        // Without the bus section binding the bus falls back to guest/guest — fatal on any real install. No
+        // standalone metrics server: the service exposes no metrics.
+        builder.AddDomovoyService("assistant-service", o => o.MetricsPort = null);
+        builder.WebHost.ConfigureKestrel(o => o.ListenAnyIP(8080));
 
-            builder.Services.Configure<AssistantOptions>(builder.Configuration.GetSection(AssistantOptions.Section));
-            var dbGatewayUrl = builder.Configuration[$"{AssistantOptions.Section}:DbGatewayBaseUrl"] ?? "http://db-gateway:8080";
-            builder.Services.AddHttpClient(DbGatewayHouseApi.ClientName, client =>
-            {
-                client.BaseAddress = new Uri(dbGatewayUrl);
-                client.Timeout = TimeSpan.FromSeconds(10);
-            });
+        builder.Services.Configure<AssistantOptions>(builder.Configuration.GetSection(AssistantOptions.Section));
+        var dbGatewayUrl = builder.Configuration[$"{AssistantOptions.Section}:DbGatewayBaseUrl"] ?? DbGatewayHttp.DefaultBaseUrl;
+        builder.Services.AddDbGatewayClient(_ => dbGatewayUrl, DbGatewayHouseApi.ClientName);
 
-            // Without the section binding the bus falls back to guest/guest — fatal on any real install.
-            builder.Services.Configure<RabbitMqConfig>(builder.Configuration.GetSection("RabbitMQ"));
-            builder.Services.AddSingleton<IMessageBus, RabbitMqConnection>();
-            builder.Services.AddSystemControl("assistant-service");
+        AddHouseTools(builder.Services);
+        builder.Services.AddHouseMcp();
 
-            AddHouseTools(builder.Services);
-            builder.Services.AddHouseMcp();
+        var app = builder.Build();
+        app.MapGet("/health", () => Results.Ok("Healthy"));
+        app.MapHouseMcp();
 
-            var app = builder.Build();
-            app.MapGet("/health", () => Results.Ok("Healthy"));
-            app.MapHouseMcp();
-
-            app.Run();
-            return 0;
-        }
-        catch (Exception ex)
-        {
-            Log.Fatal(ex, "AssistantService terminated unexpectedly");
-            return 1;
-        }
-        finally
-        {
-            Log.CloseAndFlush();
-        }
-    }
+        await app.RunAsync();
+    });
 
     /// <summary>The tool catalog and what it stands on — shared with the tests.</summary>
     public static IServiceCollection AddHouseTools(IServiceCollection services)

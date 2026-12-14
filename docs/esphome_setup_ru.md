@@ -14,7 +14,9 @@ Domovoy обнаруживает и управляет платами ESP32/ESP8
 
 ## Что нужно
 
-- Тот же брокер, что и у всего стека — **MQTT-плагин RabbitMQ** (порт 1883). Логин/пароль — как у сервисов.
+- Тот же брокер, что и у всего стека — **MQTT-плагин RabbitMQ** (порт 1883). Логин/пароль — учётка устройств
+  `MQTT_DEVICE_USER` / `MQTT_DEVICE_PASSWORD` из `.env` (пока она не заведена — учётка шины
+  `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS`; перенос — [runbook, §1a](runbook.md#1a-учётка-mqtt-для-устройств)).
 - ESPHome с включённым компонентом `mqtt:` и `discovery: true`.
 - Сборщик прошивок — свой или тот, что поставляется с Домовым (раздел ниже).
 
@@ -79,7 +81,7 @@ esp32:
 mqtt:
   broker: 192.168.1.10        # адрес RabbitMQ
   port: 1883
-  username: domovoy
+  username: domovoy-devices   # MQTT_DEVICE_USER из .env
   password: !secret mqtt_password
   topic_prefix: domovoy/esphome/esp1
   discovery: true             # публикует retained-конфиги в homeassistant/…

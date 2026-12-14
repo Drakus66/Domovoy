@@ -20,6 +20,33 @@
   ],
 
   "_versionComment": [
+    "v12 (2026-12-13): закрытие находок ревью по compose.",
+    "  • Своя MQTT-учётка устройств. Новый одноразовый сервис rabbitmq-device-user (curlimages/curl:8.17.0) через API",
+    "    управления RabbitMQ создаёт пользователя MQTT_DEVICE_USER с паролем MQTT_DEVICE_PASSWORD: без тегов управления,",
+    "    права только на amq.topic и очереди mqtt-subscription-*/mqtt-will-* (кроме plugin-*). connectivity-service и",
+    "    zigbee2mqtt ждут его и ходят в MQTT под этой учёткой. Пока переменные пусты, сервис только предупреждает, а",
+    "    оба остаются на учётке администратора шины — обновление ничего не ломает. Задана одна из двух или имя совпадает",
+    "    с администратором — сервис падает, и connectivity-service не стартует (ошибка конфигурации видна сразу).",
+    "    Устройства (Shelly, ESPHome) переводятся на новую учётку вручную; учётка администратора для них работает,",
+    "    пока владелец её не сменит. plugin-supervisor не меняется: плагины по-прежнему получают свои plugin-<id>.",
+    "  • zigbee2mqtt: образ закреплён (2.7.1), privileged снят — вместо него devices: ZIGBEE_DEVICE_PATH → /dev/ttyUSB0;",
+    "    фронтенд 8081 только на DOMOVOY_INTERNAL_BIND; адрес брокера и учётка — из окружения (ZIGBEE2MQTT_CONFIG_*).",
+    "    Сервис ушёл в профиль zigbee: Docker не создаёт контейнер с отсутствующим устройством, а дом без стика",
+    "    должен подниматься. ⚠️ Дому со стиком: до или сразу после обновления добавить zigbee в COMPOSE_PROFILES и",
+    "    проверить ZIGBEE_DEVICE_PATH (значение по умолчанию из шаблона, /dev/serial/by-id/change-me, не годится).",
+    "  • prometheus (9090) и mongodb-exporter (9216) — только на DOMOVOY_INTERNAL_BIND, как остальные внутренние порты.",
+    "    Теги закреплены: prom/prometheus:v3.3.0, binwiederhier/ntfy:v2.38.4.",
+    "  • mem_limit у всех сервисов, настраивается DOMOVOY_MEM_<СЕРВИС> (по умолчанию: .NET 256–512m, automation 768m",
+    "    — обучение ML, plugin-supervisor 1g — плагины в его контейнере, mongodb 2g при кэше WiredTiger MONGO_CACHE_GB=1,",
+    "    rabbitmq 1g, prometheus 1g, esphome 2g, zigbee2mqtt 512m). У mongodb появилась команда --wiredTigerCacheSizeGB.",
+    "  • healthcheck у connectivity-service (метрики 9090), assistant-service (/health) и plugin-supervisor (сокет API +",
+    "    метрики) — bash /dev/tcp, curl в образах нет.",
+    "  • assistant-service: ASSISTANT__ALLOWEDHOSTS из ASSISTANT_ALLOWED_HOSTS — имена, на которые отвечает /mcp (защита",
+    "    от DNS-rebinding). assistant-service, проверяющий Host, требует topology 12: на старой топологии клиенты по",
+    "    имени хоста (не по IP и не localhost) получают 403, и разрешить имя нечем.",
+    "  Полный up при переходе пересоздаёт почти все контейнеры (лимиты памяти, привязка портов) — короткий перезапуск,",
+    "  данные в томах. Хуков нет.",
+    "",
     "v11 (2026-12-13): свои учётки плагинам (план «учётки плагинов» Ф1–Ф4). plugin-supervisor запускается от root с",
     "cap_drop ALL + CHOWN, DAC_OVERRIDE, SETUID, SETGID, KILL и no-new-privileges: каждый плагин — под своим uid, без",
     "capabilities. API супервизора — Unix-сокет в новом томе plugin_supervisor_api (SUPERVISOR__APISOCKET), том",
@@ -108,7 +135,7 @@
     "дефолтными учётными данными брокера, поэтому он объявляет requires.topology: 2."
   ],
 
-  "version": 11,
+  "version": 12,
   "minCompat": 1,
 
   "_assetsComment": [

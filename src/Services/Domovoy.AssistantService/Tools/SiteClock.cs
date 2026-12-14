@@ -16,8 +16,12 @@ public sealed class SiteClock
 
     private readonly IHouseApi _api;
     private readonly TimeProvider _time;
-    private TimeZoneInfo _zone = TimeZoneInfo.Utc;
-    private DateTime _zoneLoadedAt = DateTime.MinValue;
+
+    /// <summary>The zone and when it was read, swapped as one reference: tool calls run concurrently, and two
+    /// separate fields let a reader see the new time stamp with the old zone.</summary>
+    private volatile CachedZone _cached = new(TimeZoneInfo.Utc, DateTime.MinValue);
+
+    private sealed record CachedZone(TimeZoneInfo Zone, DateTime LoadedAt);
 
     public SiteClock(IHouseApi api, TimeProvider time)
     {
@@ -29,11 +33,12 @@ public sealed class SiteClock
 
     public async Task<TimeZoneInfo> ZoneAsync(CancellationToken ct)
     {
-        if (UtcNow - _zoneLoadedAt < ZoneTtl) return _zone;
+        var cached = _cached;
+        if (UtcNow - cached.LoadedAt < ZoneTtl) return cached.Zone;
         var id = await _api.GetSiteTimeZoneAsync(ct);
-        _zone = SiteTimeZone.Resolve(id);
-        _zoneLoadedAt = UtcNow;
-        return _zone;
+        var fresh = new CachedZone(SiteTimeZone.Resolve(id), UtcNow);
+        _cached = fresh;
+        return fresh.Zone;
     }
 
     /// <summary>Local midnight of the site's today, as UTC.</summary>

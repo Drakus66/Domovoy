@@ -2,6 +2,8 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+using System.Collections.Concurrent;
+
 using Domovoy.Contracts.Automations;
 using Domovoy.Contracts.Messaging;
 using Domovoy.MessageBus;
@@ -13,6 +15,14 @@ namespace Domovoy.AutomationService.Services;
 /// keeps the <see cref="DeviceRegistry"/> live, and fires any active rule whose device-state
 /// trigger matches the change. Rule actions run on background tasks (see <see cref="RuleRunner"/>), so
 /// "on for N minutes" patterns don't block the bus.
+///
+/// <para><b>Edge detection keeps its own memory.</b> A device-state trigger fires on a crossing
+/// (<see cref="RuleEvaluator.DeviceTriggerMatches"/>), which needs the value the engine saw <i>last time</i>. The
+/// registry can't answer that: virtual devices (control blocks, variables) mirror their value into it before the
+/// report reaches the bus, so by the time the report arrives the registry already holds the new value. The engine
+/// therefore remembers the last value it evaluated per (device, capability) and falls back to the registry only for
+/// the first report it sees after a start (the read-model seed) — so a restart does not refire every rule whose
+/// condition happens to hold.</para>
 /// </summary>
 public sealed class AutomationEngine : BackgroundService
 {
@@ -22,11 +32,16 @@ public sealed class AutomationEngine : BackgroundService
     private readonly RuleEvaluator _evaluator;
     private readonly RuleRunner _runner;
     private readonly DeviceEventBroker _broker;
+    private readonly IReadOnlyList<IDeviceStateConsumer> _consumers;
     private readonly ILogger<AutomationEngine> _logger;
+
+    // (device, capability) → the value this engine last evaluated triggers against.
+    private readonly ConcurrentDictionary<(Guid DeviceId, string CapabilityId), object?> _seen = new();
 
     public AutomationEngine(
         IMessageBus bus, DeviceRegistry registry, RuleStore store,
-        RuleEvaluator evaluator, RuleRunner runner, DeviceEventBroker broker, ILogger<AutomationEngine> logger)
+        RuleEvaluator evaluator, RuleRunner runner, DeviceEventBroker broker,
+        IEnumerable<IDeviceStateConsumer> consumers, ILogger<AutomationEngine> logger)
     {
         _bus = bus;
         _registry = registry;
@@ -34,6 +49,7 @@ public sealed class AutomationEngine : BackgroundService
         _evaluator = evaluator;
         _runner = runner;
         _broker = broker;
+        _consumers = consumers.ToList();
         _logger = logger;
     }
 
@@ -49,17 +65,46 @@ public sealed class AutomationEngine : BackgroundService
         _logger.LogInformation("AutomationEngine subscribed to device state");
     }
 
-    private Task HandleStateReport(Envelope<DeviceStateReportV1> envelope, CancellationToken ct)
+    /// <summary>
+    /// Apply one state report: update the registry, fan out, fire matching rules, then hand it to the other state
+    /// consumers of the service (<see cref="IDeviceStateConsumer"/>). Public for tests.
+    /// </summary>
+    public async Task HandleStateReport(Envelope<DeviceStateReportV1> envelope, CancellationToken ct)
     {
         var report = envelope.Data;
-        if (report is null || report.State.Count == 0) return Task.CompletedTask;
+        if (report is null || report.State.Count == 0) return;
 
+        ApplyAndFire(report, ct);
+
+        foreach (var consumer in _consumers)
+        {
+            try
+            {
+                await consumer.OnStateReportAsync(envelope, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // One consumer failing must not dead-letter the report for the others (or for the rules, already run).
+                _logger.LogError(ex, "State consumer {Consumer} failed on {Device}", consumer.GetType().Name, report.DeviceId);
+            }
+        }
+    }
+
+    private void ApplyAndFire(DeviceStateReportV1 report, CancellationToken ct)
+    {
         var fired = new HashSet<string>();
 
         foreach (var kv in report.State)
         {
-            var oldValue = _registry.SetValue(report.DeviceId, kv.Key, kv.Value);
+            var registryOld = _registry.SetValue(report.DeviceId, kv.Key, kv.Value);
             var newValue = _registry.GetValue(report.DeviceId, kv.Key);
+            var key = (report.DeviceId, kv.Key);
+            var oldValue = _seen.TryGetValue(key, out var seen) ? seen : registryOld;
+            _seen[key] = newValue;
 
             // Fan out to WaitForEvent waiters and required-expression gate watchers (roadmap Epic 3E) —
             // in-process, independent of whether any rule's trigger matches this change.
@@ -75,8 +120,6 @@ public sealed class AutomationEngine : BackgroundService
                 _runner.Fire(rule, $"{kv.Key}={Display(newValue)} on {report.DeviceId}", ct);
             }
         }
-
-        return Task.CompletedTask;
     }
 
     // Active, BoundedActive and Shadow rules are all evaluated; Shadow only logs, BoundedActive throttles (Epic 1F).

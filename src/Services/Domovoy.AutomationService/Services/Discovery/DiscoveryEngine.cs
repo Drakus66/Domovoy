@@ -24,7 +24,10 @@ namespace Domovoy.AutomationService.Services.Discovery;
 /// approval and staged rollout — reusing the exact same approval path and 1F replay validation as every other
 /// proposal.
 ///
-/// <para>Placement mirrors <see cref="MlTrainingService"/> (2A) and <see cref="RuleSuggester"/> (2C): a periodic
+/// <para>It also superseded the 2C co-occurrence heuristic (<c>RuleSuggester</c>, removed): <see cref="PatternMiner"/>
+/// covers that pattern, and <c>POST /api/proposals/suggest</c> now runs this engine.</para>
+///
+/// <para>Placement mirrors <see cref="MlTrainingService"/> (2A): a periodic
 /// <see cref="BackgroundService"/> plus a manual <c>POST /api/discovery/scan</c>, reading history over HTTP from
 /// the DbGateway (never touching Mongo directly). <b>Invariant (principle 1):</b> the engine is only a supplier
 /// of hypotheses — nothing it produces activates without a person approving it.</para>
@@ -34,6 +37,7 @@ public sealed class DiscoveryEngine : BackgroundService
     private const string Source = MlActivitySources.Discovery;
 
     private readonly DbGatewayClient _db;
+    private readonly ProposalWriter _proposals;
     private readonly MlProposerGate _gate;
     private readonly SiteContext _site;
     private readonly AutomationOptions _options;
@@ -47,6 +51,7 @@ public sealed class DiscoveryEngine : BackgroundService
         ILogger<DiscoveryEngine> logger)
     {
         _db = db;
+        _proposals = new ProposalWriter(db, logger);
         _gate = gate;
         _site = site;
         _options = options.Value;
@@ -116,7 +121,8 @@ public sealed class DiscoveryEngine : BackgroundService
         var deadRules = InterventionMiner.Mine(events, _options);
         // Epic 3J tails: the per-firing signal drives self-correcting (amend, don't retire) and threshold drift.
         var firings = InterventionMiner.Firings(events, _options);
-        var refinements = OverrideMiner.Mine(firings, _options);
+        // Hours of the site's clock — the exception lands in a TimeOfDay condition, which is read on that clock.
+        var refinements = OverrideMiner.Mine(firings, _options, _site.TimeZone);
         var drifts = ThresholdDriftMiner.Mine(events, rules, firings, _options);
 
         if (patterns.Count == 0 && preferences.Count == 0 && modelCandidates.Count == 0
@@ -139,17 +145,12 @@ public sealed class DiscoveryEngine : BackgroundService
             var title = TitleFor(p, nameById);
             if (openProposals.Any(x => string.Equals(x.Title, title, StringComparison.Ordinal))) continue;
 
-            var rule = BuildRule(p, title);
-            var savedRule = await _db.CreateRuleAsync(rule, ct);
-            if (savedRule is null) continue;
-
-            var proposal = new Proposal
+            var savedProposal = await _proposals.CreateRuleProposalAsync(BuildRule(p, title), _ => new Proposal
             {
                 Kind = ProposalKind.Rule,
                 Title = title,
                 Rationale = RationaleFor(p) + ArchetypeNote(p, archetypeById),
                 Source = "discovery",
-                RuleId = savedRule.Id,
                 Evidence = new Dictionary<string, double>
                 {
                     ["support"] = p.Support,
@@ -160,13 +161,8 @@ public sealed class DiscoveryEngine : BackgroundService
                     ["p"] = p.PValue,
                     ["windowDays"] = _options.DiscoveryWindowDays,
                 },
-            };
-            var savedProposal = await _db.CreateProposalAsync(proposal, ct);
-            if (savedProposal is null)
-            {
-                _logger.LogWarning("Created candidate rule {Rule} but failed to queue its proposal", savedRule.Id);
-                continue;
-            }
+            }, ct);
+            if (savedProposal is null) continue;
 
             openProposals.Add(savedProposal);
             if (++created >= _options.DiscoveryMaxProposals) break;
@@ -181,17 +177,12 @@ public sealed class DiscoveryEngine : BackgroundService
             var title = SetpointTitle(pref, nameById);
             if (openProposals.Any(x => string.Equals(x.Title, title, StringComparison.Ordinal))) continue;
 
-            var rule = BuildSetpointRule(pref, title);
-            var savedRule = await _db.CreateRuleAsync(rule, ct);
-            if (savedRule is null) continue;
-
-            var proposal = new Proposal
+            var savedProposal = await _proposals.CreateRuleProposalAsync(BuildSetpointRule(pref, title), _ => new Proposal
             {
                 Kind = ProposalKind.Rule,
                 Title = title,
                 Rationale = SetpointRationale(pref),
                 Source = "discovery",
-                RuleId = savedRule.Id,
                 Evidence = new Dictionary<string, double>
                 {
                     ["support"] = pref.Support,
@@ -199,8 +190,7 @@ public sealed class DiscoveryEngine : BackgroundService
                     ["stdDev"] = pref.StdDev,
                     ["windowDays"] = _options.DiscoveryWindowDays,
                 },
-            };
-            var savedProposal = await _db.CreateProposalAsync(proposal, ct);
+            }, ct);
             if (savedProposal is null) continue;
 
             openProposals.Add(savedProposal);
@@ -284,17 +274,12 @@ public sealed class DiscoveryEngine : BackgroundService
             var title = SceneScheduleTitle(sched);
             if (openProposals.Any(x => string.Equals(x.Title, title, StringComparison.Ordinal))) continue;
 
-            var rule = BuildSceneScheduleRule(sched, title);
-            var savedRule = await _db.CreateRuleAsync(rule, ct);
-            if (savedRule is null) continue;
-
-            var proposal = new Proposal
+            var savedProposal = await _proposals.CreateRuleProposalAsync(BuildSceneScheduleRule(sched, title), _ => new Proposal
             {
                 Kind = ProposalKind.Rule,
                 Title = title,
                 Rationale = SceneScheduleRationale(sched),
                 Source = "discovery",
-                RuleId = savedRule.Id,
                 Evidence = new Dictionary<string, double>
                 {
                     ["support"] = sched.Support,
@@ -302,8 +287,7 @@ public sealed class DiscoveryEngine : BackgroundService
                     ["scheduleSpread"] = sched.Spread,
                     ["windowDays"] = _options.DiscoveryWindowDays,
                 },
-            };
-            var savedProposal = await _db.CreateProposalAsync(proposal, ct);
+            }, ct);
             if (savedProposal is null) continue;
             openProposals.Add(savedProposal);
             created++;

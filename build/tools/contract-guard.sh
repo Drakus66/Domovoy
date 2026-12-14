@@ -10,8 +10,11 @@
 # способ тихо получить несовместимое обновление на боевом доме, и заметить это глазами
 # в диффе владелец не обязан.
 #
-# Правило: если диапазон коммитов трогает контрактные пути, он обязан либо изменить
-# build/components.json, либо нести явное подтверждение `Compat: none` в теле коммита.
+# Правило — по каждому коммиту диапазона, который трогает контрактные пути: либо он сам или
+# более поздний коммит диапазона меняет build/components.json по существу, либо тело ЭТОГО
+# коммита несёт строку `Compat: none`. Одна такая строка в одном коммите не прикрывает чужие
+# контрактные правки рядом. Правка одних комментариев (`_comment`, `_busComment`…) в
+# components.json поднятием версии не считается — см. components-changed.mjs.
 # Оба варианта видны в истории, поэтому аудит дешёвый:
 #     git log --grep='^Compat: none'
 #
@@ -39,32 +42,67 @@ fi
 # интроспекция токенов плагинов) описан прямо там, минимальными эндпоинтами, а не в Endpoints/.
 CONTRACT_PATTERNS='^(src/Common/Domovoy\.Contracts/|src/Services/Domovoy\.PluginSupervisor/Program\.cs$|src/Gateway/[^/]+/Endpoints/|src/Gateway/[^/]+/Controllers/|src/Services/[^/]+/Endpoints/|src/Services/[^/]+/Controllers/|src/Plugins/[^/]+/plugin\.json$|docker-compose\.yml$)'
 
-CHANGED="$(git diff --name-only "$BASE" "$HEAD_REF")"
-TOUCHED="$(printf '%s\n' "$CHANGED" | grep -E "$CONTRACT_PATTERNS" || true)"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
 
-if [ -z "$TOUCHED" ]; then
+# Изменил ли коммит build/components.json по существу (не только комментарии).
+components_bumped() {
+  local commit="$1"
+  git diff-tree --no-commit-id --name-only -r --root "$commit" | grep -qx 'build/components\.json' || return 1
+  git show "$commit^:build/components.json" > "$TMP/old.json" 2>/dev/null || : > "$TMP/old.json"
+  git show "$commit:build/components.json" > "$TMP/new.json" 2>/dev/null || : > "$TMP/new.json"
+  node "$HERE/components-changed.mjs" "$TMP/old.json" "$TMP/new.json"
+}
+
+FAILED=""
+TOUCHED_ANY=""
+BUMPED_LATER=""
+
+# От новых к старым: объявление в components.json прикрывает свой коммит и все более ранние —
+# так и пишут: сначала правка контракта, потом (или в том же коммите) поднятие версий.
+# Слияния пропускаются: их содержимое — коммиты, проверенные по одному.
+for COMMIT in $(git rev-list --no-merges "$BASE..$HEAD_REF"); do
+  if components_bumped "$COMMIT"; then
+    BUMPED_LATER="$COMMIT"
+  fi
+
+  TOUCHED="$(git diff-tree --no-commit-id --name-only -r --root "$COMMIT" | grep -E "$CONTRACT_PATTERNS" || true)"
+  [ -z "$TOUCHED" ] && continue
+  TOUCHED_ANY=1
+
+  if [ -n "$BUMPED_LATER" ]; then
+    echo "contract-guard: $(git log -1 --format='%h %s' "$COMMIT") — объявлено в build/components.json ($(git rev-parse --short "$BUMPED_LATER"))."
+    continue
+  fi
+
+  # Осознанный обход: автор утверждает, что изменение обратно совместимо.
+  if git log -1 --format=%B "$COMMIT" | grep -qE '^Compat: none[[:space:]]*$'; then
+    echo "contract-guard: $(git log -1 --format='%h %s' "$COMMIT") — 'Compat: none', принято."
+    continue
+  fi
+
+  FAILED="$FAILED
+  $(git log -1 --format='%h %s' "$COMMIT"):
+$(printf '%s\n' "$TOUCHED" | sed 's/^/      /')"
+done
+
+if [ -z "$TOUCHED_ANY" ]; then
   echo "contract-guard: контрактные пути не затронуты."
   exit 0
 fi
 
-if printf '%s\n' "$CHANGED" | grep -qx 'build/components\.json'; then
-  echo "contract-guard: контракт затронут, build/components.json обновлён — порядок."
-  exit 0
-fi
-
-# Осознанный обход: автор утверждает, что изменение обратно совместимо.
-if git log --format=%B "$BASE..$HEAD_REF" | grep -qE '^Compat: none[[:space:]]*$'; then
-  echo "contract-guard: контракт затронут, но коммит несёт 'Compat: none' — принято."
-  echo "Все такие случаи: git log --grep='^Compat: none'"
+if [ -z "$FAILED" ]; then
+  echo "contract-guard: порядок. Все обходы: git log --grep='^Compat: none'"
   exit 0
 fi
 
 cat >&2 <<EOF
 
-contract-guard: изменения затрагивают контракт, но build/components.json не менялся.
+contract-guard: коммиты затрагивают контракт, но ни объявления в build/components.json
+(по существу, не только комментарии) в них или после них, ни строки 'Compat: none' в их теле нет.
 
-Затронуто:
-$(printf '%s\n' "$TOUCHED" | sed 's/^/  /')
+Коммиты и затронутые пути:$FAILED
 
 Нужно одно из двух:
 
@@ -79,7 +117,7 @@ $(printf '%s\n' "$TOUCHED" | sed 's/^/  /')
          и добавить requires.topology тем, кому новое поле нужно.
 
   2. Если изменение обратно совместимо и версий поднимать не надо — подтвердить это явно,
-     добавив в тело коммита отдельную строку:
+     добавив в тело КАЖДОГО такого коммита отдельную строку:
 
        Compat: none
 

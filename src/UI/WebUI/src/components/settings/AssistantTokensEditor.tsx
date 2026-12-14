@@ -9,7 +9,6 @@ import {
   IconButton, LinearProgress, MenuItem, Stack, Switch, TextField, Tooltip, Typography,
 } from '@mui/material';
 import AddRoundedIcon from '@mui/icons-material/AddRounded';
-import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded';
 import KeyOffRoundedIcon from '@mui/icons-material/KeyOffRounded';
 import {
   assistantApi, AssistantToken, AssistantTokenCreated, MCP_PATH, RiskClass,
@@ -17,6 +16,7 @@ import {
 import { securityApi, User } from '../../api/security';
 import { fmtDateTime } from '../../i18n/format';
 import { confirmAction } from '../../store/confirmStore';
+import CopyButton from '../common/CopyButton';
 
 const GUEST = 'guest';
 const RISKS: RiskClass[] = ['free', 'confirm', 'owner'];
@@ -35,17 +35,6 @@ const statusOf = (e: unknown): number | undefined =>
 
 const serverError = (e: unknown): string | undefined =>
   (e as { response?: { data?: { error?: string } } })?.response?.data?.error;
-
-/** Copies text, quietly doing nothing where the clipboard is unavailable (plain http on a LAN address). */
-function CopyButton({ text, label }: { text: string; label: string }) {
-  return (
-    <Tooltip title={label}>
-      <IconButton size="small" aria-label={label} onClick={() => { void navigator.clipboard?.writeText(text); }}>
-        <ContentCopyRoundedIcon fontSize="small" />
-      </IconButton>
-    </Tooltip>
-  );
-}
 
 /**
  * Assistant section of the settings page (assistant phase 1): where an MCP client application connects

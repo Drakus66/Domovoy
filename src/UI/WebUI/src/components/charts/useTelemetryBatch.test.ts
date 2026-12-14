@@ -2,8 +2,8 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-import { describe, it, expect, beforeEach } from 'vitest';
-import { renderHook, waitFor } from '@testing-library/react';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { renderHook, waitFor, act } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { server } from '../../test/setup';
 import { useTelemetryBatch, __resetTelemetryBatch } from './useTelemetryBatch';
@@ -80,5 +80,48 @@ describe('useTelemetryBatch coalescer (dashboard fill)', () => {
     expect(off.result.current.buckets).toBeNull();
     expect(off.result.current.loading).toBe(false);
     expect(missing.result.current.loading).toBe(false);
+  });
+
+  it('пока серия на экране, она обновляется раз в минуту — одним запросом на все серии', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const counter = { calls: 0 } as { calls: number; lastBody?: BatchBody };
+      server.use(echoBatch(counter));
+      const a = renderHook(() => useTelemetryBatch('dev-a', 'temperature'));
+      renderHook(() => useTelemetryBatch('dev-b', 'power'));
+      await waitFor(() => expect(a.result.current.buckets).not.toBeNull());
+      expect(counter.calls).toBe(1);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+      await waitFor(() => expect(counter.calls).toBe(2));
+      expect(counter.lastBody?.series).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('в скрытой вкладке не обновляет; ошибка обновления не прячет уже показанную серию', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const setHidden = (hidden: boolean) => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    try {
+      const counter = { calls: 0 } as { calls: number; lastBody?: BatchBody };
+      server.use(echoBatch(counter));
+      const a = renderHook(() => useTelemetryBatch('dev-a', 'temperature'));
+      await waitFor(() => expect(a.result.current.buckets).toHaveLength(2));
+
+      setHidden(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(130_000); });
+      expect(counter.calls).toBe(1);
+
+      server.use(http.post('*/api/telemetry/aggregate/batch', () => HttpResponse.json({}, { status: 500 })));
+      await act(async () => { setHidden(false); await vi.advanceTimersByTimeAsync(100); });
+      expect(a.result.current.buckets).toHaveLength(2);
+    } finally {
+      setHidden(false);
+      vi.useRealTimers();
+    }
   });
 });

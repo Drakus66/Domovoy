@@ -2,6 +2,8 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+using System.Collections.Concurrent;
+
 using Domovoy.Contracts.Automations;
 
 namespace Domovoy.AutomationService.Services;
@@ -27,6 +29,14 @@ public sealed class AutomationScheduler : BackgroundService
     private readonly RuleRunner _runner;
     private readonly ILogger<AutomationScheduler> _logger;
 
+    // Parsed cron per expression (null = unparseable): rules are re-read every refresh, the expressions rarely change.
+    private readonly ConcurrentDictionary<string, CronSchedule?> _cron = new(StringComparer.Ordinal);
+    private const int MaxCachedCron = 1024;
+
+    // The UTC minute last processed: a timer that wakes a hair early lands in the minute it already handled, and
+    // without this guard every schedule of that minute would fire twice.
+    private DateTime _lastMinuteUtc = DateTime.MinValue;
+
     public AutomationScheduler(
         RuleStore store, SunCalculator sun, SiteContext site, RuleRunner runner, ILogger<AutomationScheduler> logger)
     {
@@ -48,7 +58,7 @@ public sealed class AutomationScheduler : BackgroundService
 
             try
             {
-                Tick(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, _site.TimeZone), stoppingToken);
+                TickAt(DateTimeOffset.UtcNow, stoppingToken);
             }
             catch (Exception ex)
             {
@@ -57,11 +67,28 @@ public sealed class AutomationScheduler : BackgroundService
         }
     }
 
-    // `now` is site-local (its offset is the site's); cron reads its wall-clock fields, sun triggers its UTC instant.
+    /// <summary>
+    /// Process the minute containing <paramref name="instantUtc"/> — at most once — firing the rules whose cron or
+    /// sun trigger falls in it, then re-checking the live gates of pending runs. Returns false when that minute was
+    /// already processed. Public for tests.
+    /// </summary>
+    public bool TickAt(DateTimeOffset instantUtc, CancellationToken ct)
+    {
+        var utc = instantUtc.UtcDateTime;
+        var minute = new DateTime(utc.Year, utc.Month, utc.Day, utc.Hour, utc.Minute, 0, DateTimeKind.Utc);
+        if (minute <= _lastMinuteUtc) return false;
+        _lastMinuteUtc = minute;
+
+        Tick(TimeZoneInfo.ConvertTime(new DateTimeOffset(minute), _site.TimeZone), ct);
+
+        // A required expression over time of day, the sun or the home mode closes without a device report.
+        _runner.RecheckGates();
+        return true;
+    }
+
+    // `now` is site-local (its offset is the site's); cron reads its wall-clock fields, sun triggers its instant.
     private void Tick(DateTimeOffset now, CancellationToken ct)
     {
-        var nowUtc = now.ToUniversalTime();
-
         foreach (var rule in _store.Rules.Where(r => r.Status is RuleStatus.Active or RuleStatus.Shadow or RuleStatus.BoundedActive))
         {
             foreach (var trigger in rule.Triggers)
@@ -72,7 +99,7 @@ public sealed class AutomationScheduler : BackgroundService
                     break;
                 }
 
-                if (trigger.Type == TriggerType.Sun && trigger.Sun is { } sunEvent && SunMatches(sunEvent, trigger.OffsetMinutes, nowUtc))
+                if (trigger.Type == TriggerType.Sun && trigger.Sun is { } sunEvent && _sun.Occurs(sunEvent, trigger.OffsetMinutes, now))
                 {
                     _runner.Fire(rule, $"{sunEvent}{Offset(trigger.OffsetMinutes)}", ct);
                     break;
@@ -81,29 +108,25 @@ public sealed class AutomationScheduler : BackgroundService
         }
     }
 
-    private static bool CronMatches(string? cron, DateTimeOffset now) =>
-        CronSchedule.TryParse(cron, out var schedule) && schedule!.Matches(now);
-
-    private bool SunMatches(SunEvent sunEvent, int offsetMinutes, DateTimeOffset nowUtc)
+    private bool CronMatches(string? cron, DateTimeOffset now)
     {
-        var (sunrise, sunset) = _sun.ForDate(nowUtc.UtcDateTime);
-        var baseTime = sunEvent == SunEvent.Sunrise ? sunrise : sunset;
-        if (baseTime is null) return false;
-
-        var target = baseTime.Value.AddMinutes(offsetMinutes);
-        return SameMinute(target, nowUtc.UtcDateTime);
+        if (string.IsNullOrWhiteSpace(cron)) return false;
+        if (!_cron.TryGetValue(cron, out var schedule))
+        {
+            if (_cron.Count >= MaxCachedCron) _cron.Clear();
+            schedule = CronSchedule.TryParse(cron, out var parsed) ? parsed : null;
+            _cron[cron] = schedule;
+        }
+        return schedule is not null && schedule.Matches(now);
     }
-
-    private static bool SameMinute(DateTime a, DateTime b) =>
-        a.Year == b.Year && a.Month == b.Month && a.Day == b.Day && a.Hour == b.Hour && a.Minute == b.Minute;
 
     private static string Offset(int minutes) =>
         minutes == 0 ? string.Empty : minutes > 0 ? $"+{minutes}m" : $"{minutes}m";
 
     private static async Task DelayToNextMinute(CancellationToken ct)
     {
-        var now = DateTimeOffset.Now;
-        var next = new DateTimeOffset(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, now.Offset).AddMinutes(1);
+        var now = DateTimeOffset.UtcNow;
+        var next = new DateTimeOffset(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, TimeSpan.Zero).AddMinutes(1);
         var wait = next - now;
         if (wait > TimeSpan.Zero) await Task.Delay(wait, ct);
     }

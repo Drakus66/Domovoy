@@ -23,9 +23,15 @@ import SensorsIcon from '@mui/icons-material/Sensors';
 import PowerIcon from '@mui/icons-material/Power';
 import DevicesIcon from '@mui/icons-material/Devices';
 import SignalCellularAltIcon from '@mui/icons-material/SignalCellularAlt';
-import { HubConnection } from '@microsoft/signalr';
-import { zigbeeApi, ZigbeeBridge, ZigbeeDevice } from '../api/zigbee';
-import { buildDeviceHubConnection, startDeviceHub } from '../api/deviceHub';
+import {
+  zigbeeApi, ZigbeeBridge, ZigbeeDevice, ZigbeeBridgeInfoEvent, ZigbeeNetworkEventPayload,
+  applyBridgeInfo, findCapabilityDeviceId, toCapabilityCommand,
+} from '../api/zigbee';
+import { capabilityDevicesApi } from '../api/capabilityDevices';
+import { useCan } from '../store/permissions';
+import { apiErrorMessage } from '../api/errors';
+import { acquireHub } from '../components/devices/useDeviceCollection';
+import { capabilityDevices } from '../store/liveData';
 
 const PERMIT_JOIN_DURATIONS = [30, 60, 120, 254];
 const REFRESH_INTERVAL_MS = 30_000;
@@ -79,8 +85,9 @@ function DeviceCard({
   onControl,
 }: {
   device: ZigbeeDevice;
-  onRename: (d: ZigbeeDevice) => void;
-  onRemove: (d: ZigbeeDevice) => void;
+  /** Нет — у пользователя нет права администрирования (переименование и удаление прячутся). */
+  onRename?: (d: ZigbeeDevice) => void;
+  onRemove?: (d: ZigbeeDevice) => void;
   onControl: (d: ZigbeeDevice, updates: Record<string, unknown>) => void;
 }) {
   const { t } = useTranslation('zigbee');
@@ -88,6 +95,10 @@ function DeviceCard({
   const isLight = device.description.toLowerCase().includes('light') || device.description.toLowerCase().includes('bulb');
   const isSwitch = device.description.toLowerCase().includes('switch') || device.description.toLowerCase().includes('plug');
   const isOn = state.state === 'ON';
+  // Яркость при перетаскивании живёт локально, команда уходит один раз — по отпусканию ползунка
+  // (раньше POST летел на каждый шаг перетаскивания).
+  const [dragBrightness, setDragBrightness] = useState<number | null>(null);
+  const brightness = dragBrightness ?? (state.brightness as number);
 
   return (
     <Card variant="outlined" sx={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
@@ -150,14 +161,19 @@ function DeviceCard({
             {isLight && isOn && state.brightness !== undefined && (
               <Box px={1}>
                 <Typography variant="caption" color="text.secondary">
-                  {t('brightness', { value: Math.round(((state.brightness as number) / 254) * 100) })}
+                  {t('brightness', { value: Math.round((brightness / 254) * 100) })}
                 </Typography>
                 <Slider
                   size="small"
                   min={1}
                   max={254}
-                  value={state.brightness as number}
-                  onChange={(_, v) => onControl(device, { brightness: v as number })}
+                  value={brightness}
+                  aria-label={t('brightnessLabel')}
+                  onChange={(_, v) => setDragBrightness(v as number)}
+                  onChangeCommitted={(_, v) => {
+                    setDragBrightness(null);
+                    onControl(device, { brightness: v as number });
+                  }}
                   sx={{ color: 'warning.main' }}
                 />
               </Box>
@@ -172,16 +188,20 @@ function DeviceCard({
           {device.ieeeAddress}
         </Typography>
         <Box>
-          <Tooltip title={t('device.rename')}>
-            <IconButton size="small" onClick={() => onRename(device)}>
-              <EditIcon fontSize="small" />
-            </IconButton>
-          </Tooltip>
-          <Tooltip title={t('device.remove')}>
-            <IconButton size="small" color="error" onClick={() => onRemove(device)}>
-              <DeleteIcon fontSize="small" />
-            </IconButton>
-          </Tooltip>
+          {onRename && (
+            <Tooltip title={t('device.rename')}>
+              <IconButton size="small" aria-label={t('device.rename')} onClick={() => onRename(device)}>
+                <EditIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+          )}
+          {onRemove && (
+            <Tooltip title={t('device.remove')}>
+              <IconButton size="small" color="error" aria-label={t('device.remove')} onClick={() => onRemove(device)}>
+                <DeleteIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+          )}
         </Box>
       </CardActions>
     </Card>
@@ -194,6 +214,8 @@ export default function ZigbeeDevices() {
   const [devices, setDevices] = useState<ZigbeeDevice[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Сопряжение, переименование и удаление в сети Zigbee — администрирование (шлюз требует system.admin).
+  const isAdmin = useCan('system.admin');
   const [permitJoinDuration, setPermitJoinDuration] = useState(254);
   const [permitJoinActive, setPermitJoinActive] = useState(false);
   const [permitJoinRemaining, setPermitJoinRemaining] = useState(0);
@@ -202,7 +224,12 @@ export default function ZigbeeDevices() {
   const [removeTarget, setRemoveTarget] = useState<ZigbeeDevice | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
   const [notification, setNotification] = useState<{ type: 'success' | 'info' | 'error'; text: string } | null>(null);
-  const hubRef = useRef<HubConnection | null>(null);
+  // Реестр capability-устройств: команды идут через общий контур /api/device-control по его id.
+  const { data: capDevices } = capabilityDevices.use();
+
+  // Отложенные перечитывания после переименования/удаления: z2m применяет их не сразу. Таймеры
+  // снимаются при уходе со страницы, чтобы не обновлять состояние размонтированного компонента.
+  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
 
   const fetchData = useCallback(async () => {
     setError(null);
@@ -228,38 +255,41 @@ export default function ZigbeeDevices() {
   }, [fetchData]);
 
   useEffect(() => {
-    let cancelled = false;
-    const conn = buildDeviceHubConnection();
+    const pending = timers.current;
+    return () => { pending.forEach(clearTimeout); pending.clear(); };
+  }, []);
 
-    conn.on('ZigbeeBridgeStateChanged', (isOnline: boolean) => {
+  const refetchSoon = useCallback((ms: number) => {
+    const id = setTimeout(() => { timers.current.delete(id); fetchData(); }, ms);
+    timers.current.add(id);
+  }, [fetchData]);
+
+  // Общий хаб устройств (один на приложение) + обработчики событий моста на время жизни страницы.
+  // Своё соединение здесь не поднимается: оно получало весь поток DeviceStateUpdated без
+  // обработчика, и SignalR писал предупреждение на каждое событие.
+  useEffect(() => acquireHub({
+    ZigbeeBridgeStateChanged: (isOnline: boolean) => {
       setBridge((prev) => prev ? { ...prev, isOnline } : prev);
-    });
-
-    conn.on('ZigbeeBridgeInfoUpdated', (info: Partial<ZigbeeBridge>) => {
-      setBridge((prev) => prev ? { ...prev, ...info } : prev);
+    },
+    ZigbeeBridgeInfoUpdated: (info: ZigbeeBridgeInfoEvent) => {
+      setBridge((prev) => applyBridgeInfo(prev, info));
       if (info.permitJoin !== undefined) {
         setPermitJoinActive(info.permitJoin);
         setPermitJoinRemaining(info.permitJoinTimeout ?? 0);
       }
-    });
-
-    conn.on('ZigbeeNetworkEvent', (eventType: string, friendlyName: string) => {
-      if (eventType === 'device_joined') {
-        setNotification({ type: 'success', text: i18n.t('zigbee:events.joined', { name: friendlyName }) });
+    },
+    // Шлюз шлёт одно событие-объект { eventType, friendlyName, ieeeAddress }.
+    ZigbeeNetworkEvent: (ev: ZigbeeNetworkEventPayload) => {
+      const name = ev?.friendlyName ?? '';
+      if (ev?.eventType === 'device_joined') {
+        setNotification({ type: 'success', text: i18n.t('zigbee:events.joined', { name }) });
         fetchData();
-      } else if (eventType === 'device_leave') {
-        setNotification({ type: 'info', text: i18n.t('zigbee:events.left', { name: friendlyName }) });
+      } else if (ev?.eventType === 'device_leave') {
+        setNotification({ type: 'info', text: i18n.t('zigbee:events.left', { name }) });
         fetchData();
       }
-    });
-
-    // If reconnection ultimately gives up (or never engaged), re-establish from scratch.
-    conn.onclose(() => { if (!cancelled) startDeviceHub(conn, () => cancelled); });
-
-    startDeviceHub(conn, () => cancelled);
-    hubRef.current = conn;
-    return () => { cancelled = true; conn.stop(); };
-  }, [fetchData]);
+    },
+  }), [fetchData]);
 
   const handlePermitJoin = async (duration: number) => {
     setActionLoading(true);
@@ -268,8 +298,8 @@ export default function ZigbeeDevices() {
       setPermitJoinActive(duration > 0);
       setPermitJoinRemaining(duration);
       setNotification({ type: duration > 0 ? 'success' : 'info', text: duration > 0 ? t('pairing.enabled', { duration }) : t('pairing.disabled') });
-    } catch {
-      setNotification({ type: 'error', text: t('pairing.error') });
+    } catch (err) {
+      setNotification({ type: 'error', text: apiErrorMessage(err, t('pairing.error')) });
     } finally {
       setActionLoading(false);
     }
@@ -282,9 +312,9 @@ export default function ZigbeeDevices() {
       await zigbeeApi.renameDevice(renameTarget.friendlyName, renameValue.trim());
       setNotification({ type: 'success', text: t('renameDialog.success', { name: renameValue.trim() }) });
       setRenameTarget(null);
-      setTimeout(fetchData, 1000);
-    } catch {
-      setNotification({ type: 'error', text: t('renameDialog.error') });
+      refetchSoon(1000);
+    } catch (err) {
+      setNotification({ type: 'error', text: apiErrorMessage(err, t('renameDialog.error')) });
     } finally {
       setActionLoading(false);
     }
@@ -297,19 +327,24 @@ export default function ZigbeeDevices() {
       await zigbeeApi.removeDevice(removeTarget.friendlyName);
       setNotification({ type: 'success', text: t('removeDialog.success', { name: removeTarget.friendlyName }) });
       setRemoveTarget(null);
-      setTimeout(fetchData, 1500);
-    } catch {
-      setNotification({ type: 'error', text: t('removeDialog.error') });
+      refetchSoon(1500);
+    } catch (err) {
+      setNotification({ type: 'error', text: apiErrorMessage(err, t('removeDialog.error')) });
     } finally {
       setActionLoading(false);
     }
   };
 
   const handleDeviceControl = async (device: ZigbeeDevice, updates: Record<string, unknown>) => {
+    // Эндпоинта /api/zigbee/devices/{name}/set нет: команда идёт через общий контур устройств, как
+    // с любой другой страницы (права, журнал, атрибуция — те же).
+    const deviceId = findCapabilityDeviceId(capDevices ?? [], device);
+    if (!deviceId) {
+      setNotification({ type: 'error', text: t('commandNotMapped', { name: device.friendlyName }) });
+      return;
+    }
     try {
-      await import('../api/client').then(({ default: client }) =>
-        client.post(`/api/zigbee/devices/${encodeURIComponent(device.friendlyName)}/set`, updates)
-      );
+      await capabilityDevicesApi.sendCommand(deviceId, toCapabilityCommand(updates));
       setDevices((prev) =>
         prev.map((d) =>
           d.ieeeAddress === device.ieeeAddress
@@ -317,8 +352,8 @@ export default function ZigbeeDevices() {
             : d
         )
       );
-    } catch {
-      setNotification({ type: 'error', text: t('commandError') });
+    } catch (err) {
+      setNotification({ type: 'error', text: apiErrorMessage(err, t('commandError')) });
     }
   };
 
@@ -397,7 +432,7 @@ export default function ZigbeeDevices() {
                   </Grid>
                 </>
               )}
-              <Grid item xs={12} sm="auto" sx={{ ml: { sm: 'auto' } }}>
+              {isAdmin && <Grid item xs={12} sm="auto" sx={{ ml: { sm: 'auto' } }}>
                 <Box display="flex" alignItems="center" gap={1}>
                   <Typography variant="body2" color="text.secondary">{t('pairing.label')}</Typography>
                   {PERMIT_JOIN_DURATIONS.map((d) => (
@@ -420,7 +455,7 @@ export default function ZigbeeDevices() {
                     </Button>
                   )}
                 </Box>
-              </Grid>
+              </Grid>}
             </Grid>
           </CardContent>
         </Card>
@@ -439,8 +474,8 @@ export default function ZigbeeDevices() {
               <Grid item xs={12} sm={6} md={4} lg={3} key={device.ieeeAddress}>
                 <DeviceCard
                   device={device}
-                  onRename={(d) => { setRenameTarget(d); setRenameValue(d.friendlyName); }}
-                  onRemove={setRemoveTarget}
+                  onRename={isAdmin ? (d) => { setRenameTarget(d); setRenameValue(d.friendlyName); } : undefined}
+                  onRemove={isAdmin ? setRemoveTarget : undefined}
                   onControl={handleDeviceControl}
                 />
               </Grid>

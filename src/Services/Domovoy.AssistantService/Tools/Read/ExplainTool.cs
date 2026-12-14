@@ -45,7 +45,7 @@ public sealed class ExplainTool : HouseToolBase
 
     public override async Task<ToolAnswer> InvokeAsync(ToolCall call, CancellationToken ct)
     {
-        var house = await _kit.House.GetFreshAsync(ct);
+        var house = await _kit.HouseForAsync(call.Caller, ct);
         var resolution = Resolver.Resolve(call.Args.Target(), house, call.Caller);
         if (!resolution.Ok) return ToolAnswer.From(resolution);
         if (resolution.Devices.Count > 1)

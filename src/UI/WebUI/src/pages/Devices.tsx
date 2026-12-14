@@ -10,7 +10,7 @@ import {
 } from '@mui/material';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import CategoryRoundedIcon from '@mui/icons-material/CategoryRounded';
-import { isServiceDevice } from '../api/capabilityDevices';
+import { isServiceDevice, type CapabilityDevice } from '../api/capabilityDevices';
 import { mlApi, ArchetypeDisagreement } from '../api/ml';
 import type { Dashboard } from '../api/dashboards';
 import DeviceDetailDrawer from '../components/devices/DeviceDetailDrawer';
@@ -39,6 +39,9 @@ export default function Devices() {
     zoneName, handleCommand, handleAssignZone, handleSetAlias, handleSetArchetype, renameDialog,
   } = useDeviceCollection();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Стабильная ссылка: плитки (memo) не перерисовываются из-за нового onOpen на каждом рендере страницы,
+  // а страница перерисовывается на каждое живое событие SignalR.
+  const openDevice = useCallback((d: CapabilityDevice) => setSelectedId(d.id), []);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editorTarget, setEditorTarget] = useState<Dashboard | null>(null);
   // ML device-type review (Epic 2D, lives here since 2P): run the classifier, list disagreements.
@@ -197,7 +200,7 @@ export default function Devices() {
               <CustomDashboardTab
                 dashboard={activeDashboard}
                 devices={devices}
-                onOpen={(d) => setSelectedId(d.id)}
+                onOpen={openDevice}
                 onCommand={handleCommand}
                 onEdit={() => openEditor(activeDashboard)}
               />
@@ -206,7 +209,7 @@ export default function Devices() {
                 category={activeSphere}
                 devices={homeDevices}
                 zoneName={zoneName}
-                onOpen={(d) => setSelectedId(d.id)}
+                onOpen={openDevice}
                 onCommand={handleCommand}
               />
             ) : (
@@ -214,12 +217,12 @@ export default function Devices() {
                 devices={homeDevices}
                 zoneName={zoneName}
                 loading={loading}
-                onOpen={(d) => setSelectedId(d.id)}
+                onOpen={openDevice}
                 onCommand={handleCommand}
               />
             )}
           </Box>
-          <DomovoyRail devices={devices} />
+          <DomovoyRail />
         </Box>
       </Box>
 

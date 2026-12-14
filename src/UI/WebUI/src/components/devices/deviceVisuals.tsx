@@ -38,6 +38,7 @@ import DevicesOtherRoundedIcon from '@mui/icons-material/DevicesOtherRounded';
 import i18n from 'i18next';
 import type { Capability, CapabilityDevice } from '../../api/capabilityDevices';
 import { effectiveArchetype } from '../../api/capabilityDevices';
+import { formatValue } from '../../i18n/format';
 
 const t = (key: string, options?: Record<string, unknown>) => i18n.t(`devices:${key}`, options ?? {});
 
@@ -159,11 +160,7 @@ export function primaryCapability(device: CapabilityDevice): Capability | undefi
   return device.capabilities[0];
 }
 
-const fmtNum = (v: unknown, unit?: string | null) => {
-  const n = asNum(v);
-  const rounded = Math.round(n * 10) / 10;
-  return `${rounded}${unit ? ` ${unit}` : ''}`;
-};
+const fmtNum = (v: unknown, unit?: string | null) => formatValue(asNum(v), { unit: unit ?? null });
 
 export interface DeviceVisual {
   category: DeviceCategory;
@@ -250,7 +247,7 @@ function sensorHeadline(device: CapabilityDevice, state: Record<string, unknown>
   if ('clock' in state) return String(state.clock);
   if ('day_of_week' in state) return String(state.day_of_week);
   const prim = primaryCapability(device);
-  if (prim && prim.id in state) return String(state[prim.id]);
+  if (prim && prim.id in state) return formatValue(state[prim.id]);
   return '—';
 }
 
@@ -268,8 +265,10 @@ export function capabilityIconForCategory(category: DeviceCategory): SvgIconComp
 
 /** Human-readable value for one capability (used in the detail drawer rows). */
 export function formatCapabilityValue(cap: Capability, value: unknown): string {
-  if (value === undefined || value === null || value === '') return '—';
-  if (cap.kind === 'Boolean') return asBool(value) ? t('value.yes') : t('value.no');
+  if (value === undefined || value === null || value === '') return formatValue(value);
+  if (cap.kind === 'Boolean') {
+    return formatValue(asBool(value), { trueKey: 'devices:value.yes', falseKey: 'devices:value.no' });
+  }
   if (cap.kind === 'Number') return fmtNum(value, cap.unit);
-  return String(value);
+  return formatValue(value);
 }

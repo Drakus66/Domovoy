@@ -249,7 +249,7 @@ public static class EspHomeCodec
                 var cap = WellKnownCapabilities.OnOff(writable: commandTopic is not null);
                 return One(new EspChannel(
                     CapabilityIds.OnOff, cap, stateTopic, commandTopic,
-                    p => DecodeBool(p, on, off), commandTopic is null ? null : v => ToBool(v) ? on : off));
+                    p => DecodeBool(p, on, off), commandTopic is null ? null : v => EncodeSwitch(v, on, off)));
             }
 
             case "light":
@@ -291,7 +291,7 @@ public static class EspHomeCodec
                 return One(new EspChannel(
                     capId, cap, stateTopic, commandTopic,
                     p => string.IsNullOrEmpty(p) ? null : p,
-                    commandTopic is null ? null : v => v?.ToString()));
+                    commandTopic is null ? null : v => CapabilityValue.AsString(v)));
             }
 
             case "lock":
@@ -301,7 +301,7 @@ public static class EspHomeCodec
                 var cap = WellKnownCapabilities.Lock(writable: commandTopic is not null);
                 return One(new EspChannel(
                     CapabilityIds.Lock, cap, stateTopic, commandTopic,
-                    DecodeLock, commandTopic is null ? null : v => ToBool(v) ? payloadLock : payloadUnlock));
+                    DecodeLock, commandTopic is null ? null : v => EncodeSwitch(v, payloadLock, payloadUnlock)));
             }
 
             case "valve":
@@ -334,7 +334,7 @@ public static class EspHomeCodec
                 var cap = WellKnownCapabilities.Text(capId, writable: commandTopic is not null);
                 return One(new EspChannel(
                     capId, cap, stateTopic, commandTopic, p => p,
-                    commandTopic is null ? null : v => v?.ToString() ?? ""));
+                    commandTopic is null ? null : v => CapabilityValue.AsString(v) ?? ""));
             }
 
             default:
@@ -354,7 +354,7 @@ public static class EspHomeCodec
         var onOff = WellKnownCapabilities.OnOff(writable: commandTopic is not null);
         channels.Add(new EspChannel(
             CapabilityIds.OnOff, onOff, stateTopic, commandTopic,
-            p => DecodeBool(p, on, off), commandTopic is null ? null : v => ToBool(v) ? on : off));
+            p => DecodeBool(p, on, off), commandTopic is null ? null : v => EncodeSwitch(v, on, off)));
 
         var briState = Str(cfg, "brightness_state_topic", "bri_stat_t");
         var briCommand = Str(cfg, "brightness_command_topic", "bri_cmd_t");
@@ -381,7 +381,7 @@ public static class EspHomeCodec
         channels.Add(new EspChannel(
             CapabilityIds.OnOff, onOff, stateTopic, commandTopic,
             DecodeJsonState,
-            commandTopic is null ? null : v => ToBool(v) ? "{\"state\":\"ON\"}" : "{\"state\":\"OFF\"}"));
+            commandTopic is null ? null : v => EncodeSwitch(v, "{\"state\":\"ON\"}", "{\"state\":\"OFF\"}")));
 
         if (Flag(cfg, "brightness", "bri"))
         {
@@ -411,7 +411,7 @@ public static class EspHomeCodec
         channels.Add(new EspChannel(
             CapabilityIds.OnOff, onOff, stateTopic, commandTopic,
             p => DecodeCoverState(p, stateOpen, stateClosed),
-            commandTopic is null ? null : v => ToBool(v) ? payloadOpen : payloadClose));
+            commandTopic is null ? null : v => EncodeSwitch(v, payloadOpen, payloadClose)));
 
         var posState = Str(cfg, "position_topic", "pos_t");
         var posCommand = Str(cfg, "set_position_topic", "set_pos_t");
@@ -450,7 +450,7 @@ public static class EspHomeCodec
         return One(new EspChannel(
             CapabilityIds.OnOff, onOff, stateTopic, commandTopic,
             p => DecodeCoverState(JsonField(p, "state") ?? p, stateOpen, stateClosed),
-            commandTopic is null ? null : v => ToBool(v) ? payloadOpen : payloadClose));
+            commandTopic is null ? null : v => EncodeSwitch(v, payloadOpen, payloadClose)));
     }
 
     // Climate (thermostat): a writable temperature_setpoint, a read current-temperature, and an hvac mode enum.
@@ -487,7 +487,7 @@ public static class EspHomeCodec
             channels.Add(new EspChannel(
                 CapabilityIds.HvacMode, cap, modeState, modeCommand,
                 p => string.IsNullOrEmpty(p) ? null : p,
-                modeCommand is null ? null : v => v?.ToString()));
+                modeCommand is null ? null : v => CapabilityValue.AsString(v)));
         }
 
         return channels;
@@ -503,7 +503,7 @@ public static class EspHomeCodec
         var onOff = WellKnownCapabilities.OnOff(writable: commandTopic is not null);
         channels.Add(new EspChannel(
             CapabilityIds.OnOff, onOff, stateTopic, commandTopic,
-            p => DecodeBool(p, on, off), commandTopic is null ? null : v => ToBool(v) ? on : off));
+            p => DecodeBool(p, on, off), commandTopic is null ? null : v => EncodeSwitch(v, on, off)));
 
         var pctState = Str(cfg, "percentage_state_topic", "pct_stat_t");
         var pctCommand = Str(cfg, "percentage_command_topic", "pct_cmd_t");
@@ -636,7 +636,7 @@ public static class EspHomeCodec
         var p = payload.Trim();
         if (string.Equals(p, on, StringComparison.OrdinalIgnoreCase)) return true;
         if (string.Equals(p, off, StringComparison.OrdinalIgnoreCase)) return false;
-        return ParseBoolish(p);
+        return CapabilityValue.AsBool(p);
     }
 
     private static object? DecodeLock(string payload)
@@ -660,7 +660,7 @@ public static class EspHomeCodec
         {
             "OPEN" or "OPENING" => true,
             "CLOSED" or "CLOSING" => false,
-            _ => ParseBoolish(p),
+            _ => CapabilityValue.AsBool(p),
         };
     }
 
@@ -681,8 +681,10 @@ public static class EspHomeCodec
         };
     }
 
-    private static string EncodeValvePosition(object? v, double openAt, double closedAt) =>
-        Math.Round(closedAt + Clamp(ToDouble(v), 0, 100) / 100.0 * (openAt - closedAt)).ToString(CultureInfo.InvariantCulture);
+    private static string? EncodeValvePosition(object? v, double openAt, double closedAt) =>
+        CapabilityValue.AsNumber(v) is { } percent
+            ? Math.Round(closedAt + Clamp(percent, 0, 100) / 100.0 * (openAt - closedAt)).ToString(CultureInfo.InvariantCulture)
+            : null;
 
     /// <summary>A string/number field of a JSON-object payload, or null when the payload is not such an object.</summary>
     // ── value_template ───────────────────────────────────────────────────────────────────────────
@@ -733,6 +735,7 @@ public static class EspHomeCodec
                 };
                 if (node is null) return null; // the field is absent from this message
             }
+            if (node is null) return null; // the payload itself is JSON null
             return node is JsonValue v && v.TryGetValue<string>(out var s) ? s : node.ToJsonString();
         };
     }
@@ -796,9 +799,10 @@ public static class EspHomeCodec
     }
 
     // JSON-schema light brightness command: a partial JSON object (state ON implied by a non-zero brightness).
-    private static string EncodeJsonBrightness(object? v, double scale)
+    private static string? EncodeJsonBrightness(object? v, double scale)
     {
-        var scaled = (int)Math.Round(Clamp(ToDouble(v), 0, 100) / 100.0 * scale);
+        if (CapabilityValue.AsNumber(v) is not { } percent) return null;
+        var scaled = (int)Math.Round(Clamp(percent, 0, 100) / 100.0 * scale);
         return $"{{\"state\":\"ON\",\"brightness\":{scaled.ToString(CultureInfo.InvariantCulture)}}}";
     }
 
@@ -807,37 +811,22 @@ public static class EspHomeCodec
             ? (object)(int)Math.Round(Clamp(raw, 0, scale) / scale * 100.0)
             : null;
 
-    private static string EncodeScaled(object? v, double scale) =>
-        ((int)Math.Round(Clamp(ToDouble(v), 0, 100) / 100.0 * scale)).ToString(CultureInfo.InvariantCulture);
+    // Command values come in any shape (a JsonElement after the bus, a CLR value in process) and are read through
+    // CapabilityValue. A value that is not a number / says neither on nor off encodes to null — the adapter then
+    // sends nothing rather than a made-up "OFF" or 0.
+    private static string? EncodeScaled(object? v, double scale) =>
+        CapabilityValue.AsNumber(v) is { } percent
+            ? ((int)Math.Round(Clamp(percent, 0, 100) / 100.0 * scale)).ToString(CultureInfo.InvariantCulture)
+            : null;
 
-    private static string EncodeNumber(object? v) => ToDouble(v).ToString(CultureInfo.InvariantCulture);
+    private static string? EncodeNumber(object? v) =>
+        CapabilityValue.AsNumber(v)?.ToString(CultureInfo.InvariantCulture);
 
-    private static object? ParseBoolish(string? s) => s?.ToUpperInvariant() switch
+    private static string? EncodeSwitch(object? v, string on, string off) => CapabilityValue.AsBool(v) switch
     {
-        "ON" or "TRUE" or "OPEN" or "DETECTED" or "YES" or "1" => true,
-        "OFF" or "FALSE" or "CLOSED" or "CLEAR" or "NO" or "0" => false,
-        _ => null,
-    };
-
-    private static bool ToBool(object? v) => v switch
-    {
-        bool b => b,
-        string s => s.Equals("ON", StringComparison.OrdinalIgnoreCase)
-                    || s.Equals("TRUE", StringComparison.OrdinalIgnoreCase)
-                    || s.Equals("LOCK", StringComparison.OrdinalIgnoreCase),
-        double d => d != 0,
-        int i => i != 0,
-        _ => false,
-    };
-
-    private static double ToDouble(object? v) => v switch
-    {
-        double d => d,
-        float f => f,
-        int i => i,
-        long l => l,
-        string s when double.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out var r) => r,
-        _ => 0,
+        true => on,
+        false => off,
+        null => null,
     };
 
     private static double Clamp(double value, double lo, double hi) => Math.Max(lo, Math.Min(hi, value));

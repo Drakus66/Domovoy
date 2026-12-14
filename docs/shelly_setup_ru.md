@@ -11,7 +11,8 @@ Gen1 (Shelly 1, 2.5, EM первого поколения) не поддержи
 
 ## Что нужно
 
-- Брокер устройств Домового — MQTT-плагин RabbitMQ, порт 1883, тот же логин и пароль, что у ESPHome.
+- Брокер устройств Домового — MQTT-плагин RabbitMQ, порт 1883, учётка устройств (`MQTT_DEVICE_USER` /
+  `MQTT_DEVICE_PASSWORD` из `.env`) — та же, что у ESPHome и Zigbee2MQTT.
 - Плагин Shelly в состоянии «Работает» на странице `/plugins`. Он ставится вместе с супервизором
   плагинов; если владелец его удалил, вернуть можно установкой архива с плагином.
 
@@ -23,7 +24,7 @@ Gen1 (Shelly 1, 2.5, EM первого поколения) не поддержи
 |---|---|
 | Enable MQTT | включено |
 | Server | `<адрес сервера Домового>:1883` |
-| Username / Password | логин и пароль брокера (`RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS` из `.env`) |
+| Username / Password | учётка устройств: `MQTT_DEVICE_USER` / `MQTT_DEVICE_PASSWORD` из `.env` (пока они не заданы — `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS`; перенос — [runbook, §1a](runbook.md#1a-учётка-mqtt-для-устройств)) |
 | Client ID, MQTT prefix | оставить по умолчанию (id устройства); свой префикс допустим, до двух уровней (`дом/кухня`) |
 | RPC status notifications over MQTT | **включено** — по нему идёт состояние |
 | Generic status update over MQTT | не нужно |

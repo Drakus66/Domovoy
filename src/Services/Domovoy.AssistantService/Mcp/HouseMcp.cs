@@ -5,9 +5,12 @@
 using System.Text.Json;
 
 using Domovoy.Access;
+using Domovoy.AssistantService.Configuration;
 using Domovoy.AssistantService.Tokens;
 using Domovoy.AssistantService.Tools;
 using Domovoy.Common;
+
+using Microsoft.Extensions.Options;
 
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -35,6 +38,7 @@ public static class HouseMcp
     public static IServiceCollection AddHouseMcp(this IServiceCollection services)
     {
         services.AddHttpContextAccessor();
+        services.AddSingleton(sp => new HostGuard(sp.GetRequiredService<IOptions<AssistantOptions>>().Value));
         services
             .AddMcpServer(options =>
             {
@@ -63,10 +67,12 @@ public static class HouseMcp
                 return;
             }
 
-            // DNS-rebinding guard the MCP transport asks for: a browser page from another origin is refused.
-            if (http.Request.Headers.Origin.FirstOrDefault() is { Length: > 0 } origin
-                && !(Uri.TryCreate(origin, UriKind.Absolute, out var originUri)
-                     && string.Equals(originUri.Authority, http.Request.Host.Value, StringComparison.OrdinalIgnoreCase)))
+            // DNS-rebinding guard the MCP transport asks for (HostGuard): only names the house is known by, and a
+            // browser page only from such a name and from the very address it calls.
+            var guard = http.RequestServices.GetRequiredService<HostGuard>();
+            if (!guard.Allows(http.Request.Host.Host)
+                || (http.Request.Headers.Origin.FirstOrDefault() is { Length: > 0 } origin
+                    && !guard.AllowsOrigin(origin, http.Request.Host)))
             {
                 http.Response.StatusCode = StatusCodes.Status403Forbidden;
                 return;

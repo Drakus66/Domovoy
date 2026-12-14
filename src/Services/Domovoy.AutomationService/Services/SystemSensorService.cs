@@ -86,11 +86,13 @@ public sealed class SystemSensorService : BackgroundService
     private readonly HomeModeState _mode;
     private readonly PowerSourceState _powerSource;
     private readonly DbGatewayClient _db;
+    private readonly DeviceCommandRouter _commands;
     private readonly ILogger<SystemSensorService> _logger;
 
     public SystemSensorService(
         IMessageBus bus, SunCalculator sun, SiteContext site, CalendarContext calendar,
-        HomeModeState mode, PowerSourceState powerSource, DbGatewayClient db, ILogger<SystemSensorService> logger)
+        HomeModeState mode, PowerSourceState powerSource, DbGatewayClient db, DeviceCommandRouter commands,
+        ILogger<SystemSensorService> logger)
     {
         _bus = bus;
         _sun = sun;
@@ -99,6 +101,7 @@ public sealed class SystemSensorService : BackgroundService
         _mode = mode;
         _powerSource = powerSource;
         _db = db;
+        _commands = commands;
         _logger = logger;
     }
 
@@ -111,21 +114,11 @@ public sealed class SystemSensorService : BackgroundService
         await AnnounceAsync(PowerDeviceId, "Power", "system/power", PowerCapabilities, stoppingToken);
 
         // Commands aimed at the Home device retarget the home mode (the device→mode bridge).
-        await _bus.SubscribeAsync<Envelope<DeviceCommandV1>>(
-            "automation-home-mode-commands",
-            BusTopology.CommandsExchange,
-            BusTopology.DeviceCommandKey,
-            env => HandleHomeCommand(env, stoppingToken),
-            stoppingToken);
+        _commands.Register(HomeDeviceId, HandleHomeCommand);
 
         // Commands aimed at the Power device update the live power-source signal (Epic 3C-LM) — no
         // DbGateway round-trip, so the ack (republished state) is immediate.
-        await _bus.SubscribeAsync<Envelope<DeviceCommandV1>>(
-            "automation-power-source-commands",
-            BusTopology.CommandsExchange,
-            BusTopology.DeviceCommandKey,
-            env => HandlePowerCommand(env, stoppingToken),
-            stoppingToken);
+        _commands.Register(PowerDeviceId, HandlePowerCommand);
 
         // The mode changes rarely; push the Home device's state immediately on a change so blocks
         // reading it (e.g. a presence governor's manual-mode guard) don't wait out the 1-min tick.
@@ -172,7 +165,7 @@ public sealed class SystemSensorService : BackgroundService
         if (cmd is null || cmd.DeviceId != HomeDeviceId) return;
         if (!cmd.Set.TryGetValue(CapabilityIds.HomeMode, out var raw)) return;
 
-        var mode = raw?.ToString()?.Trim();
+        var mode = CapabilityValue.AsString(raw)?.Trim();
         if (string.IsNullOrEmpty(mode)) return;
 
         var source = string.IsNullOrEmpty(envelope.Source) ? ModeChangeSources.User : envelope.Source;
@@ -195,7 +188,7 @@ public sealed class SystemSensorService : BackgroundService
         if (cmd is null || cmd.DeviceId != PowerDeviceId) return;
         if (!cmd.Set.TryGetValue(CapabilityIds.PowerSource, out var raw)) return;
 
-        var source = raw?.ToString()?.Trim();
+        var source = CapabilityValue.AsString(raw)?.Trim();
         if (string.IsNullOrEmpty(source)) return;
 
         _powerSource.Set(source);
@@ -237,7 +230,8 @@ public sealed class SystemSensorService : BackgroundService
     public SunSnapshot ComputeSun(DateTimeOffset nowUtc)
     {
         var (elevation, azimuth) = _sun.Position(nowUtc);
-        var (sunrise, sunset) = _sun.ForDate(nowUtc.UtcDateTime);
+        // Today's sunrise/sunset at the site — the local date, not the UTC one (they differ far from Greenwich).
+        var (sunrise, sunset) = _sun.ForDate(DateOnly.FromDateTime(LocalNow(nowUtc).DateTime));
         return new SunSnapshot(
             Elevation: Math.Round(elevation, 1),
             Azimuth: Math.Round(azimuth, 1),
@@ -260,34 +254,15 @@ public sealed class SystemSensorService : BackgroundService
     private Task AnnounceSunAsync(CancellationToken ct) =>
         AnnounceAsync(SunDeviceId, "Sun", "system/sun", SunCapabilities, ct);
 
-    private async Task PublishStateAsync(Guid deviceId, string tag, IReadOnlyDictionary<string, object?> state, CancellationToken ct)
-    {
-        var envelope = Envelope<DeviceStateReportV1>.Create(
-            MessageTypes.DeviceState,
-            source: $"{Source.ToLowerInvariant()}:{tag}",
-            data: new DeviceStateReportV1(deviceId, state),
-            subject: deviceId.ToString());
-        await _bus.PublishAsync(BusTopology.StateExchange, BusTopology.DeviceStateUpdatedKey, envelope, ct);
-    }
+    private Task PublishStateAsync(Guid deviceId, string tag, IReadOnlyDictionary<string, object?> state, CancellationToken ct) =>
+        _bus.PublishStateAsync(deviceId, $"{Source.ToLowerInvariant()}:{tag}", state, ct);
 
     private async Task AnnounceAsync(Guid deviceId, string name, string model, Capability[] capabilities, CancellationToken ct)
     {
         var hardwareId = model.StartsWith("system/", StringComparison.Ordinal) ? model["system/".Length..] : name.ToLowerInvariant();
-        var descriptor = new DeviceDescriptor(
-            Id: deviceId,
-            Name: name,
-            ZoneId: Guid.Empty,
-            Identity: new DeviceIdentity(Source, hardwareId),
-            Capabilities: capabilities,
-            Manufacturer: "Domovoy",
-            Model: model);
-
-        var envelope = Envelope<DeviceDiscoveredV1>.Create(
-            MessageTypes.DeviceDiscovered,
-            source: $"{Source.ToLowerInvariant()}:{hardwareId}",
-            data: new DeviceDiscoveredV1(descriptor),
-            subject: deviceId.ToString());
-        await _bus.PublishAsync(BusTopology.DiscoveryExchange, BusTopology.DeviceDiscoveredKey, envelope, ct);
+        await _bus.AnnounceAsync(
+            VirtualDevices.Describe(deviceId, name, Source, hardwareId, capabilities, model),
+            $"{Source.ToLowerInvariant()}:{hardwareId}", ct);
         _logger.LogInformation("Announced system {Name} sensor as device {DeviceId}", name, deviceId);
     }
 

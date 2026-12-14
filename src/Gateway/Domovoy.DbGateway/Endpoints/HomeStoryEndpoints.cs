@@ -3,8 +3,8 @@
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
 using System.Globalization;
-using System.Text.Json;
 
+using Domovoy.Contracts.Capabilities;
 using Domovoy.Contracts.Devices;
 using Domovoy.Contracts.Narrative;
 using Domovoy.DbGateway.Models;
@@ -58,19 +58,12 @@ public static class HomeStoryEndpoints
             var hi = to?.ToUniversalTime() ?? DateTime.UtcNow;
             var lo = from?.ToUniversalTime() ?? hi - DefaultWindow;
             var take = Math.Clamp(limit ?? DefaultLimit, 1, MaxLimit);
-            try
-            {
-                var b = Builders<HomeStoryEntry>.Filter;
-                var entries = await db.GetCollection<HomeStoryEntry>(Collection)
-                    .Find(b.And(b.Gte(x => x.Date, lo), b.Lte(x => x.Date, hi)))
-                    .SortByDescending(x => x.Date).Limit(take).ToListAsync();
-                return Results.Ok(entries);
-            }
-            catch
-            {
-                // Collection may not exist yet (builder hasn't run) — the feed is simply empty.
-                return Results.Ok(Array.Empty<HomeStoryEntry>());
-            }
+            // A collection the builder has not written yet reads as empty — no special case needed.
+            var b = Builders<HomeStoryEntry>.Filter;
+            var entries = await db.GetCollection<HomeStoryEntry>(Collection)
+                .Find(b.And(b.Gte(x => x.Date, lo), b.Lte(x => x.Date, hi)))
+                .SortByDescending(x => x.Date).Limit(take).ToListAsync();
+            return Results.Ok(entries);
         });
 
         // POST /api/home-story/preview — on-the-fly render (Epic 2N Phase 0).
@@ -148,7 +141,7 @@ public static class HomeStoryEndpoints
 
         if (!string.IsNullOrEmpty(pb.DeviceId))
         {
-            var dev = await db.GetCollection<CapabilityDeviceDocument>("capability_devices")
+            var dev = await db.GetCollection<CapabilityDeviceDocument>(CapabilityDeviceEndpoints.Collection)
                 .Find(d => d.Id == pb.DeviceId).FirstOrDefaultAsync(ct);
             if (dev is not null)
             {
@@ -160,7 +153,7 @@ public static class HomeStoryEndpoints
 
         if (!string.IsNullOrEmpty(zoneId) && (zoneName is null || zoneKind is null))
         {
-            var zone = await db.GetCollection<Zone>("zones").Find(z => z.Id == zoneId).FirstOrDefaultAsync(ct);
+            var zone = await db.GetCollection<Zone>(ZoneEndpoints.Collection).Find(z => z.Id == zoneId).FirstOrDefaultAsync(ct);
             if (zone is not null)
             {
                 zoneName ??= zone.Name;
@@ -169,8 +162,9 @@ public static class HomeStoryEndpoints
         }
 
         archetype ??= DeviceArchetypes.Unknown;
-        var oldValue = Normalize(pb.OldValue);
-        var newValue = Normalize(pb.NewValue);
+        // A JSON-bound value (JsonElement) as the plain value the resolvers understand.
+        var oldValue = CapabilityValue.Normalize(pb.OldValue);
+        var newValue = CapabilityValue.Normalize(pb.NewValue);
 
         return new Beat
         {
@@ -193,18 +187,4 @@ public static class HomeStoryEndpoints
         };
     }
 
-    /// <summary>Coerce a JSON-bound value (JsonElement) to a plain primitive the resolvers understand.</summary>
-    private static object? Normalize(object? v) => v switch
-    {
-        JsonElement je => je.ValueKind switch
-        {
-            JsonValueKind.True => true,
-            JsonValueKind.False => false,
-            JsonValueKind.Number => je.TryGetDouble(out var d) ? d : je.GetRawText(),
-            JsonValueKind.String => je.GetString(),
-            JsonValueKind.Null or JsonValueKind.Undefined => null,
-            _ => je.GetRawText(),
-        },
-        _ => v,
-    };
 }

@@ -83,14 +83,14 @@ internal sealed class ShellyBridge : BackgroundService
 
         _mqttOptions = BuildMqttOptions();
         _mqtt = new MqttClientFactory().CreateMqttClient();
+        // Разбор — вне потока клиента MQTT, но по порядку: ответ RPC разбирается сразу (его ждёт обработчик),
+        // остальное — одним потребителем, иначе быстрые «вкл → выкл» уходили бы в шину перепутанными.
+        var inbox = new ShellyInbox(
+            topic => ShellyTopics.Classify(topic, RpcSource, out _) == ShellyTopics.Kind.RpcResponse,
+            HandleMqttAsync);
+        _ = inbox.RunAsync(stoppingToken);
         _mqtt.ApplicationMessageReceivedAsync += args =>
-        {
-            var topic = args.ApplicationMessage.Topic;
-            var payload = args.ApplicationMessage.ConvertPayloadToString() ?? string.Empty;
-            // Разбор — вне потока клиента MQTT: ответ RPC, которого ждёт обработчик, иначе не дошёл бы.
-            _ = Task.Run(() => HandleMqttAsync(topic, payload), stoppingToken);
-            return Task.CompletedTask;
-        };
+            inbox.PostAsync(args.ApplicationMessage.Topic, args.ApplicationMessage.ConvertPayloadToString() ?? string.Empty);
         _mqtt.DisconnectedAsync += OnDisconnectedAsync;
 
         if (!await ConnectAsync(stoppingToken)) return;

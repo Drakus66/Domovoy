@@ -13,6 +13,7 @@ using Domovoy.Contracts.Native;
 using Domovoy.MessageBus;
 
 using MQTTnet;
+using MQTTnet.Exceptions;
 
 namespace Domovoy.Connectivity.Adapters;
 
@@ -46,6 +47,15 @@ public class DomovoyNativeAdapter : IProtocolAdapter
     // (MQTT permits one will per connection, so the board wills its hub topic, not each device.)
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _hwIdsByHub = new();
 
+    /// <summary>
+    /// Least time between two discover requests caused by commands to unknown devices. The request reaches every
+    /// board and each re-announces all its devices, so it must not follow every command to another adapter's device.
+    /// </summary>
+    internal static readonly TimeSpan DiscoverMinInterval = TimeSpan.FromSeconds(60);
+
+    // Environment.TickCount64 of the last discover request (start, reconnect or throttled).
+    private long _lastDiscoverAt;
+
     public string Name => NativeProtocol.AdapterSource;
 
     public DomovoyNativeAdapter(
@@ -70,19 +80,17 @@ public class DomovoyNativeAdapter : IProtocolAdapter
             HandleCapabilityCommandAsync,
             token);
 
-        // Ask all live devices to re-announce so we relearn deviceId→hardwareId after a (re)start.
-        // RabbitMQ's MQTT plugin does not redeliver retained announces to our wildcard subscription,
-        // so without this prompt commands to already-connected devices would be silently undeliverable.
-        await _mqttClient.PublishAsync(new MqttApplicationMessageBuilder()
-            .WithTopic(NativeProtocol.DiscoverTopic)
-            .Build(), token);
-
         _logger.LogInformation("DomovoyNativeAdapter started (protocol root '{Root}/'), discovery requested", NativeProtocol.Root);
     }
 
     public Task StopAsync(CancellationToken token) => Task.CompletedTask;
 
-    /// <summary>(Re)subscribes the native MQTT topics; re-run on every reconnect (clean session loses subs).</summary>
+    /// <summary>
+    /// (Re)subscribes the native MQTT topics — re-run on every reconnect (clean session loses subs) — and asks all
+    /// live devices to re-announce, so we relearn deviceId→hardwareId after a (re)start or a lost link. RabbitMQ's
+    /// MQTT plugin does not redeliver retained announces to our wildcard subscription, so without this prompt
+    /// commands to already-connected devices would be silently undeliverable.
+    /// </summary>
     public async Task SubscribeAsync(IMqttClient mqttClient, CancellationToken token)
     {
         var options = new MqttClientSubscribeOptionsBuilder()
@@ -92,6 +100,11 @@ public class DomovoyNativeAdapter : IProtocolAdapter
             .WithTopicFilter(NativeProtocol.HubStatusFilter)
             .Build();
         await mqttClient.SubscribeAsync(options, token);
+
+        Interlocked.Exchange(ref _lastDiscoverAt, Environment.TickCount64);
+        await mqttClient.PublishAsync(new MqttApplicationMessageBuilder()
+            .WithTopic(NativeProtocol.DiscoverTopic)
+            .Build(), token);
     }
 
     public bool CanHandleTopic(string topic) =>
@@ -233,23 +246,42 @@ public class DomovoyNativeAdapter : IProtocolAdapter
         if (command is null || _mqttClient is null) return;
         if (!_hwIdByDeviceId.TryGetValue(command.DeviceId, out var hwId))
         {
-            // Either the device belongs to another adapter, or we have not seen its announce yet
-            // (e.g. it connected before us and RabbitMQ withheld the retained announce). Re-request
-            // discovery so a live device re-announces and the next command can be routed.
-            _logger.LogWarning("Native command for unknown device {DeviceId} dropped; requesting re-announce", command.DeviceId);
-            await _mqttClient.PublishAsync(new MqttApplicationMessageBuilder()
-                .WithTopic(NativeProtocol.DiscoverTopic)
-                .Build());
+            // Every adapter gets every command, so this is nearly always another adapter's device — not ours to
+            // warn about. Rarely it is a native device whose announce we have not seen (it connected before us and
+            // RabbitMQ withheld the retained announce): a discover request makes live devices re-announce. It goes
+            // to every board, so at most once per DiscoverMinInterval, not on each command to a Zigbee lamp.
+            _logger.LogDebug("Command for {DeviceId} ignored: not a known native device", command.DeviceId);
+            await RequestDiscoverThrottledAsync();
             return;
         }
 
         var json = JsonSerializer.Serialize(command.Set);
-        await _mqttClient.PublishAsync(new MqttApplicationMessageBuilder()
-            .WithTopic(NativeProtocol.SetTopic(hwId))
-            .WithPayload(json)
-            .Build());
+        var message = new MqttApplicationMessageBuilder().WithTopic(NativeProtocol.SetTopic(hwId)).WithPayload(json).Build();
+        if (!await _mqttClient.TryPublishCommandAsync(message, _logger, Name, command.DeviceId.ToString())) return;
 
         _logger.LogInformation("Native command for {DeviceId} → {Topic}", command.DeviceId, NativeProtocol.SetTopic(hwId));
+    }
+
+    private async Task RequestDiscoverThrottledAsync()
+    {
+        if (_mqttClient is not { IsConnected: true }) return; // the reconnect's SubscribeAsync asks anyway
+
+        var last = Interlocked.Read(ref _lastDiscoverAt);
+        var now = Environment.TickCount64;
+        if (now - last < (long)DiscoverMinInterval.TotalMilliseconds) return;
+        if (Interlocked.CompareExchange(ref _lastDiscoverAt, now, last) != last) return; // another command won
+
+        try
+        {
+            await _mqttClient.PublishAsync(new MqttApplicationMessageBuilder()
+                .WithTopic(NativeProtocol.DiscoverTopic)
+                .Build());
+            _logger.LogInformation("Native: command for an unknown device — asked live devices to re-announce");
+        }
+        catch (MqttCommunicationException ex)
+        {
+            _logger.LogWarning(ex, "Native: re-announce request not sent (MQTT link lost)");
+        }
     }
 
 }

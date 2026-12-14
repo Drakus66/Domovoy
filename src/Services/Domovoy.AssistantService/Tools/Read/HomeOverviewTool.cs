@@ -9,6 +9,7 @@ using Domovoy.AssistantService.Gateway;
 using Domovoy.AssistantService.Resolution;
 using Domovoy.Contracts.Capabilities;
 using Domovoy.Contracts.Devices;
+using Domovoy.Contracts.Home;
 using Domovoy.Contracts.Security;
 
 namespace Domovoy.AssistantService.Tools.Read;
@@ -37,15 +38,25 @@ public sealed class HomeOverviewTool : HouseToolBase
 
     public override async Task<ToolAnswer> InvokeAsync(ToolCall call, CancellationToken ct)
     {
-        var house = await _kit.House.GetFreshAsync(ct);
-        var mode = await _kit.Api.GetModeAsync(ct);
+        // Only what this caller may see: a guest's overview is the rooms they were let into, nothing more.
+        var house = await _kit.HouseForAsync(call.Caller, ct);
         var writer = new AnswerWriter(_kit.Options.OverviewBudgetChars);
 
         var home = house.Devices.Where(ToolKit.IsPersonHome).Select(HouseSnapshot.DisplayName).ToList();
         var equipment = house.Devices.Where(d => !Vocabulary.IsSystemArchetype(d.EffectiveArchetype)).ToList();
         var offline = equipment.Count(d => !d.IsOnline);
 
-        writer.Line($"Режим: {(mode is null ? "неизвестен" : Vocabulary.ModeLabel(mode.Mode))}.");
+        // "Away" says nobody is home as plainly as a presence sensor — the mode is for those who live here.
+        if (ReadAccess.SeesHouseLevel(call.Caller))
+        {
+            var mode = await _kit.Api.GetModeAsync(ct);
+            writer.Line($"Режим: {(mode is null ? "неизвестен" : Vocabulary.ModeLabel(mode.Mode))}.");
+        }
+        else if (!house.IsWholeHouse)
+        {
+            writer.Line("Видны только зоны, открытые этому токену.");
+        }
+
         if (house.Devices.Any(d => string.Equals(d.EffectiveArchetype, DeviceArchetypes.Person, StringComparison.OrdinalIgnoreCase)))
             writer.Line(home.Count == 0 ? "Дома никого." : $"Дома: {string.Join(", ", home)}.");
         writer.Line($"Устройств: {equipment.Count}" + (offline > 0 ? $", не на связи: {offline}." : "."));
@@ -66,7 +77,7 @@ public sealed class HomeOverviewTool : HouseToolBase
         return ToolAnswer.Ok(writer.ToString());
     }
 
-    private static void WriteZone(AnswerWriter writer, HouseSnapshot house, List<DeviceDto> equipment, ZoneDto zone, int depth)
+    private static void WriteZone(AnswerWriter writer, HouseSnapshot house, List<DeviceDto> equipment, ZoneView zone, int depth)
     {
         if (depth > 8) return;
         var own = equipment.Where(d => string.Equals(d.ZoneId, zone.Id, StringComparison.Ordinal)).ToList();
@@ -86,7 +97,7 @@ public sealed class HomeOverviewTool : HouseToolBase
             .OrderByDescending(g => g.Count())
             .Select(g =>
             {
-                var on = g.Count(d => d.TryGetState(CapabilityIds.OnOff, out var v) && v.ValueKind == JsonValueKind.True);
+                var on = g.Count(d => d.TryGetState(CapabilityIds.OnOff, out var v) && CapabilityValue.AsBool(v) == true);
                 var switchable = g.Any(d => d.Capability(CapabilityIds.OnOff)?.Writable == true);
                 return $"{Vocabulary.ArchetypeLabel(g.Key)} {g.Count()}" + (switchable && on > 0 ? $" (вкл {on})" : "");
             })
@@ -104,7 +115,7 @@ public sealed class HomeOverviewTool : HouseToolBase
     {
         var values = devices
             .Where(d => d.IsOnline && d.Capability(capabilityId) is { Writable: false })
-            .Select(d => d.TryGetState(capabilityId, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : (double?)null)
+            .Select(d => d.TryGetState(capabilityId, out var v) && v.ValueKind == JsonValueKind.Number ? CapabilityValue.AsNumber(v) : null)
             .Where(v => v is not null)
             .Select(v => v!.Value)
             .ToList();

@@ -67,13 +67,14 @@ public static class ZoneEndpoints
         {
             if (string.IsNullOrWhiteSpace(input.Name))
                 return Results.BadRequest(new { error = "zone name is required" });
-            if (input.ParentZoneId == id)
-                return Results.BadRequest(new { error = "a zone cannot be its own parent" });
+            var parentId = string.IsNullOrWhiteSpace(input.ParentZoneId) ? null : input.ParentZoneId;
+            if (await ParentErrorAsync(db, id, parentId) is { } parentError)
+                return Results.BadRequest(new { error = parentError });
 
             var update = Builders<Zone>.Update
                 .Set(x => x.Name, input.Name.Trim())
                 .Set(x => x.Description, input.Description)
-                .Set(x => x.ParentZoneId, string.IsNullOrWhiteSpace(input.ParentZoneId) ? null : input.ParentZoneId)
+                .Set(x => x.ParentZoneId, parentId)
                 .Set(x => x.Kind, input.Kind)
                 .Set(x => x.Order, input.Order)
                 .Set(x => x.UpdatedAt, DateTime.UtcNow);
@@ -126,6 +127,23 @@ public static class ZoneEndpoints
             await Zones(db).DeleteOneAsync(x => x.Id == id);
             return Results.NoContent();
         });
+    }
+
+    /// <summary>
+    /// Why <paramref name="parentId"/> cannot become the parent of zone <paramref name="id"/> — the zone itself or
+    /// one of its sub-zones would close a loop (<see cref="ParentLinks"/>); null when it can.
+    /// </summary>
+    public static async Task<string?> ParentErrorAsync(IMongoDatabase db, string id, string? parentId)
+    {
+        if (parentId is null) return null;
+        if (parentId == id) return "a zone cannot be its own parent";
+
+        var links = await Zones(db).Find(FilterDefinition<Zone>.Empty)
+            .Project(x => new { x.Id, x.ParentZoneId }).ToListAsync();
+        var parentOf = links.ToDictionary(x => x.Id, x => x.ParentZoneId, StringComparer.Ordinal);
+        return ParentLinks.WouldCloseLoop(id, parentId, parentOf)
+            ? "a zone cannot be placed inside its own sub-zone"
+            : null;
     }
 
     private static IMongoCollection<Zone> Zones(IMongoDatabase db) =>

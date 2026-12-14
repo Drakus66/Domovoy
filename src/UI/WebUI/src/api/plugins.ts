@@ -127,6 +127,8 @@ export const pluginsApi = {
     return apiClient
       .post<InstallResponse>('/api/plugins/install', form, {
         headers: { 'Content-Type': 'multipart/form-data' },
+        // Extract + start can outlast the default 30 s; a timeout here would just hide the outcome.
+        timeout: 0,
       })
       .then((r) => r.data);
   },

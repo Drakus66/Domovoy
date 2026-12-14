@@ -216,6 +216,14 @@ public class ShellyCodecTests
 
         // Read-only и чужое — без вызовов.
         Assert.Empty(ShellyCodec.EncodeCommand(sw, new Dictionary<string, object?> { [CapabilityIds.Power] = 5 }));
+
+        // Значения приводятся общим CapabilityValue: число 1 и «yes» — тоже «включить», как у адаптеров ядра.
+        call = Assert.Single(ShellyCodec.EncodeCommand(sw, new Dictionary<string, object?>
+            { [CapabilityIds.OnOff] = Json("1") }));
+        Assert.Equal("""{"id":1,"on":true}""", call.Params.ToJsonString());
+        call = Assert.Single(ShellyCodec.EncodeCommand(sw, new Dictionary<string, object?>
+            { [CapabilityIds.OnOff] = "yes" }));
+        Assert.Equal("""{"id":1,"on":true}""", call.Params.ToJsonString());
     }
 
     [Fact]

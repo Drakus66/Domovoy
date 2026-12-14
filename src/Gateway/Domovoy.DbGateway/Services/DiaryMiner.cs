@@ -5,8 +5,10 @@
 using Domovoy.Contracts.Devices;
 using Domovoy.Contracts.Narrative;
 using Domovoy.DbGateway.Models;
+using Domovoy.DbGateway.Serializers;
 using Domovoy.Narrative;
 
+using MongoDB.Bson;
 using MongoDB.Driver;
 
 namespace Domovoy.DbGateway.Services;
@@ -81,12 +83,96 @@ public sealed class DiaryMiner
         return beats;
     }
 
+    /// <summary>
+    /// How often each <c>{archetype}.{capability}.{transition}</c> pattern occurred in the window — the baseline
+    /// the significance scorer compares a day against. Counted by the database: the events are grouped by device,
+    /// capability and value change there (a numeric change only by its direction), so a month of history comes
+    /// back as a few hundred groups rather than every event in full.
+    /// </summary>
+    public async Task<Dictionary<string, int>> PatternCountsAsync(DateTime fromUtc, DateTime toUtc, CancellationToken ct = default)
+    {
+        BsonValue IfNumeric(BsonValue then, BsonValue otherwise) =>
+            new BsonDocument("$cond", new BsonArray { "$num", then, otherwise });
+
+        var pipeline = new[]
+        {
+            new BsonDocument("$match", new BsonDocument
+            {
+                { "Timestamp", new BsonDocument { { "$gte", fromUtc }, { "$lte", toUtc } } },
+                { "Meta.Kind", EventKinds.StateChange },
+            }),
+            new BsonDocument("$project", new BsonDocument
+            {
+                { "_id", 0 },
+                { "d", "$Meta.DeviceId" },
+                { "c", "$CapabilityId" },
+                { "o", "$OldValue" },
+                { "n", "$NewValue" },
+                { "num", new BsonDocument("$and", new BsonArray
+                    { new BsonDocument("$isNumber", "$OldValue"), new BsonDocument("$isNumber", "$NewValue") }) },
+            }),
+            new BsonDocument("$group", new BsonDocument
+            {
+                { "_id", new BsonDocument
+                {
+                    { "d", "$d" },
+                    { "c", "$c" },
+                    { "cmp", IfNumeric(new BsonDocument("$cmp", new BsonArray { "$n", "$o" }), BsonNull.Value) },
+                    { "o", IfNumeric(BsonNull.Value, "$o") },
+                    { "n", IfNumeric(BsonNull.Value, "$n") },
+                } },
+                { "count", new BsonDocument("$sum", 1) },
+            }),
+        };
+
+        var groups = await _db.GetCollection<BsonDocument>(TimeSeriesInitializer.DeviceEventsCollection)
+            .Aggregate<BsonDocument>(pipeline, new AggregateOptions { AllowDiskUse = true }, ct).ToListAsync(ct);
+
+        var archetypes = await LoadArchetypesAsync(groups.Select(g => Str(g["_id"], "d")), ct);
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var g in groups)
+        {
+            var id = g["_id"].AsBsonDocument;
+            var deviceId = Str(id, "d");
+            var capabilityId = Str(id, "c");
+            var archetype = archetypes.TryGetValue(deviceId, out var a) ? a : DeviceArchetypes.Unknown;
+
+            // Both sides numeric: only the direction matters (Increase/Decrease/Set), exactly as Derive reads it.
+            var transition = id.TryGetValue("cmp", out var cmp) && cmp.IsNumeric
+                ? TransitionResolver.Derive(capabilityId, 0d, (double)cmp.ToInt32())
+                : TransitionResolver.Derive(capabilityId, Value(id, "o"), Value(id, "n"));
+
+            var key = $"{archetype}.{capabilityId}.{transition}";
+            counts[key] = (counts.TryGetValue(key, out var c) ? c : 0) + g["count"].ToInt32();
+        }
+        return counts;
+    }
+
+    private static string Str(BsonValue doc, string field) =>
+        doc.AsBsonDocument.TryGetValue(field, out var v) && v.IsString ? v.AsString : string.Empty;
+
+    private static object? Value(BsonDocument doc, string field) =>
+        doc.TryGetValue(field, out var v) ? PlainBson.FromBson(v) : null;
+
+    /// <summary>The effective archetype (manual override, else the classifier's) of each device; nothing else.</summary>
+    private async Task<Dictionary<string, string>> LoadArchetypesAsync(IEnumerable<string> deviceIds, CancellationToken ct)
+    {
+        var ids = deviceIds.Where(s => !string.IsNullOrEmpty(s)).Distinct().ToList();
+        if (ids.Count == 0) return new Dictionary<string, string>(StringComparer.Ordinal);
+        var rows = await _db.GetCollection<CapabilityDeviceDocument>(Endpoints.CapabilityDeviceEndpoints.Collection)
+            .Find(Builders<CapabilityDeviceDocument>.Filter.In(x => x.Id, ids))
+            .Project(x => new { x.Id, x.Archetype, x.AutoArchetype })
+            .ToListAsync(ct);
+        return rows.ToDictionary(
+            r => r.Id, r => string.IsNullOrEmpty(r.Archetype) ? r.AutoArchetype : r.Archetype!, StringComparer.Ordinal);
+    }
+
     private async Task<Dictionary<string, CapabilityDeviceDocument>> LoadDevicesAsync(
         IEnumerable<string> deviceIds, CancellationToken ct)
     {
         var ids = deviceIds.Where(s => !string.IsNullOrEmpty(s)).Distinct().ToList();
         if (ids.Count == 0) return new Dictionary<string, CapabilityDeviceDocument>();
-        var docs = await _db.GetCollection<CapabilityDeviceDocument>("capability_devices")
+        var docs = await _db.GetCollection<CapabilityDeviceDocument>(Endpoints.CapabilityDeviceEndpoints.Collection)
             .Find(Builders<CapabilityDeviceDocument>.Filter.In(x => x.Id, ids)).ToListAsync(ct);
         return docs.ToDictionary(d => d.Id, StringComparer.Ordinal);
     }
@@ -95,7 +181,7 @@ public sealed class DiaryMiner
     {
         var ids = zoneIds.Where(s => !string.IsNullOrEmpty(s)).Distinct().ToList();
         if (ids.Count == 0) return new Dictionary<string, Zone>();
-        var docs = await _db.GetCollection<Zone>("zones")
+        var docs = await _db.GetCollection<Zone>(Endpoints.ZoneEndpoints.Collection)
             .Find(Builders<Zone>.Filter.In(x => x.Id, ids)).ToListAsync(ct);
         return docs.ToDictionary(z => z.Id, StringComparer.Ordinal);
     }

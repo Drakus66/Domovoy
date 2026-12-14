@@ -2,6 +2,9 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
 using Domovoy.Contracts.Capabilities;
 using Domovoy.Contracts.Home;
 using Domovoy.Contracts.Messaging;
@@ -188,9 +191,34 @@ public static class LoadShedPlanner
 /// only — no command gating; off by default (empty/disabled config is a no-op) and it never touches a
 /// device whose current-mode tier is "critical" or whose profile is <c>Protected</c> (the safety-floor
 /// layering in the roadmap's principle 1).
+///
+/// <para><b>Fresh readings, no cascade.</b> Power reports come through the service's single state subscription, after
+/// <see cref="AutomationEngine"/> applied them to the registry (<see cref="IDeviceStateConsumer"/>) — not from a queue
+/// of its own that raced the engine's and decided on the previous reading.
+/// A shed takes a few seconds to show up on the meter, so for <see cref="SettleWindow"/> after a shed the watts it is
+/// expected to free are subtracted from the scopes it belongs to, and no load is restored: otherwise every report in
+/// between still shows the old overload and the next load, and the next, get switched off too.</para>
+///
+/// <para><b>Shed state survives a restart.</b> What was shed and how to undo it (levels + stack) is saved through the
+/// DbGateway's block-state store under the reserved key <see cref="StateKey"/> and read back on start, so a restart
+/// does not leave shed loads switched off for good. Until the saved state was read nothing is written over it; a
+/// late load is merged under whatever was shed since.</para>
 /// </summary>
-public sealed class LoadManager : BackgroundService
+public sealed class LoadManager : BackgroundService, IDeviceStateConsumer
 {
+    /// <summary>Reserved <c>block_state</c> id the shed levels and stack are saved under (no block has this id).</summary>
+    public const string StateKey = "__system-load-manager";
+
+    /// <summary>How long a shed is assumed to be on its way to the meter (its watts already counted as freed).</summary>
+    public static readonly TimeSpan SettleWindow = TimeSpan.FromSeconds(45);
+
+    private static readonly TimeSpan PersistRetryInterval = TimeSpan.FromSeconds(15);
+
+    private static readonly JsonSerializerOptions StateJson = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter() },
+    };
+
     // Mirrors DbGateway EnergyEndpoints.MainsRole (Epic 3C) — not shared across the process boundary by
     // convention (see DbGatewayClient.DeviceSnapshot), so the role string is duplicated here.
     private const string MainsRole = "mains";
@@ -210,13 +238,22 @@ public sealed class LoadManager : BackgroundService
     private readonly DeviceRegistry _registry;
     private readonly HomeModeState _mode;
     private readonly PowerSourceState _powerSource;
-    private readonly Notifications.NotificationDispatcher _notifications;
+    private readonly Notifications.NotificationQueue _notifications;
+    private readonly DbGatewayClient _db;
     private readonly ILogger<LoadManager> _logger;
+    private readonly Func<DateTime> _clock;
 
     private readonly object _metaGate = new();
     private readonly SemaphoreSlim _evalGate = new(1, 1);
     private readonly Dictionary<Guid, ShedLevel> _levels = new();
     private readonly List<ShedStackEntry> _stack = new();
+    // Sheds sent but possibly not on the meter yet: the watts each is expected to free, until when.
+    private readonly List<(Guid DeviceId, double Watts, DateTime UntilUtc)> _settling = new();
+
+    // Persistence of _levels/_stack: loaded once (until then nothing is written), then saved when dirty.
+    private volatile bool _stateLoaded;
+    private volatile bool _stateDirty;
+    private readonly SemaphoreSlim _persistSignal = new(0, 1);
 
     private LoadManagementSettings _settings = new();
     private Guid? _mainsDeviceId;
@@ -228,26 +265,123 @@ public sealed class LoadManager : BackgroundService
 
     public LoadManager(
         IMessageBus bus, DeviceRegistry registry, HomeModeState mode, PowerSourceState powerSource,
-        Notifications.NotificationDispatcher notifications, ILogger<LoadManager> logger)
+        Notifications.NotificationQueue notifications, DbGatewayClient db, ILogger<LoadManager> logger)
+        : this(bus, registry, mode, powerSource, notifications, db, logger, () => DateTime.UtcNow)
+    {
+    }
+
+    /// <summary>Test seam: inject the clock so the settle window and dwell times are deterministic.</summary>
+    public LoadManager(
+        IMessageBus bus, DeviceRegistry registry, HomeModeState mode, PowerSourceState powerSource,
+        Notifications.NotificationQueue notifications, DbGatewayClient db, ILogger<LoadManager> logger,
+        Func<DateTime> clock)
     {
         _bus = bus;
         _registry = registry;
         _mode = mode;
         _powerSource = powerSource;
         _notifications = notifications;
+        _db = db;
         _logger = logger;
+        _clock = clock;
     }
+
+    // Power reports arrive through the service's single state subscription (AutomationEngine → IDeviceStateConsumer).
+    Task IDeviceStateConsumer.OnStateReportAsync(Envelope<DeviceStateReportV1> envelope, CancellationToken ct) =>
+        HandleStateReport(envelope, ct);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await _bus.SubscribeAsync<Envelope<DeviceStateReportV1>>(
-            "automation-load-manager-state",
-            BusTopology.StateExchange,
-            BusTopology.DeviceStateUpdatedKey,
-            env => HandleStateReport(env, stoppingToken),
-            stoppingToken);
+        // Persistence runs here, off the bus handler: load the saved shed state (retrying until the gateway answers),
+        // then write it whenever a decision changed it.
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                if (!_stateLoaded) await LoadStateAsync(stoppingToken);
+                if (_stateLoaded && _stateDirty) await SaveStateAsync(stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+            catch (Exception ex) { _logger.LogError(ex, "LoadManager state persistence failed"); }
 
-        _logger.LogInformation("LoadManager subscribed to device power reports");
+            try { await _persistSignal.WaitAsync(PersistRetryInterval, stoppingToken); }
+            catch (OperationCanceledException) { break; }
+        }
+    }
+
+    /// <summary>The shed levels and stack, as saved under <see cref="StateKey"/>.</summary>
+    public sealed record PersistedState(Dictionary<Guid, ShedLevel> Levels, List<ShedStackEntry> Stack);
+
+    /// <summary>
+    /// Read the saved shed state once and merge it under what this run already did: entries saved before the
+    /// restart are older, so they go to the bottom of the stack (restored last); a level this run set wins.
+    /// Returns false while the gateway can't be read. Public for tests.
+    /// </summary>
+    public async Task<bool> LoadStateAsync(CancellationToken ct)
+    {
+        if (_stateLoaded) return true;
+
+        var records = await _db.GetBlockStatesAsync(ct);
+        if (records is null) return false;
+
+        var record = records.FirstOrDefault(r => r.Id == StateKey);
+        PersistedState? saved = null;
+        if (record is not null)
+        {
+            try { saved = JsonSerializer.Deserialize<PersistedState>(record.StateJson, StateJson); }
+            catch (JsonException ex) { _logger.LogWarning(ex, "Saved load-shedding state is unreadable — ignored"); }
+        }
+
+        await _evalGate.WaitAsync(ct);
+        try
+        {
+            if (saved is not null)
+            {
+                var mine = _stack.Select(e => e.DeviceId).ToHashSet();
+                _stack.InsertRange(0, saved.Stack.Where(e => !mine.Contains(e.DeviceId)));
+                foreach (var (deviceId, level) in saved.Levels)
+                    _levels.TryAdd(deviceId, level);
+                if (saved.Stack.Count > 0)
+                    _logger.LogInformation("LoadManager restored {Count} shed step(s) from before the restart", saved.Stack.Count);
+            }
+            _stateLoaded = true;
+            _stateDirty = true; // write the merged picture back
+        }
+        finally
+        {
+            _evalGate.Release();
+        }
+        return true;
+    }
+
+    private async Task SaveStateAsync(CancellationToken ct)
+    {
+        string json;
+        await _evalGate.WaitAsync(ct);
+        try
+        {
+            json = JsonSerializer.Serialize(Snapshot(), StateJson);
+            _stateDirty = false;
+        }
+        finally
+        {
+            _evalGate.Release();
+        }
+
+        if (!await _db.SaveBlockStateAsync(StateKey, json, ct)) _stateDirty = true; // retried on the next pass
+    }
+
+    /// <summary>The current shed levels and stack (a copy; callers must hold the evaluation gate or not care).</summary>
+    public PersistedState Snapshot() => new(new Dictionary<Guid, ShedLevel>(_levels), new List<ShedStackEntry>(_stack));
+
+    private void MarkDirty()
+    {
+        _stateDirty = true;
+        if (_persistSignal.CurrentCount == 0)
+        {
+            try { _persistSignal.Release(); }
+            catch (SemaphoreFullException) { /* already signalled */ }
+        }
     }
 
     /// <summary>
@@ -335,14 +469,19 @@ public sealed class LoadManager : BackgroundService
         return (nominal, curtailed);
     }
 
-    private async Task HandleStateReport(Envelope<DeviceStateReportV1> envelope, CancellationToken ct)
+    /// <summary>React to a power report: take its reading as current and re-evaluate. Public for tests.</summary>
+    public async Task HandleStateReport(Envelope<DeviceStateReportV1> envelope, CancellationToken ct)
     {
         var report = envelope.Data;
-        if (report is null || !report.State.ContainsKey(CapabilityIds.Power)) return;
+        if (report is null || !report.State.TryGetValue(CapabilityIds.Power, out var power)) return;
 
         bool relevant;
         lock (_metaGate) relevant = _powerDeviceIds.Contains(report.DeviceId);
         if (!relevant) return;
+
+        // Decide on the reading in hand. Through AutomationEngine the registry already holds it; set it anyway so the
+        // decision never depends on who updated the registry first.
+        _registry.SetValue(report.DeviceId, CapabilityIds.Power, power);
 
         await EvaluateAsync(ct);
     }
@@ -380,8 +519,11 @@ public sealed class LoadManager : BackgroundService
 
             var mode = _mode.Current;
             var powerSource = _powerSource.Current;
-            var now = DateTime.UtcNow;
-            var scopes = BuildScopes(settings, powerSource, mains, powerIds, loadsById, topology, deviceCircuits);
+            var now = _clock();
+            _settling.RemoveAll(p => p.UntilUtc <= now);
+            var scopes = BuildScopes(settings, powerSource, mains, powerIds, loadsById, topology, deviceCircuits)
+                .Select(WithoutSettling)
+                .ToList();
 
             var over = scopes.Where(s => s.MeasuredWatts > s.LimitWatts).ToList();
             if (over.Count > 0)
@@ -398,12 +540,18 @@ public sealed class LoadManager : BackgroundService
                     {
                         _stack.Add(entry);
                         _levels[entry.DeviceId] = entry.To;
-                        await NotifyShedAsync(loadsById, entry, scope.LimitWatts, powerSource, ct);
+                        if (loadsById.TryGetValue(entry.DeviceId, out var shed))
+                            _settling.Add((entry.DeviceId, LoadShedPlanner.EstimateFreedWatts(shed, entry.From, entry.To), now + SettleWindow));
+                        NotifyShed(loadsById, entry, scope.LimitWatts, powerSource);
                     }
-                    if (plan.StillOver) await NotifyInsufficientAsync(plan.EstimatedWatts, scope.LimitWatts, now, ct);
+                    if (plan.Pushed.Count > 0) MarkDirty();
+                    if (plan.StillOver) NotifyInsufficient(plan.EstimatedWatts, scope.LimitWatts, now);
                 }
                 return;
             }
+
+            // A shed still on its way to the meter: the readings are not to be trusted for a restore yet.
+            if (_settling.Count > 0) return;
 
             // Nothing is over: unwind the stack, but only as far as every scope the load belongs to allows.
             var restore = LoadShedPlanner.PlanRestore(
@@ -417,18 +565,27 @@ public sealed class LoadManager : BackgroundService
                 if (loadsById.TryGetValue(entry.DeviceId, out var load))
                 {
                     _levels[entry.DeviceId] = entry.From;
-                    await NotifyRestoreAsync(load, ct);
+                    NotifyRestore(load);
                 }
                 else
                 {
                     _levels.Remove(entry.DeviceId);
                 }
             }
+            if (restore.Popped.Count > 0) MarkDirty();
         }
         finally
         {
             _evalGate.Release();
         }
+    }
+
+    /// <summary>A scope's reading less what its sheds still settling are expected to free.</summary>
+    private LoadScope WithoutSettling(LoadScope scope)
+    {
+        if (_settling.Count == 0) return scope;
+        var pending = _settling.Where(p => scope.Loads.Any(l => l.DeviceId == p.DeviceId)).Sum(p => p.Watts);
+        return pending <= 0 ? scope : scope with { MeasuredWatts = Math.Max(0, scope.MeasuredWatts - pending) };
     }
 
     /// <summary>
@@ -563,12 +720,7 @@ public sealed class LoadManager : BackgroundService
         return sum;
     }
 
-    private static double ToWatts(object? v) => ValueOps.Normalize(v) switch
-    {
-        double d => d,
-        bool b => b ? 1 : 0,
-        _ => 0,
-    };
+    private static double ToWatts(object? v) => CapabilityValue.AsNumber(v) ?? 0;
 
     private async Task PublishCommandAsync(LoadCommand cmd, CancellationToken ct)
     {
@@ -583,29 +735,29 @@ public sealed class LoadManager : BackgroundService
             cmd.IsRestore ? "restore" : "shed", cmd.Name, cmd.CapabilityId, cmd.Value);
     }
 
-    private Task NotifyShedAsync(
-        IReadOnlyDictionary<Guid, LoadCandidate> loadsById, ShedStackEntry entry,
-        double limitWatts, string powerSource, CancellationToken ct)
+    // Notifications are queued, never awaited: this runs on the shared bus consumer (see NotificationQueue).
+    private void NotifyShed(
+        IReadOnlyDictionary<Guid, LoadCandidate> loadsById, ShedStackEntry entry, double limitWatts, string powerSource)
     {
         var name = loadsById.TryGetValue(entry.DeviceId, out var l) ? l.Name : entry.DeviceId.ToString();
         var action = entry.To == ShedLevel.Curtailed ? "снижена мощность" : "отключено";
-        return _notifications.DispatchAsync(new Notifications.NotificationMessage(
+        _notifications.Enqueue(new Notifications.NotificationMessage(
             "Управление нагрузкой",
             $"{name}: {action} — превышен бюджет {limitWatts:0} Вт ({powerSource})",
-            "warning"), ct);
+            "warning"));
     }
 
-    private Task NotifyRestoreAsync(LoadCandidate load, CancellationToken ct) =>
-        _notifications.DispatchAsync(new Notifications.NotificationMessage(
-            "Управление нагрузкой", $"{load.Name}: восстановлено", "info"), ct);
+    private void NotifyRestore(LoadCandidate load) =>
+        _notifications.Enqueue(new Notifications.NotificationMessage(
+            "Управление нагрузкой", $"{load.Name}: восстановлено", "info"));
 
-    private Task NotifyInsufficientAsync(double estimatedWatts, double limitWatts, DateTime nowUtc, CancellationToken ct)
+    private void NotifyInsufficient(double estimatedWatts, double limitWatts, DateTime nowUtc)
     {
-        if (nowUtc - _lastInsufficientNotifyUtc < InsufficientNotifyCooldown) return Task.CompletedTask;
+        if (nowUtc - _lastInsufficientNotifyUtc < InsufficientNotifyCooldown) return;
         _lastInsufficientNotifyUtc = nowUtc;
-        return _notifications.DispatchAsync(new Notifications.NotificationMessage(
+        _notifications.Enqueue(new Notifications.NotificationMessage(
             "Управление нагрузкой",
             $"Не хватает управляемых нагрузок, чтобы уложиться в бюджет {limitWatts:0} Вт (осталось {estimatedWatts:0} Вт)",
-            "warning"), ct);
+            "warning"));
     }
 }

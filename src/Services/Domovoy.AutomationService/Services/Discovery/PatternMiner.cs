@@ -12,8 +12,9 @@ namespace Domovoy.AutomationService.Services.Discovery;
 /// <summary>
 /// The pure core of the pattern-discovery engine (roadmap Epic 2F) — the staged funnel that turns raw
 /// event-log history into human-readable <c>IF sensor-condition THEN turn a device on</c> candidates. Kept a
-/// pure static so every stage is unit-testable over synthetic streams, exactly as the 2C heuristic
-/// (<see cref="RuleSuggester.Mine"/>) is; the <see cref="DiscoveryEngine"/> wraps this with I/O and queueing.
+/// pure static so every stage is unit-testable over synthetic streams; the <see cref="DiscoveryEngine"/> wraps this
+/// with I/O and queueing. It subsumes the 2C co-occurrence heuristic (sensor active → a person switches a device on),
+/// which it replaced.
 ///
 /// <para>The funnel (each stage cuts candidates before the next, costlier one):</para>
 /// <list type="number">

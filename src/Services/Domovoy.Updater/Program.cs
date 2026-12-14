@@ -4,9 +4,7 @@
 
 namespace Domovoy.Updater;
 
-using Domovoy.Common.Configuration;
-using Domovoy.Common.Logging;
-using Domovoy.MessageBus;
+using Domovoy.Common.Hosting;
 using Domovoy.Updater.Configuration;
 using Domovoy.Updater.Endpoints;
 using Domovoy.Updater.Services;
@@ -29,23 +27,20 @@ internal static class Program
 
         // Режим одноразового агента: заменить работающий контейнер службы обновлений на новый.
         // Обрабатывается до построения хоста — агенту не нужны ни шина, ни HTTP.
-        var selfReplaceIndex = Array.IndexOf(args, SelfReplaceAgent.Switch);
-        if (selfReplaceIndex >= 0 && selfReplaceIndex + 1 < args.Length)
-            return await SelfReplaceAgent.RunAsync(args[selfReplaceIndex + 1], options, CancellationToken.None);
+        if (SelfReplaceAgent.Parse(args) is { } selfReplace)
+            return await SelfReplaceAgent.RunAsync(selfReplace, options, CancellationToken.None);
 
         // Режим первичной установки: разложить пустой каталог из бандла канала и поднять стек.
         if (args.Contains(InstallAgent.Switch))
             return await InstallAgent.RunAsync(args, options, CancellationToken.None);
 
-        SerilogBootstrap.Initialize("Updater");
-
-        try
+        return await DomovoyHost.RunAsync(args, "Updater", async args =>
         {
             var builder = WebApplication.CreateBuilder(args);
-            builder.Host.ConfigureSerilog();
+            // Шина и перезапуск из UI, как у остальных служб; отдельного сервера метрик нет.
+            builder.AddDomovoyService("domovoy-updater", o => o.MetricsPort = null);
             builder.WebHost.ConfigureKestrel(o => o.ListenAnyIP(8080));
 
-            builder.Services.Configure<UpdaterOptions>(builder.Configuration.GetSection(UpdaterOptions.Section));
             builder.Services.AddSingleton(sp =>
             {
                 var bound = new UpdaterOptions();
@@ -56,6 +51,10 @@ internal static class Program
             builder.Services.AddHttpClient();
             builder.Services.AddHttpClient<RegistryClient>(c => c.Timeout = TimeSpan.FromSeconds(30));
 
+            // Один клиент Docker на весь процесс — его делят инвентарь, топология и исполнитель.
+            builder.Services.AddSingleton<Docker.DotNet.IDockerClient>(sp =>
+                UpdaterDocker.CreateClient(sp.GetRequiredService<UpdaterOptions>()));
+            builder.Services.AddSingleton<UpdateRunStore>();
             builder.Services.AddSingleton<DockerInventory>();
             builder.Services.AddSingleton<TopologyManager>();
             builder.Services.AddSingleton<ComposeRunner>();
@@ -65,10 +64,6 @@ internal static class Program
             // Шов доверия: v1 принимает набор, пришедший из встроенного источника. Подписанный
             // релиз-манифест — вторая реализация этого же интерфейса, без правок вокруг.
             builder.Services.AddSingleton<IReleaseTrustPolicy, ConstantSourceTrustPolicy>();
-
-            builder.Services.Configure<RabbitMqConfig>(builder.Configuration.GetSection("RabbitMQ"));
-            builder.Services.AddSingleton<IMessageBus, RabbitMqConnection>();
-            builder.Services.AddSystemControl("domovoy-updater"); // перезапуск из UI, как у остальных служб
 
             builder.Services.AddHostedService<UpdateCheckService>();
 
@@ -82,17 +77,7 @@ internal static class Program
                 ReleaseSource.ImageOf("<component>"), options.InstallDirectory);
 
             await app.RunAsync();
-            return 0;
-        }
-        catch (Exception ex)
-        {
-            Log.Fatal(ex, "Служба обновлений завершилась аварийно");
-            return 1;
-        }
-        finally
-        {
-            Log.CloseAndFlush();
-        }
+        });
     }
 
     /// <summary>
@@ -111,6 +96,10 @@ internal static class Program
 
         if (Environment.GetEnvironmentVariable("UPDATES__DOCKERSOCKET") is { Length: > 0 } socket)
             options.DockerSocket = socket;
+
+        if (int.TryParse(Environment.GetEnvironmentVariable("UPDATES__CONTAINERSTARTTIMEOUTSECONDS"), out var timeout)
+            && timeout > 0)
+            options.ContainerStartTimeoutSeconds = timeout;
 
         return options;
     }

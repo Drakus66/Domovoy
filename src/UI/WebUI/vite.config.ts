@@ -93,19 +93,28 @@ export default defineConfig({
     sourcemap: true,
     rollupOptions: {
       output: {
-        // Rolldown (сборщик Vite 8) принимает manualChunks только функцией — объектная форма
-        // больше не поддерживается. Разбиение сохранено прежним: тяжёлые вендоры выносятся
-        // отдельными чанками, чтобы правка кода приложения не инвалидировала их кеш у пользователя.
-        manualChunks(id: string) {
-          if (!id.includes('node_modules')) return undefined;
-
-          if (/[\\/]node_modules[\\/](react|react-dom|react-router|react-router-dom|@remix-run)[\\/]/.test(id)) {
-            return 'react-vendor';
-          }
-          if (/[\\/]node_modules[\\/]@mui[\\/]/.test(id)) return 'mui-vendor';
-          if (/[\\/]node_modules[\\/](recharts|d3-[^\\/]+|victory-[^\\/]+)[\\/]/.test(id)) return 'chart-vendor';
-
-          return undefined;
+        // Разбиение вендоров группами Rolldown (manualChunks в Vite 8 — лишь обёртка над ними).
+        //
+        // Почему не прежняя функция manualChunks. Группа по умолчанию захватывает модуль ВМЕСТЕ с его
+        // зависимостями (includeDependenciesRecursively), а все имена из одной функции шли с одним
+        // приоритетом. В итоге react и react-dom уезжали в mui-vendor/chart-vendor (их тянули MUI и
+        // recharts), react-vendor оставался заглушкой, а шаблон `d3-*` затягивал в chart-vendor
+        // d3-selection/zoom/drag/transition от @xyflow — то есть код редактора блоков грузился с
+        // каждой страницей.
+        //
+        // Теперь: React — высший приоритет и забирает себя первым; MUI — следующим; графики
+        // захватываются по самому recharts (его d3-зависимости приходят следом), а d3 от xyflow
+        // остаются в ленивом чанке страницы «Блоки».
+        codeSplitting: {
+          groups: [
+            {
+              name: 'react-vendor',
+              test: /[\\/]node_modules[\\/](react|react-dom|scheduler|react-router|react-router-dom|@remix-run[\\/][^\\/]+)[\\/]/,
+              priority: 30,
+            },
+            { name: 'mui-vendor', test: /[\\/]node_modules[\\/]@mui[\\/]/, priority: 20 },
+            { name: 'chart-vendor', test: /[\\/]node_modules[\\/]recharts[\\/]/, priority: 10 },
+          ],
         },
       },
     },

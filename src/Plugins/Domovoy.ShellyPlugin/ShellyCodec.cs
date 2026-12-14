@@ -299,27 +299,27 @@ internal static class ShellyCodec
         switch (channel.Kind)
         {
             case ShellyChannelKind.Switch:
-                if (set.TryGetValue(CapabilityIds.OnOff, out var on) && AsBool(on) is { } sw)
+                if (set.TryGetValue(CapabilityIds.OnOff, out var on) && CapabilityValue.AsBool(on) is { } sw)
                     calls.Add(new ShellyRpcCall("Switch.Set", new JsonObject { ["id"] = id, ["on"] = sw }));
                 break;
 
             case ShellyChannelKind.Light:
             {
                 var p = new JsonObject { ["id"] = id };
-                if (set.TryGetValue(CapabilityIds.OnOff, out var lo) && AsBool(lo) is { } lightOn) p["on"] = lightOn;
-                if (set.TryGetValue(CapabilityIds.Brightness, out var br) && AsNumber(br) is { } brightness)
+                if (set.TryGetValue(CapabilityIds.OnOff, out var lo) && CapabilityValue.AsBool(lo) is { } lightOn) p["on"] = lightOn;
+                if (set.TryGetValue(CapabilityIds.Brightness, out var br) && CapabilityValue.AsNumber(br) is { } brightness)
                     p["brightness"] = (int)Math.Clamp(Math.Round(brightness), 0, 100);
                 if (p.Count > 1) calls.Add(new ShellyRpcCall("Light.Set", p));
                 break;
             }
 
             case ShellyChannelKind.Cover:
-                if (set.TryGetValue(CapabilityIds.Position, out var pos) && AsNumber(pos) is { } position)
+                if (set.TryGetValue(CapabilityIds.Position, out var pos) && CapabilityValue.AsNumber(pos) is { } position)
                 {
                     calls.Add(new ShellyRpcCall("Cover.GoToPosition",
                         new JsonObject { ["id"] = id, ["pos"] = (int)Math.Clamp(Math.Round(position), 0, 100) }));
                 }
-                else if (set.TryGetValue(CoverAction, out var act) && AsString(act) is { } action)
+                else if (set.TryGetValue(CoverAction, out var act) && CapabilityValue.AsString(act) is { } action)
                 {
                     var method = action switch
                     {
@@ -433,47 +433,6 @@ internal static class ShellyCodec
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v)
             ? v.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null }
             : null;
-
-    /// <summary>Значения команд приходят по шине как <see cref="JsonElement"/> — приводим к нужному типу.</summary>
-    internal static bool? AsBool(object? value) => value switch
-    {
-        bool b => b,
-        JsonElement { ValueKind: JsonValueKind.True } => true,
-        JsonElement { ValueKind: JsonValueKind.False } => false,
-        JsonElement { ValueKind: JsonValueKind.String } je => ParseBool(je.GetString()),
-        string s => ParseBool(s),
-        _ => null,
-    };
-
-    private static bool? ParseBool(string? s) => s?.Trim().ToLowerInvariant() switch
-    {
-        "true" or "on" or "1" => true,
-        "false" or "off" or "0" => false,
-        _ => null,
-    };
-
-    internal static double? AsNumber(object? value) => value switch
-    {
-        double d => d,
-        int i => i,
-        long l => l,
-        float f => f,
-        decimal m => (double)m,
-        JsonElement { ValueKind: JsonValueKind.Number } je => je.GetDouble(),
-        JsonElement { ValueKind: JsonValueKind.String } je when double.TryParse(je.GetString(), NumberStyles.Float,
-            CultureInfo.InvariantCulture, out var parsed) => parsed,
-        string s when double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) => parsed,
-        _ => null,
-    };
-
-    internal static string? AsString(object? value) => value switch
-    {
-        null => null,
-        string s => s,
-        JsonElement { ValueKind: JsonValueKind.String } je => je.GetString(),
-        JsonElement je => je.ToString(),
-        _ => value.ToString(),
-    };
 }
 
 /// <summary>

@@ -33,9 +33,12 @@ public sealed class PluginIngressRelay(
     /// </summary>
     public async Task EnsureAsync(string pluginId, IReadOnlyCollection<string> deviceSources, CancellationToken ct)
     {
-        var fresh = !_sources.ContainsKey(pluginId);
-        _sources[pluginId] = deviceSources;
-        if (!fresh) return;
+        // TryAdd, а не ContainsKey + запись: два одновременных старта одного плагина подписали бы очередь дважды.
+        if (!_sources.TryAdd(pluginId, deviceSources))
+        {
+            _sources[pluginId] = deviceSources;
+            return;
+        }
 
         try
         {

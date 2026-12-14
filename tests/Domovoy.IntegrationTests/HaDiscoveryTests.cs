@@ -304,6 +304,18 @@ public sealed class HaDiscoveryTests
     [InlineData("+/+/BTtoMQTT/A4C1", "home/BTtoMQTT/A4C1", false)]
     [InlineData("home/#", "home/a/b", true)]
     [InlineData("home/+", "home/a/b", false)]
+    [InlineData("home/#", "home", true)]                  // '#' also matches the parent level (MQTT spec)
+    [InlineData("#", "anything/at/all", true)]
+    [InlineData("+/#", "a", true)]
+    [InlineData("home/+", "home/", true)]                 // an empty level is a level
+    [InlineData("home/+", "home", false)]
+    [InlineData("home/a", "home/a", true)]
+    [InlineData("home/a", "home/ab", false)]
+    [InlineData("home/ab", "home/a", false)]
+    [InlineData("home/a/b", "home/a", false)]
+    [InlineData("home/a", "home/a/b", false)]
+    [InlineData("home/#/x", "home/a/x", false)]           // '#' not last — never matches
+    [InlineData("Home/a", "home/a", false)]               // case-sensitive
     public void TopicFilter_Matches(string filter, string topic, bool expected) =>
         Assert.Equal(expected, MqttTopic.Matches(filter, topic));
 }

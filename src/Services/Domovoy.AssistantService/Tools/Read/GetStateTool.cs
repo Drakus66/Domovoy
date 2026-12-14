@@ -35,7 +35,7 @@ public sealed class GetStateTool : HouseToolBase
 
     public override async Task<ToolAnswer> InvokeAsync(ToolCall call, CancellationToken ct)
     {
-        var house = await _kit.House.GetFreshAsync(ct);
+        var house = await _kit.HouseForAsync(call.Caller, ct);
         var spec = call.Args.Target();
         var resolution = Resolver.Resolve(spec, house, call.Caller);
         if (!resolution.Ok) return ToolAnswer.From(resolution);

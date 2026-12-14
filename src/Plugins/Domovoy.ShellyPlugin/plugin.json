@@ -1,7 +1,7 @@
 {
   "id": "shelly",
   "name": "Shelly",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Shelly Gen2+ devices (Plus, Pro, Gen3, Gen4) over their own MQTT RPC. Point the device's MQTT at the home broker and it appears by itself: relays, dimmers and covers are controllable, power and energy feed energy accounting, inputs report presses, a lost connection marks the device offline. Firmware versions land in the firmware inventory.",
   "kind": "process",
   "command": "dotnet",

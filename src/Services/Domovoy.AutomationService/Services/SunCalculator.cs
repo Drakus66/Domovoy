@@ -2,6 +2,8 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
+using Domovoy.Contracts.Automations;
+
 namespace Domovoy.AutomationService.Services;
 
 /// <summary>
@@ -31,8 +33,19 @@ public sealed class SunCalculator
     /// </summary>
     public void Update(double latitude, double longitude) => _coord = new Coord(latitude, longitude);
 
-    /// <summary>Sunrise/sunset in UTC for the given day; (null, null) during polar day/night.</summary>
-    public (DateTime? Sunrise, DateTime? Sunset) ForDate(DateTime dateUtc)
+    /// <summary>
+    /// Sunrise/sunset (UTC instants) of the given <b>calendar date at the site</b>; (null, null) during polar
+    /// day/night. Pass the site-local date (<see cref="SiteContext.TimeZone"/>), not the UTC date of an instant: far
+    /// from Greenwich a local day's sunrise or sunset lands on the neighbouring UTC date (Novosibirsk's summer sunrise
+    /// is ~21:00 UTC of the day before, Los Angeles' sunset ~03:00 UTC of the day after). Asking for "an instant's UTC
+    /// date" therefore answered for the wrong day there — the sun trigger never fired and <see cref="IsDark"/> read
+    /// day as night. Questions about an instant go through <see cref="IsDark"/>/<see cref="Occurs"/>, which look at
+    /// the neighbouring days too.
+    /// </summary>
+    public (DateTime? Sunrise, DateTime? Sunset) ForDate(DateOnly date) =>
+        ForDate(date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc));
+
+    private (DateTime? Sunrise, DateTime? Sunset) ForDate(DateTime dateUtc)
     {
         var coord = _coord; // snapshot once so a concurrent Update can't tear this computation
         var midnight = new DateTime(dateUtc.Year, dateUtc.Month, dateUtc.Day, 0, 0, 0, DateTimeKind.Utc);
@@ -59,18 +72,51 @@ public sealed class SunCalculator
     }
 
     /// <summary>
-    /// True if the given instant is before sunrise or after sunset (i.e. dark). A positive
+    /// True if the given instant is between a sunset and the next sunrise (i.e. dark). A positive
     /// <paramref name="offsetMinutes"/> widens the dark window on both ends (lights come on before
-    /// sunset and stay on after sunrise) — the hook for outdoor lighting that leads dusk.
+    /// sunset and stay on after sunrise) — the hook for outdoor lighting that leads dusk. Decided by the latest
+    /// sun event at or before the instant, so it holds for any longitude and timezone. Polar day/night (no event
+    /// nearby) falls back to "not dark".
     /// </summary>
-    public bool IsDark(DateTimeOffset nowUtc, double offsetMinutes = 0)
+    public bool IsDark(DateTimeOffset instant, double offsetMinutes = 0)
     {
-        var (sunrise, sunset) = ForDate(nowUtc.UtcDateTime);
-        if (sunrise is null || sunset is null) return false; // polar fallback
-        var t = nowUtc.UtcDateTime;
+        var t = instant.UtcDateTime;
         var offset = TimeSpan.FromMinutes(offsetMinutes);
-        return t < sunrise.Value + offset || t > sunset.Value - offset;
+        var last = EventsAround(instant)
+            .Select(e => (e.Kind, At: e.Kind == SunEvent.Sunrise ? e.AtUtc + offset : e.AtUtc - offset))
+            .Where(e => e.At <= t)
+            .OrderByDescending(e => e.At)
+            .Select(e => (SunEvent?)e.Kind)
+            .FirstOrDefault();
+        return last == SunEvent.Sunset;
     }
+
+    /// <summary>
+    /// Does <paramref name="sunEvent"/> shifted by <paramref name="offsetMinutes"/> fall in the minute of
+    /// <paramref name="instant"/>? Looks at the solar days around the instant, so a sunrise that is "yesterday" in
+    /// UTC, or an offset that crosses midnight, still matches.
+    /// </summary>
+    public bool Occurs(SunEvent sunEvent, int offsetMinutes, DateTimeOffset instant)
+    {
+        var minute = TruncateToMinute(instant.UtcDateTime);
+        return EventsAround(instant).Any(e =>
+            e.Kind == sunEvent && TruncateToMinute(e.AtUtc.AddMinutes(offsetMinutes)) == minute);
+    }
+
+    /// <summary>Sunrises and sunsets of the solar days around an instant (UTC date ±1) — always covers ±12 h.</summary>
+    private IEnumerable<(SunEvent Kind, DateTime AtUtc)> EventsAround(DateTimeOffset instant)
+    {
+        var day = instant.UtcDateTime.Date;
+        for (var d = -1; d <= 1; d++)
+        {
+            var (sunrise, sunset) = ForDate(DateTime.SpecifyKind(day.AddDays(d), DateTimeKind.Utc));
+            if (sunrise is { } rise) yield return (SunEvent.Sunrise, rise);
+            if (sunset is { } set) yield return (SunEvent.Sunset, set);
+        }
+    }
+
+    private static DateTime TruncateToMinute(DateTime t) =>
+        new(t.Year, t.Month, t.Day, t.Hour, t.Minute, 0, DateTimeKind.Utc);
 
     /// <summary>
     /// Solar position at an instant (roadmap Epic 2L) — elevation above the horizon and azimuth clockwise

@@ -2,18 +2,13 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-import { useEffect, useState } from 'react';
 import { Box, Tooltip } from '@mui/material';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import { metricsApi } from '../../api/metrics';
-import { activityApi } from '../../api/activity';
-import { homeMode, pendingProposals } from '../../store/liveData';
+import {
+  homeMode, pendingProposals, recentAutomationActivity, servicesStatus,
+} from '../../store/liveData';
 import HearthAvatar, { HearthStatus } from '../common/HearthAvatar';
-
-const REFRESH_INTERVAL_MS = 30_000;
-// An automation acting within this window keeps the spirit visibly busy between polls.
-const ACTIVE_WINDOW_MS = 60_000;
 
 /**
  * The brand avatar in the sidebar header: HearthAvatar carrying the old HearthIndicator duty —
@@ -23,33 +18,18 @@ const ACTIVE_WINDOW_MS = 60_000;
  */
 export default function BrandHearth() {
   const { t } = useTranslation('common');
-  const [services, setServices] = useState<{ up: number; total: number; reachable: boolean }>(
-    { up: 0, total: 0, reachable: true },
-  );
-  const [busy, setBusy] = useState(false);
+  // Службы и «только что сработало» — общие ресурсы: опрос один на приложение и стоит на паузе,
+  // пока вкладка скрыта (раньше — свой таймер в каждом экземпляре шапки).
+  const servicesRes = servicesStatus.use();
+  const list = servicesRes.data;
+  const services = list && !servicesRes.error
+    ? { up: list.filter((s) => s.isUp).length, total: list.length, reachable: true }
+    : { up: 0, total: 0, reachable: servicesRes.loading };
+  const busy = (recentAutomationActivity.use().data?.length ?? 0) > 0;
 
   // Предложения и режим — из общего слоя (их читает ещё и навигация вокруг этого очага, и дайджест).
   const pending = pendingProposals.use().data?.length ?? 0;
   const night = homeMode.use().data?.mode === 'Night';
-
-  useEffect(() => {
-    let cancelled = false;
-    const poll = () => {
-      metricsApi.getServicesStatus()
-        .then((list) => {
-          if (cancelled) return;
-          setServices({ up: list.filter((s) => s.isUp).length, total: list.length, reachable: true });
-        })
-        .catch(() => { if (!cancelled) setServices({ up: 0, total: 0, reachable: false }); });
-      // Собственное короткое окно «только что сработало» — общего ресурса с такими границами нет.
-      activityApi.get({ source: 'automation', from: new Date(Date.now() - ACTIVE_WINDOW_MS).toISOString(), limit: 5 })
-        .then((entries) => { if (!cancelled) setBusy(entries.length > 0); })
-        .catch(() => { if (!cancelled) setBusy(false); });
-    };
-    poll();
-    const interval = setInterval(poll, REFRESH_INTERVAL_MS);
-    return () => { cancelled = true; clearInterval(interval); };
-  }, []);
 
   let status: HearthStatus;
   let label: string;

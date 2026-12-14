@@ -62,9 +62,15 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
     // Topics we've claimed (so CanHandleTopic routes them) and dynamically subscribed to (dedup).
     private readonly ConcurrentDictionary<string, byte> _ownedTopics = new(StringComparer.Ordinal);
 
+    // Learned topics outside the static wildcards (ESPHome with its default topic prefix, OpenMQTTGateway): the
+    // subscriptions a clean-session reconnect loses, re-sent in one SUBSCRIBE by every SubscribeAsync.
+    private readonly ConcurrentDictionary<string, byte> _learnedSubscriptions = new(StringComparer.Ordinal);
+
     // Learned topics that are MQTT filters ("+/+/BTtoMQTT/<id>" — OpenMQTTGateway lets any gateway report a sensor):
-    // an inbound topic is routed to every binding whose filter it matches.
-    private readonly ConcurrentDictionary<string, byte> _wildcardTopics = new(StringComparer.Ordinal);
+    // an inbound topic is routed to every binding whose filter it matches. CanHandleTopic runs on every MQTT message
+    // of the broker, so it reads an immutable array replaced (copy-on-write) when a filter is learned.
+    private volatile string[] _wildcardFilters = [];
+    private readonly object _wildcardGate = new();
 
     public string Name => "EspHome";
 
@@ -101,18 +107,20 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
     public Task StopAsync(CancellationToken token) => Task.CompletedTask;
 
     /// <summary>
-    /// (Re)subscribes the ESPHome discovery/state topics and the boards' discover replies; re-run on every
-    /// reconnect. Then asks every board to answer (Epic 4O inventory): the replies are retained, but RabbitMQ
-    /// does not redeliver retained messages to a wildcard subscription, so the request is what refills it.
+    /// (Re)subscribes the ESPHome discovery/state topics, the boards' discover replies and every topic learned from
+    /// discovery outside them — in one SUBSCRIBE; re-run on every reconnect (a clean session loses them all). Then
+    /// asks every board to answer (Epic 4O inventory): the replies are retained, but RabbitMQ does not redeliver
+    /// retained messages to a wildcard subscription, so the request is what refills it.
     /// </summary>
     public async Task SubscribeAsync(IMqttClient mqttClient, CancellationToken token)
     {
-        var options = new MqttClientSubscribeOptionsBuilder()
+        var builder = new MqttClientSubscribeOptionsBuilder()
             .WithTopicFilter(DiscoveryPrefix + "#")
             .WithTopicFilter(StatePrefix + "#")
-            .WithTopicFilter(EspHomeFirmware.ReplyPrefix + "+")
-            .Build();
-        await mqttClient.SubscribeAsync(options, token);
+            .WithTopicFilter(EspHomeFirmware.ReplyPrefix + "+");
+        foreach (var topic in _learnedSubscriptions.Keys)
+            builder.WithTopicFilter(topic);
+        await mqttClient.SubscribeAsync(builder.Build(), token);
 
         await mqttClient.PublishAsync(new MqttApplicationMessageBuilder()
             .WithTopic(EspHomeFirmware.RequestTopic)
@@ -120,12 +128,18 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
             .Build(), token);
     }
 
-    public bool CanHandleTopic(string topic) =>
-        topic.StartsWith(DiscoveryPrefix, StringComparison.Ordinal) ||
-        topic.StartsWith(StatePrefix, StringComparison.Ordinal) ||
-        topic.StartsWith(EspHomeFirmware.ReplyPrefix, StringComparison.Ordinal) ||
-        _ownedTopics.ContainsKey(topic) ||
-        _wildcardTopics.Keys.Any(filter => MqttTopic.Matches(filter, topic));
+    public bool CanHandleTopic(string topic)
+    {
+        if (topic.StartsWith(DiscoveryPrefix, StringComparison.Ordinal) ||
+            topic.StartsWith(StatePrefix, StringComparison.Ordinal) ||
+            topic.StartsWith(EspHomeFirmware.ReplyPrefix, StringComparison.Ordinal) ||
+            _ownedTopics.ContainsKey(topic))
+            return true;
+
+        foreach (var filter in _wildcardFilters)
+            if (MqttTopic.Matches(filter, topic)) return true;
+        return false;
+    }
 
     public async Task HandleMessageAsync(string topic, string payload)
     {
@@ -137,23 +151,34 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
                 await HandleDiscoverReplyAsync(payload);
             else if (_channelByStateTopic.TryGetValue(topic, out var route))
                 await HandleStateAsync(route, payload);
-            else if (_wildcardTopics.Keys.Where(f => MqttTopic.Matches(f, topic)).ToList() is { Count: > 0 } filters)
+            else if (await HandleWildcardAsync(topic, payload) == 0)
             {
-                foreach (var filter in filters)
-                    if (_channelByStateTopic.TryGetValue(filter, out var wildRoute))
-                        await HandleStateAsync(wildRoute, payload);
-                    else if (_availByTopic.TryGetValue(filter, out var wildAvail))
-                        await HandleAvailabilityAsync(wildAvail, payload);
+                if (_availByTopic.TryGetValue(topic, out var avail))
+                    await HandleAvailabilityAsync(avail, payload);
+                else if (_updateByTopic.TryGetValue(topic, out var update))
+                    await HandleUpdateStateAsync(update, payload);
             }
-            else if (_availByTopic.TryGetValue(topic, out var avail))
-                await HandleAvailabilityAsync(avail, payload);
-            else if (_updateByTopic.TryGetValue(topic, out var update))
-                await HandleUpdateStateAsync(update, payload);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error handling ESPHome message on topic {Topic}", topic);
         }
+    }
+
+    // A topic matched by learned filters goes to every binding behind them; returns how many filters matched.
+    private async Task<int> HandleWildcardAsync(string topic, string payload)
+    {
+        var matched = 0;
+        foreach (var filter in _wildcardFilters)
+        {
+            if (!MqttTopic.Matches(filter, topic)) continue;
+            matched++;
+            if (_channelByStateTopic.TryGetValue(filter, out var route))
+                await HandleStateAsync(route, payload);
+            else if (_availByTopic.TryGetValue(filter, out var avail))
+                await HandleAvailabilityAsync(avail, payload);
+        }
+        return matched;
     }
 
     // homeassistant/<component>/[<node>/]<object_id>/config → parse component + object_id, build/merge the
@@ -382,12 +407,15 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
             if (channel.CommandTopic is not { } topic || channel.Encode is null) continue;
 
             var payload = channel.Encode(value);
-            if (payload is null) continue;
+            if (payload is null)
+            {
+                _logger.LogWarning("ESPHome command for {DeviceId} {Cap}: value {Value} not understood — not sent",
+                    command.DeviceId, capabilityId, value);
+                continue;
+            }
 
-            await _mqttClient.PublishAsync(new MqttApplicationMessageBuilder()
-                .WithTopic(topic)
-                .WithPayload(payload)
-                .Build());
+            var message = new MqttApplicationMessageBuilder().WithTopic(topic).WithPayload(payload).Build();
+            if (!await _mqttClient.TryPublishCommandAsync(message, _logger, Name, command.DeviceId.ToString())) return;
             _logger.LogInformation("ESPHome command for {DeviceId} {Cap} → {Topic}", command.DeviceId, capabilityId, topic);
         }
     }
@@ -398,13 +426,19 @@ public sealed class EspHomeMqttAdapter : IProtocolAdapter
         // A filter with no literal level ("#", "+/#") would claim the whole broker — not a sensor's topic.
         if (MqttTopic.IsFilter(topic) && !topic.Split('/').Any(level => level is not ("+" or "#"))) return;
         if (!_ownedTopics.TryAdd(topic, 0)) return; // already owned/subscribed
-        if (MqttTopic.IsFilter(topic)) _wildcardTopics[topic] = 0;
+        if (MqttTopic.IsFilter(topic))
+            lock (_wildcardGate)
+                _wildcardFilters = [.. _wildcardFilters, topic];
 
         if (topic.StartsWith(DiscoveryPrefix, StringComparison.Ordinal) ||
             topic.StartsWith(StatePrefix, StringComparison.Ordinal))
             return; // already covered by a static wildcard subscription
 
-        if (_mqttClient is null) return;
+        // Remembered before subscribing: a reconnect that happens now re-subscribes it with the rest (SubscribeAsync).
+        _learnedSubscriptions[topic] = 0;
+
+        // While the link is down the reconnect's SubscribeAsync picks it up.
+        if (_mqttClient is not { IsConnected: true }) return;
         try
         {
             await _mqttClient.SubscribeAsync(new MqttClientSubscribeOptionsBuilder()

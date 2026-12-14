@@ -7,28 +7,26 @@ namespace Domovoy.PluginSupervisor;
 using Configuration;
 using Plugins;
 
-using Domovoy.Common.Configuration;
-using Domovoy.Common.Logging;
+using Domovoy.Common.Hosting;
 using Domovoy.Contracts.Plugins;
 using Domovoy.MessageBus;
 
-using Prometheus;
 using Serilog;
 
 internal static class Program
 {
-    static void Main(string[] args)
+    static Task<int> Main(string[] args)
     {
         // The supervisor's own log goes to the house journal over the bus, as its plugins' does (plan «логи
         // плагинов» Л3) — it holds no connection to Mongo. The queue exists before the host, so what is said while
         // starting, before the bus is up, waits for it.
         var opsLog = new Plugins.Output.OpsLogQueue();
-        SerilogBootstrap.Initialize("PluginSupervisor", new Plugins.Output.OpsLogEventSink(opsLog));
-
-        try
+        return DomovoyHost.RunAsync(args, "PluginSupervisor", async args =>
         {
             var builder = WebApplication.CreateBuilder(args);
-            builder.Host.ConfigureSerilog();
+            // Bus connection (also for the plugin-settings channel: schema in, effective values out — applied live),
+            // UI-issued restart, Prometheus metrics on a standalone server at :9090.
+            builder.AddDomovoyService("plugin-supervisor");
 
             builder.Services.Configure<SupervisorOptions>(
                 builder.Configuration.GetSection(SupervisorOptions.SectionName));
@@ -67,10 +65,6 @@ internal static class Program
             builder.Services.AddSingleton<Plugins.PluginSupervisor>();
             builder.Services.AddHostedService(sp => sp.GetRequiredService<Plugins.PluginSupervisor>());
 
-            // Bus connection for the plugin-settings channel (schema in, effective values out — applied live).
-            builder.Services.Configure<RabbitMqConfig>(builder.Configuration.GetSection("RabbitMQ"));
-            builder.Services.AddSingleton<IMessageBus, RabbitMqConnection>();
-            builder.Services.AddSystemControl("plugin-supervisor"); // UI-issued restart (self-stop → restart policy)
             builder.Services.AddSingleton<PluginSettingsRegistry>();
             builder.Services.AddHostedService(sp => sp.GetRequiredService<PluginSettingsRegistry>());
 
@@ -97,9 +91,6 @@ internal static class Program
 
             if (!string.IsNullOrWhiteSpace(apiSocket))
                 app.Lifetime.ApplicationStarted.Register(() => SecureApiSocket(apiSocket, supervisorOptions.ApiSocketGroupId));
-
-            var metricServer = new MetricServer(port: 9090);
-            metricServer.Start();
 
             app.MapGet("/health", () => Results.Ok("Healthy"));
 
@@ -186,16 +177,8 @@ internal static class Program
                 return result == "not found" ? Results.NotFound(new { result }) : Results.Ok(new { result });
             });
 
-            app.Run();
-        }
-        catch (Exception ex)
-        {
-            Log.Fatal(ex, "Host terminated unexpectedly");
-        }
-        finally
-        {
-            Log.CloseAndFlush();
-        }
+            await app.RunAsync();
+        }, new Plugins.Output.OpsLogEventSink(opsLog));
     }
 
     // Flatten an entry for the API (manifest + live supervision state, no Process handle).

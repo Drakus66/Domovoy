@@ -29,14 +29,17 @@ public class ZonesController : ProxyController
         => Forward($"api/zones/{Uri.EscapeDataString(id)}", ct);
 
     [HttpPost]
+    [Authorize(Policy = WellKnownPermissions.ZonesManage)]
     public Task<IActionResult> Create(CancellationToken ct)
         => Forward("api/zones", ct);
 
     [HttpPut("{id}")]
+    [Authorize(Policy = WellKnownPermissions.ZonesManage)]
     public Task<IActionResult> Update(string id, CancellationToken ct)
         => Forward($"api/zones/{Uri.EscapeDataString(id)}", ct);
 
     [HttpDelete("{id}")]
+    [Authorize(Policy = WellKnownPermissions.ZonesManage)]
     public Task<IActionResult> Delete(string id, CancellationToken ct)
         => Forward($"api/zones/{Uri.EscapeDataString(id)}", ct);
 

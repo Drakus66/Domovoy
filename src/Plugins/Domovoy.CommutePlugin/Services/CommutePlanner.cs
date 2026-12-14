@@ -50,13 +50,10 @@ public sealed class CommutePlanner : BackgroundService
     private volatile string _destinationText = "";
     private volatile string _deadlineText = "";    // empty = depart now
 
-    // Спящий цикл будят обработчик шины и обработчик настроек — из других потоков, чем сам цикл.
-    // Раньше поле было volatile и продолжало указывать на CTS, уже утилизированный в finally: Cancel()
-    // на нём бросал ObjectDisposedException, и команда устройства уезжала в DLQ вместо пересчёта.
-    // Замок делает это невозможным: цикл обнуляет поле до Dispose, а будильник читает его под тем же
-    // замком — увидеть утилизированный экземпляр больше неоткуда.
-    private readonly object _wakeGate = new();
-    private CancellationTokenSource? _wake;
+    // Спящий цикл будят обработчик шины и обработчик настроек — из других потоков, чем сам цикл. Побудка
+    // во время такта запоминается и обрывает следующий сон (см. WakeSignal).
+    private readonly WakeSignal _wake = new();
+    private readonly PlaceCache _places;
     private SettingsClient.SiteLocationDto? _home;
     private DateTimeOffset _homeFetchedAt = DateTimeOffset.MinValue;
 
@@ -77,6 +74,7 @@ public sealed class CommutePlanner : BackgroundService
         _pluginSettings = pluginSettings;
         _logger = logger;
         _traffic = BuildTrafficProvider(); // from declared defaults until the supervisor sends saved values
+        _places = new PlaceCache(settings.GeocodeAsync);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -112,7 +110,8 @@ public sealed class CommutePlanner : BackgroundService
                 nextDelaySeconds = Math.Max(_options.MinIntervalSeconds, 30);
             }
 
-            await SleepInterruptiblyAsync(nextDelaySeconds, stoppingToken);
+            // A command woke us (now or during the pass) — fall through to an immediate recompute.
+            await _wake.SleepAsync(TimeSpan.FromSeconds(nextDelaySeconds), stoppingToken);
         }
     }
 
@@ -145,9 +144,12 @@ public sealed class CommutePlanner : BackgroundService
         var nowLocal = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, tz);
 
         // Start: the override if set, else home.
-        var origin = await ResolvePlaceAsync(_originText, ct)
+        var originText = _originText;
+        var destinationText = _destinationText;
+        _places.RetainOnly(originText, destinationText);
+        var origin = await _places.ResolveAsync(originText, ct)
                      ?? (home is null ? (GeoPoint?)null : new GeoPoint(home.Latitude, home.Longitude, home.Label ?? "Дом"));
-        var destination = await ResolvePlaceAsync(_destinationText, ct);
+        var destination = await _places.ResolveAsync(destinationText, ct);
 
         // Always echo the inputs back so the cards show the current start/destination/time.
         await PublishStateAsync(CommuteCapabilities.OriginDeviceId, "origin", new Dictionary<string, object?>
@@ -234,14 +236,6 @@ public sealed class CommutePlanner : BackgroundService
     };
 
     // --- Point resolution ---
-
-    /// <summary>A place is a bare "lat,lon" (offline-friendly, what the picker writes) or a name via the 2K geocoder.</summary>
-    private async Task<GeoPoint?> ResolvePlaceAsync(string? text, CancellationToken ct)
-    {
-        if (string.IsNullOrWhiteSpace(text)) return null;
-        if (GeoPoint.TryParseLatLon(text, out var direct)) return direct;
-        return await _settings.GeocodeAsync(text, ct);
-    }
 
     private async Task<SettingsClient.SiteLocationDto?> GetHomeAsync(CancellationToken ct)
     {
@@ -338,7 +332,7 @@ public sealed class CommutePlanner : BackgroundService
         if (command.DeviceId == CommuteCapabilities.OriginDeviceId
             && command.Set.TryGetValue(CommuteCapabilities.Origin, out var origin))
         {
-            _originText = AsString(origin) ?? "";
+            _originText = CapabilityValue.AsString(origin) ?? "";
             changed = true;
         }
 
@@ -346,12 +340,12 @@ public sealed class CommutePlanner : BackgroundService
         {
             if (command.Set.TryGetValue(CommuteCapabilities.Destination, out var dest))
             {
-                _destinationText = AsString(dest) ?? "";
+                _destinationText = CapabilityValue.AsString(dest) ?? "";
                 changed = true;
             }
             if (command.Set.TryGetValue(CommuteCapabilities.Deadline, out var deadline))
             {
-                _deadlineText = (AsString(deadline) ?? "").Trim();
+                _deadlineText = (CapabilityValue.AsString(deadline) ?? "").Trim();
                 changed = true;
             }
         }
@@ -366,51 +360,6 @@ public sealed class CommutePlanner : BackgroundService
         return Task.CompletedTask;
     }
 
-    /// <summary>Command values arrive as <see cref="JsonElement"/> over the wire; coerce them to text.</summary>
-    private static string? AsString(object? value) => value switch
-    {
-        null => null,
-        string s => s,
-        JsonElement { ValueKind: JsonValueKind.String } je => je.GetString(),
-        JsonElement { ValueKind: JsonValueKind.Number } je => je.GetRawText(),
-        JsonElement je => je.ToString(),
-        _ => value.ToString(),
-    };
-
-    /// <summary>Cut the current sleep short. Safe from any thread, and a no-op when the loop is awake.</summary>
-    private void Wake()
-    {
-        lock (_wakeGate) _wake?.Cancel();
-    }
-
-    /// <summary>Sleep for <paramref name="seconds"/> but wake early when a command arrives.</summary>
-    private async Task SleepInterruptiblyAsync(int seconds, CancellationToken stoppingToken)
-    {
-        var wake = new CancellationTokenSource();
-        lock (_wakeGate) _wake = wake;
-
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, wake.Token);
-        try
-        {
-            await Task.Delay(TimeSpan.FromSeconds(seconds), linked.Token);
-        }
-        catch (OperationCanceledException) when (wake.IsCancellationRequested && !stoppingToken.IsCancellationRequested)
-        {
-            // A command woke us — fall through to an immediate recompute.
-        }
-        catch (OperationCanceledException)
-        {
-            // Shutting down.
-        }
-        finally
-        {
-            // Порядок обязателен: сначала снять поле под замком, потом утилизировать. Иначе будильник
-            // из другого потока успел бы взять ссылку на уже утилизированный источник.
-            lock (_wakeGate)
-            {
-                if (ReferenceEquals(_wake, wake)) _wake = null;
-            }
-            wake.Dispose();
-        }
-    }
+    /// <summary>Cut the current sleep short — or the next one, when a pass is running. Safe from any thread.</summary>
+    private void Wake() => _wake.Wake();
 }

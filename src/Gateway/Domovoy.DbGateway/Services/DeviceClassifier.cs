@@ -66,10 +66,5 @@ public static class DeviceClassifier
     /// them. Mirrors EventInterceptor's attribute parsing.
     /// </summary>
     private static bool IsWritable(Capability c) =>
-        c.Attributes.TryGetValue(CapabilityAttributeKeys.Writable, out var v) && v switch
-        {
-            bool b => b,
-            JsonElement e => e.ValueKind == JsonValueKind.True,
-            _ => false,
-        };
+        c.Attributes.TryGetValue(CapabilityAttributeKeys.Writable, out var v) && CapabilityValue.AsBool(v) == true;
 }

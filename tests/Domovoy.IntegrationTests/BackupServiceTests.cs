@@ -253,6 +253,100 @@ public sealed class BackupServiceTests
     }
 
     [Fact]
+    public async Task Restore_survives_concurrent_upserts_and_remakes_the_indexes()
+    {
+        var db = _fx.Db;
+        await TimeSeriesInitializer.EnsureCollectionsAsync(db, NullLogger.Instance, 0);
+        var zones = db.GetCollection<BsonDocument>("zones");
+        var zoneId = "zone-race-" + Guid.NewGuid().ToString("N");
+        await zones.InsertOneAsync(new BsonDocument { { "_id", zoneId }, { "Name", "Snapshot" } });
+
+        var backupDir = NewTempDir();
+        var service = NewService(backupDir, pluginDir: null);
+        using var stop = new CancellationTokenSource();
+        try
+        {
+            var run = await service.CreateBackupAsync("manual");
+
+            // What the EventInterceptor does all the time: upserts of documents the bundle also carries. With
+            // drop → create → ordered insert, one of them landing first broke the restore on a duplicate _id.
+            var writer = Task.Run(async () =>
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    try
+                    {
+                        await zones.UpdateOneAsync(new BsonDocument("_id", zoneId),
+                            new BsonDocument("$set", new BsonDocument("Name", "Live")), new UpdateOptions { IsUpsert = true });
+                    }
+                    catch (MongoException)
+                    {
+                        // A write racing the rename itself may be refused; the restore is what is under test.
+                    }
+                    await Task.Delay(1);
+                }
+            });
+
+            await service.RestoreBackupAsync(run.FileName);
+            stop.Cancel();
+            await writer;
+
+            Assert.NotNull(await zones.Find(new BsonDocument("_id", zoneId)).FirstOrDefaultAsync());
+            var names = await (await db.ListCollectionNamesAsync()).ToListAsync();
+            Assert.DoesNotContain(names, n => n.StartsWith(BackupService.StagingPrefix, StringComparison.Ordinal));
+
+            // Indexes come back right away (the restore brings collections with their _id index only).
+            var keys = (await (await db.GetCollection<BsonDocument>(TimeSeriesInitializer.DeviceEventsCollection)
+                .Indexes.ListAsync()).ToListAsync()).Select(i => i["key"].AsBsonDocument).ToList();
+            Assert.Contains(new BsonDocument { { "Meta.Kind", 1 }, { "Timestamp", -1 } }, keys);
+            Assert.Contains(names, n => n == TimeSeriesInitializer.DeviceEventsCollection);
+        }
+        finally
+        {
+            stop.Cancel();
+            Directory.Delete(backupDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Restore_of_a_broken_bundle_leaves_the_live_data_untouched()
+    {
+        var db = _fx.Db;
+        await TimeSeriesInitializer.EnsureCollectionsAsync(db, NullLogger.Instance, 0);
+        var zones = db.GetCollection<BsonDocument>("zones");
+
+        var backupDir = NewTempDir();
+        var service = NewService(backupDir, pluginDir: null);
+        try
+        {
+            var run = await service.CreateBackupAsync("manual");
+
+            // Truncate the telemetry entry: it is loaded in place after the swap, so it must be caught before.
+            using (var zip = System.IO.Compression.ZipFile.Open(
+                Path.Combine(backupDir, run.FileName), System.IO.Compression.ZipArchiveMode.Update))
+            {
+                var name = $"collections/{TimeSeriesInitializer.SensorReadingsCollection}.bson";
+                zip.GetEntry(name)!.Delete();
+                await using var es = zip.CreateEntry(name).Open();
+                await es.WriteAsync(new byte[] { 0x40, 0, 0, 0, 0x01 });
+            }
+
+            var liveId = "zone-live-" + Guid.NewGuid().ToString("N");
+            await zones.InsertOneAsync(new BsonDocument { { "_id", liveId }, { "Name", "Made after the backup" } });
+
+            await Assert.ThrowsAsync<BackupFormatException>(() => service.RestoreBackupAsync(run.FileName));
+
+            Assert.NotNull(await zones.Find(new BsonDocument("_id", liveId)).FirstOrDefaultAsync());
+            var names = await (await db.ListCollectionNamesAsync()).ToListAsync();
+            Assert.DoesNotContain(names, n => n.StartsWith(BackupService.StagingPrefix, StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(backupDir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Illegal_file_names_are_rejected()
     {
         var backupDir = NewTempDir();

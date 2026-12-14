@@ -4,24 +4,32 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import i18n from 'i18next';
 import {
   Container, Box, Typography, Stack, LinearProgress, Alert, Card, CardActionArea,
   CardContent, Chip, Divider, List, ListItem, ListItemText,
 } from '@mui/material';
-import { modeApi, HomeState } from '../api/mode';
 import { historyApi, EventLogEntry } from '../api/history';
-import { capabilityDevicesApi } from '../api/capabilityDevices';
+import { apiErrorMessage } from '../api/errors';
+import { useDeviceNames } from '../components/devices/useDeviceNames';
+import { homeMode, homeModeOptions, switchHomeMode } from '../store/liveData';
+import { useCan } from '../store/permissions';
 import { fmtDateTime } from '../i18n/format';
 import { MODE_ICONS, modeIcon as iconFor } from '../components/modes/modeVisuals';
 import TriggerChip from '../components/common/TriggerChip';
 
 export default function Modes() {
   const { t } = useTranslation('modes');
-  const [state, setState] = useState<HomeState | null>(null);
-  const [options, setOptions] = useState<string[]>([]);
+  // Режим и список режимов — общие ресурсы (их же читают очаг, полоса состояния и плитка режимов).
+  const modeRes = homeMode.use();
+  const optionsRes = homeModeOptions.use();
+  const state = modeRes.data ?? null;
+  const options = optionsRes.data ?? [];
+  const canSwitch = useCan('modes.manage');
+  const { nameOf } = useDeviceNames();
   const [history, setHistory] = useState<EventLogEntry[]>([]);
-  const [deviceNames, setDeviceNames] = useState<Record<string, string>>({});
-  const [loading, setLoading] = useState(true);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const loading = modeRes.loading || optionsRes.loading || historyLoading;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -32,43 +40,39 @@ export default function Modes() {
   const blurbFor = (mode: string) =>
     mode in MODE_ICONS ? t(`blurbs.${mode}`) : t('blurbs.custom');
 
-  const refresh = useCallback(async () => {
-    setError(null);
+  const loadHistory = useCallback(async () => {
     try {
-      const [s, opts, hist] = await Promise.all([
-        modeApi.getMode(),
-        modeApi.getOptions(),
-        historyApi.getEvents({ kind: 'mode_change', capabilityId: 'home_mode', from: since, limit: 20 }),
-      ]);
-      setState(s);
-      setOptions(opts);
-      setHistory(hist);
-    } catch {
-      setError(t('error.load'));
+      setHistory(await historyApi.getEvents({ kind: 'mode_change', capabilityId: 'home_mode', from: since, limit: 20 }));
+    } catch (err) {
+      setError(apiErrorMessage(err, i18n.t('modes:error.load')));
     } finally {
-      setLoading(false);
+      setHistoryLoading(false);
     }
   }, [since]);
 
-  useEffect(() => { refresh(); }, [refresh]);
-
-  // Device names for presence attribution — "which sensor drove the switch" (Epic 2G tail).
+  useEffect(() => { loadHistory(); }, [loadHistory]);
   useEffect(() => {
-    capabilityDevicesApi.getDevices()
-      .then((ds) => setDeviceNames(Object.fromEntries(ds.map((d) => [d.id, d.name]))))
-      .catch(() => undefined);
-  }, []);
+    if (modeRes.error || optionsRes.error) setError(apiErrorMessage(modeRes.error ?? optionsRes.error, i18n.t('modes:error.load')));
+  }, [modeRes.error, optionsRes.error]);
+
+  // Запись журнала пишется асинхронно — история перечитывается чуть позже переключения; таймер
+  // снимается, если страницу закрыли раньше.
+  const [historyTick, setHistoryTick] = useState(0);
+  useEffect(() => {
+    if (historyTick === 0) return;
+    const id = setTimeout(loadHistory, 600);
+    return () => clearTimeout(id);
+  }, [historyTick, loadHistory]);
 
   const switchTo = async (mode: string) => {
     if (busy || mode === state?.mode) return;
     setBusy(true);
     setError(null);
     try {
-      setState(await modeApi.setMode(mode));
-      // The event-log record is written asynchronously; re-pull shortly after.
-      setTimeout(refresh, 600);
-    } catch {
-      setError(t('error.switch', { mode: nameFor(mode) }));
+      await switchHomeMode(mode);
+      setHistoryTick((n) => n + 1);
+    } catch (err) {
+      setError(apiErrorMessage(err, t('error.switch', { mode: nameFor(mode) })));
     } finally {
       setBusy(false);
     }
@@ -120,7 +124,7 @@ export default function Modes() {
                   bgcolor: selected ? 'action.selected' : 'background.paper',
                 }}
               >
-                <CardActionArea onClick={() => switchTo(mode)} disabled={busy} sx={{ height: '100%' }}>
+                <CardActionArea onClick={() => switchTo(mode)} disabled={busy || !canSwitch} sx={{ height: '100%' }}>
                   <CardContent sx={{ textAlign: 'center', py: 3 }}>
                     <Box sx={{ color: selected ? 'primary.main' : 'text.secondary', '& svg': { fontSize: 40 } }}>
                       {iconFor(mode)}
@@ -154,7 +158,7 @@ export default function Modes() {
                           </Typography>
                           <TriggerChip kind={h.triggerSource}
                             id={h.triggerId}
-                            name={h.triggerId ? deviceNames[h.triggerId] ?? null : null} />
+                            name={h.triggerId ? nameOf(h.triggerId, '') || null : null} />
                         </Stack>
                       }
                       secondary={fmtDateTime(h.timestamp)}

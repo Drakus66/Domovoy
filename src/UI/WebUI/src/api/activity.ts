@@ -3,6 +3,7 @@
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
 import apiClient from './client';
+import { queryParams } from './queryParams';
 
 /** `plugin` — records of installed plugins (their service is `plugin:<id>`); `system` — the core's own. */
 export type ActivitySource = 'device' | 'automation' | 'block' | 'system' | 'plugin';
@@ -41,13 +42,12 @@ export interface ActivityQuery {
   limit?: number;
 }
 
-const params = (q: ActivityQuery) =>
-  Object.fromEntries(Object.entries(q).filter(([, v]) => v !== undefined && v !== ''));
+const params = (q: ActivityQuery) => queryParams(q);
 
 export const activityApi = {
   /** Unified, filterable feed of device events + automation runs + system logs. */
-  get: (q: ActivityQuery = {}): Promise<ActivityEntry[]> =>
-    apiClient.get<ActivityEntry[]>('/api/activity', { params: params(q) }).then((r) => r.data),
+  get: (q: ActivityQuery = {}, signal?: AbortSignal): Promise<ActivityEntry[]> =>
+    apiClient.get<ActivityEntry[]>('/api/activity', { params: params(q), signal }).then((r) => r.data),
 
   /**
    * How many rows match — counted in the database, nothing shipped. For a headline number, asking for

@@ -12,13 +12,17 @@ namespace Domovoy.ApiGateway.Controllers;
 /// Thin reverse proxy for the backup platform (roadmap Epic 3A) — the bundles live on the DbGateway side
 /// (the only Mongo-talking service). JSON endpoints mirror <see cref="SettingsController"/>; download and
 /// upload stream the zip instead of buffering it as a string. Gated on <c>system.admin</c> — a bundle contains
-/// the entire household's data and a restore replaces it.
+/// the entire household's data and a restore replaces it. Run, restore, upload and download go through
+/// <see cref="LongClient"/>: they take minutes on a large household, and the ordinary 10-second client cut them off.
 /// </summary>
 [ApiController]
 [Route("api/backup")]
 [Authorize(Policy = WellKnownPermissions.SystemAdmin)]
 public class BackupController : ProxyController
 {
+    /// <summary>The db-gateway client without a timeout (bounded by the caller's connection instead).</summary>
+    public const string LongClient = "db-gateway-backup";
+
     public BackupController(IHttpClientFactory httpClientFactory) : base(httpClientFactory) { }
 
     [HttpGet("settings")]
@@ -35,7 +39,7 @@ public class BackupController : ProxyController
 
     [HttpPost("run")]
     public Task<IActionResult> Run(CancellationToken ct)
-        => Forward("api/backup/run", ct);
+        => ForwardTo(LongClient, "api/backup/run", ct);
 
     [HttpDelete("{file}")]
     public Task<IActionResult> Delete(string file, CancellationToken ct)
@@ -43,7 +47,7 @@ public class BackupController : ProxyController
 
     [HttpPost("{file}/restore")]
     public Task<IActionResult> Restore(string file, CancellationToken ct)
-        => Forward($"api/backup/{Uri.EscapeDataString(file)}/restore", ct);
+        => ForwardTo(LongClient, $"api/backup/{Uri.EscapeDataString(file)}/restore", ct);
 
     /// <summary>
     /// Скачивание бандла. Отдельного кода больше не требует: базовая прокачка и так переливает ответ
@@ -51,11 +55,11 @@ public class BackupController : ProxyController
     /// </summary>
     [HttpGet("{file}/download")]
     public Task<IActionResult> Download(string file, CancellationToken ct)
-        => Forward($"api/backup/{Uri.EscapeDataString(file)}/download", ct);
+        => ForwardTo(LongClient, $"api/backup/{Uri.EscapeDataString(file)}/download", ct);
 
     /// <summary>Переезд на другой хост: сырое тело zip уходит наверх потоком, без ограничения размера.</summary>
     [HttpPost("upload")]
     [DisableRequestSizeLimit]
     public Task<IActionResult> Upload(CancellationToken ct)
-        => Forward("api/backup/upload", ct);
+        => ForwardTo(LongClient, "api/backup/upload", ct);
 }

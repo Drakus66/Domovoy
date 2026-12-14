@@ -13,6 +13,15 @@
         <PackageReference Include="Serilog.Extensions.Hosting" />
         <PackageReference Include="Serilog.Sinks.Console" />
         <PackageReference Include="Serilog.Sinks.MongoDB" />
+        <!-- Сервер метрик общей рамки службы (Hosting/DomovoyHost.cs). -->
+        <PackageReference Include="prometheus-net" />
+        <!-- Клиент db-gateway, общий для служб (Http/DbGatewayHttp.cs). -->
+        <PackageReference Include="Microsoft.Extensions.Http" />
     </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\Domovoy.MessageBus\Domovoy.MessageBus.csproj" />
+    </ItemGroup>
+
 
 </Project>

@@ -60,15 +60,32 @@ export function resetSharedResources(): void {
   resetters.forEach((reset) => reset());
 }
 
+export interface SharedResourceOptions<T> {
+  /** Вызывается при сбросе ресурса (тесты) — для внешнего состояния, связанного с ним. */
+  onReset?: () => void;
+  /**
+   * Что делать с ответом опроса, который ушёл ДО последнего `set()`. По умолчанию ответ
+   * отбрасывается: он старше значения, записанного локально (оптимистичная правка, push-событие).
+   * Ресурс, у которого `set()` вызывается постоянно (живое состояние устройств по SignalR), задаёт
+   * слияние — иначе в оживлённом доме ни один опрос не применился бы.
+   */
+  mergeStale?: (fetched: T, current: T | undefined) => T;
+}
+
 export function createSharedResource<T>(
   fetcher: () => Promise<T>,
   intervalMs: number,
-  onReset?: () => void,
+  options: SharedResourceOptions<T> = {},
 ): SharedResourceHandle<T> {
+  const { onReset, mergeStale } = options;
   let state: ResourceState<T> = { data: undefined, loading: true, error: undefined };
   const listeners = new Set<() => void>();
   let timer: ReturnType<typeof setInterval> | null = null;
   let inFlight: Promise<void> | null = null;
+  // Версия локального значения: растёт на каждом set(). Запрос запоминает версию на старте, и если
+  // к его ответу она сменилась — ответ старше того, что уже показано.
+  let version = 0;
+  let inFlightVersion = -1;
 
   const emit = () => listeners.forEach((l) => l());
 
@@ -79,32 +96,65 @@ export function createSharedResource<T>(
 
   const load = (): Promise<void> => {
     // Совпавшие по времени запросы разных компонентов схлопываются в один — иначе первый кадр после
-    // монтирования четырёх потребителей дал бы четыре одинаковых запроса.
-    if (inFlight) return inFlight;
+    // монтирования четырёх потребителей дал бы четыре одинаковых запроса. Но к запросу, начатому до
+    // последнего set(), не присоединяемся: его ответ будет отброшен, а вызывающему (refresh после
+    // действия) нужно свежее значение.
+    if (inFlight && inFlightVersion === version) return inFlight;
 
-    inFlight = fetcher()
-      .then((data) => { setState({ data, loading: false, error: undefined }); })
+    const startedAt = version;
+    const request: Promise<void> = fetcher()
+      .then((data) => {
+        if (startedAt === version) {
+          setState({ data, loading: false, error: undefined });
+        } else if (mergeStale) {
+          setState({ data: mergeStale(data, state.data), loading: false, error: undefined });
+        } else if (state.loading) {
+          setState({ loading: false });
+        }
+      })
       .catch((error) => {
         // Прошлое значение сохраняем: сбой шлюза не должен опустошать интерфейс, который уже что-то
         // показывает (offline-first и здесь тоже).
         setState({ loading: false, error });
       })
-      .finally(() => { inFlight = null; });
+      .finally(() => { if (inFlight === request) inFlight = null; });
 
-    return inFlight;
+    inFlight = request;
+    inFlightVersion = startedAt;
+    return request;
+  };
+
+  const startTimer = () => {
+    if (timer === null) timer = setInterval(load, intervalMs);
+  };
+  const stopTimer = () => {
+    if (timer !== null) { clearInterval(timer); timer = null; }
+  };
+
+  // Скрытая вкладка (свёрнутое окно, выключенный экран планшета) не опрашивает: данные всё равно
+  // никто не видит. При возвращении — сразу свежий запрос и снова таймер.
+  const onVisibility = () => {
+    if (listeners.size === 0) return;
+    if (document.hidden) {
+      stopTimer();
+    } else {
+      load();
+      startTimer();
+    }
   };
 
   const subscribe = (listener: () => void) => {
     listeners.add(listener);
     if (listeners.size === 1) {
       load();
-      timer = setInterval(load, intervalMs);
+      if (!document.hidden) startTimer();
+      document.addEventListener('visibilitychange', onVisibility);
     }
     return () => {
       listeners.delete(listener);
-      if (listeners.size === 0 && timer !== null) {
-        clearInterval(timer);
-        timer = null;
+      if (listeners.size === 0) {
+        stopTimer();
+        document.removeEventListener('visibilitychange', onVisibility);
       }
     };
   };
@@ -114,6 +164,8 @@ export function createSharedResource<T>(
   resetters.push(() => {
     state = { data: undefined, loading: true, error: undefined };
     inFlight = null;
+    version = 0;
+    inFlightVersion = -1;
     onReset?.();
     emit();
   });
@@ -135,6 +187,7 @@ export function createSharedResource<T>(
     },
     refresh: load,
     set(updater) {
+      version += 1;
       setState({ data: updater(state.data), loading: false });
     },
     peek: () => state.data,

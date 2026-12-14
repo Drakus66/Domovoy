@@ -5,15 +5,12 @@
 using System.Text.Json;
 
 using Domovoy.Contracts.Devices;
-using Domovoy.Contracts.Home;
 
 namespace Domovoy.AssistantService.Gateway;
 
 // Shapes of the DbGateway answers the tools read. Local on purpose: the assistant reads a handful of
 // fields and must keep working when the gateway adds more (System.Text.Json ignores the unknown ones).
-
-public sealed record ZoneDto(
-    string Id, string Name, string? ParentZoneId, string? Kind, int Order, ZoneAccess? Access = null);
+// Shapes other services read too live in Domovoy.Contracts (zones, the home mode, the site location).
 
 public sealed record CapabilityDto(
     string Id, string Kind, bool Writable, string? Unit, double? Min, double? Max, double? Step,
@@ -51,8 +48,6 @@ public sealed record SceneTargetDto(string DeviceId, Dictionary<string, JsonElem
 
 public sealed record SceneDto(string Id, string Name, string? Description, List<SceneTargetDto>? Targets);
 
-public sealed record ModeDto(string Mode, string? Source, DateTime UpdatedAt);
-
 public sealed record EventRowDto(
     DateTime Timestamp, string DeviceId, string? ZoneId, string Kind, string CapabilityId,
     JsonElement? OldValue, JsonElement? NewValue, string TriggerSource, string? TriggerId,
@@ -68,8 +63,6 @@ public sealed record EnergyConsumptionDto(
 public sealed record EnergyCostDto(DateTime From, DateTime To, string? Currency, double TotalKwh, double TotalCost);
 
 public sealed record HomeStoryDto(DateTime Date, string? Paragraph);
-
-public sealed record LocationDto(string? TimeZoneId);
 
 /// <summary>Any document with a display name — rules, blocks, users, tokens.</summary>
 public sealed record NamedDto(string? Id, string? Name, string? DisplayName)

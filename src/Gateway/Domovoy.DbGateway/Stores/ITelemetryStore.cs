@@ -47,11 +47,28 @@ public interface ITelemetryStore
         string? deviceId, string? capabilityId, string? zoneId,
         DateTime? from, DateTime? to, string? bucket, string? agg, CancellationToken ct);
 
-    /// <summary>Rollup of many (device, capability) series in one round-trip (dashboard fill). Throws
-    /// <see cref="ArgumentException"/> on a bad bucket/agg or too many series.</summary>
+    /// <summary>Rollup of many (device, capability) series in one round-trip (dashboard fill): at most
+    /// <paramref name="maxPoints"/> newest buckets of <b>each</b> series. <c>delta</c> is the reset-aware growth of a
+    /// cumulative counter per bucket, counted from the previous sample of the series (which may lie in an earlier
+    /// bucket). Throws <see cref="ArgumentException"/> on a bad bucket/agg or too many series.</summary>
     Task<IReadOnlyList<SeriesResult>> AggregateBatchAsync(
         IReadOnlyList<SeriesSpec>? series, DateTime? from, DateTime? to,
         string? bucket, string? agg, int? maxPoints, CancellationToken ct);
+
+    /// <summary>
+    /// Growth of each cumulative series (an <c>energy</c> counter) over the window, summed by the store: the sum of
+    /// sample-to-sample increases, a drop read as a counter reset. Not bounded by bucket counts, so a long window
+    /// over many devices is counted whole. A series with no samples has total 0.
+    /// </summary>
+    Task<IReadOnlyList<SeriesTotal>> GrowthBySeriesAsync(
+        IReadOnlyList<SeriesSpec>? series, DateTime? from, DateTime? to, CancellationToken ct);
+
+    /// <summary>
+    /// Growth of all the given cumulative series together, per minute/hour/day bucket (the same per-sample growth
+    /// as <see cref="GrowthBySeriesAsync"/>). Throws <see cref="ArgumentException"/> on a bad bucket.
+    /// </summary>
+    Task<IReadOnlyList<BucketTotal>> GrowthByBucketAsync(
+        IReadOnlyList<SeriesSpec>? series, DateTime? from, DateTime? to, string? bucket, CancellationToken ct);
 
     /// <summary>The most recent event-log row per requested device (batch provenance). Throws
     /// <see cref="ArgumentException"/> on too many devices.</summary>
@@ -79,6 +96,12 @@ public record SeriesSpec(string DeviceId, string CapabilityId);
 
 /// <summary>Aggregated buckets for one requested series.</summary>
 public record SeriesResult(string DeviceId, string CapabilityId, IReadOnlyList<AggregateBucket> Buckets);
+
+/// <summary>Total of one requested series over a window (see <see cref="ITelemetryStore.GrowthBySeriesAsync"/>).</summary>
+public record SeriesTotal(string DeviceId, string CapabilityId, double Total);
+
+/// <summary>Total of one time bucket across the requested series (see <see cref="ITelemetryStore.GrowthByBucketAsync"/>).</summary>
+public record BucketTotal(DateTime Timestamp, double Total);
 
 /// <summary>The latest event-log row for one device ("who changed it last").</summary>
 public record LatestEventRow(

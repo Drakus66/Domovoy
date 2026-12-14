@@ -5,6 +5,7 @@
 using System.Globalization;
 
 using Domovoy.Access;
+using Domovoy.AssistantService.Resolution;
 using Domovoy.Contracts.Security;
 
 namespace Domovoy.AssistantService.Tools.Read;
@@ -35,6 +36,12 @@ public sealed class DiaryTool : HouseToolBase
 
     public override async Task<ToolAnswer> InvokeAsync(ToolCall call, CancellationToken ct)
     {
+        // The diary is prose about the whole house — who came and went, every room — and cannot be cut by zone.
+        // So it is for those who live here and see all of it.
+        var house = (await _kit.House.GetAsync(TimeSpan.FromMinutes(1), ct)).For(call.Caller);
+        if (!ReadAccess.SeesHouseLevel(call.Caller) || !house.IsWholeHouse)
+            return ToolAnswer.Problem("Дневник рассказывает обо всём доме — он открыт только тем, кому виден весь дом.");
+
         var zone = await _kit.Clock.ZoneAsync(ct);
         var today = TimeZoneInfo.ConvertTimeFromUtc(_kit.Clock.UtcNow, zone).Date;
 

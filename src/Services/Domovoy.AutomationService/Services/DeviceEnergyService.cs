@@ -4,7 +4,6 @@
 
 using Domovoy.Contracts.Capabilities;
 using Domovoy.Contracts.Home;
-using Domovoy.Contracts.Messaging;
 using Domovoy.MessageBus;
 
 namespace Domovoy.AutomationService.Services;
@@ -110,7 +109,7 @@ public sealed class DeviceEnergyService : BackgroundService
             var seed = 0d;
             if (device.State.TryGetValue(CapabilityIds.Energy, out var raw)
                 && raw.ValueKind == System.Text.Json.JsonValueKind.Number
-                && raw.TryGetDouble(out var kwh) && kwh > 0)
+                && CapabilityValue.AsNumber(raw) is { } kwh && kwh > 0)
                 seed = kwh;
 
             _accumulators[id] = new Accumulator { Kwh = seed };
@@ -204,13 +203,6 @@ public sealed class DeviceEnergyService : BackgroundService
     /// DbGateway this is a platform estimate: it updates the read-model and telemetry, but does not touch
     /// reachability and does not enter the activity journal (see EventInterceptor).
     /// </summary>
-    private async Task PublishAsync(Guid deviceId, IReadOnlyDictionary<string, object?> state, CancellationToken ct)
-    {
-        var envelope = Envelope<DeviceStateReportV1>.Create(
-            MessageTypes.DeviceState,
-            source: $"energy:{deviceId}",
-            data: new DeviceStateReportV1(deviceId, state),
-            subject: deviceId.ToString());
-        await _bus.PublishAsync(BusTopology.StateExchange, BusTopology.DeviceStateUpdatedKey, envelope, ct);
-    }
+    private Task PublishAsync(Guid deviceId, IReadOnlyDictionary<string, object?> state, CancellationToken ct) =>
+        _bus.PublishStateAsync(deviceId, $"energy:{deviceId}", state, ct);
 }

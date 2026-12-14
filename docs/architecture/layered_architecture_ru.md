@@ -45,9 +45,9 @@ capability-миграции состав — **2 backend-сервиса + 2 шл
   Маршрутизация — встроенный endpoint routing (Ocelot убран).
 
 ### Общие и инфраструктурные
-- **`Domovoy.Common`** — общий код (`IMessageBus`, `MessageBusConfiguration`, события моста,
-  `SerilogBootstrap`). **Внимание:** часть legacy-моделей здесь помечена к удалению (Шаг 5) — новый
-  код должен зависеть от `Domovoy.Contracts`, а не от `Common.Models.*`.
+- **`Domovoy.Common`** — общий код служб: каркас запуска (`DomovoyHost`, `AddDomovoyService`),
+  `SerilogBootstrap`, `SemVerComparer`. Типов сообщений шины здесь нет: все они — в `Domovoy.Contracts`
+  (последними туда переехали сообщения моста Zigbee, шина v7).
 - **`Domovoy.MessageBus`** — RabbitMQ-подключение (`RabbitMQConnection`), ленивая декларация exchange'ей.
 - **WebUI** — индекс = страница `/devices` (список из `GET /api/capability-devices`, контролы по
   `kind` каждой capability, команды через `POST /api/device-control/{id}/set`, live по SignalR).

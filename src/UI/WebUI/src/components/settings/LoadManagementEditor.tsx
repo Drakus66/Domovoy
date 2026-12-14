@@ -2,10 +2,10 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Alert, Box, Button, FormControlLabel, IconButton, InputAdornment, MenuItem, Stack, Switch, TextField, Typography,
+  Box, Button, FormControlLabel, IconButton, InputAdornment, MenuItem, Stack, Switch, TextField, Typography,
 } from '@mui/material';
 import SaveRoundedIcon from '@mui/icons-material/SaveRounded';
 import AddRoundedIcon from '@mui/icons-material/AddRounded';
@@ -13,6 +13,8 @@ import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import {
   loadManagementApi, POWER_SOURCES, SINGLE_PHASES, type PhaseLimit, type PowerBudget,
 } from '../../api/loadManagement';
+import { useSettingsDocument } from './useSettingsDocument';
+import SettingsDocumentAlerts from './SettingsDocumentAlerts';
 
 /**
  * Load-management editor (roadmap Epic 3C-LM) — a self-contained Settings section (like TariffEditor).
@@ -27,23 +29,19 @@ export default function LoadManagementEditor() {
   const [phaseLimits, setPhaseLimits] = useState<PhaseLimit[]>([]);
   const [restoreMarginWatts, setRestoreMarginWatts] = useState(100);
   const [minDwellSeconds, setMinDwellSeconds] = useState(120);
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    loadManagementApi.getSettings()
-      .then((s) => {
-        setEnabled(s.enabled);
-        setBudgets(s.budgets ?? []);
-        setPhaseLimits(s.phaseLimits ?? []);
-        setRestoreMarginWatts(s.restoreMarginWatts ?? 100);
-        setMinDwellSeconds(s.minDwellSeconds ?? 120);
-      })
-      .catch(() => { /* keep defaults; a save creates the document */ });
-  }, []);
-
-  const touched = () => setSaved(false);
+  const doc = useSettingsDocument(
+    loadManagementApi.getSettings,
+    () => loadManagementApi.saveSettings({ enabled, budgets, restoreMarginWatts, minDwellSeconds, phaseLimits }),
+    (s) => {
+      setEnabled(s.enabled);
+      setBudgets(s.budgets ?? []);
+      setPhaseLimits(s.phaseLimits ?? []);
+      setRestoreMarginWatts(s.restoreMarginWatts ?? 100);
+      setMinDwellSeconds(s.minDwellSeconds ?? 120);
+    },
+  );
+  const { touched } = doc;
 
   const addBudget = () => {
     const used = new Set(budgets.map((b) => b.powerSource));
@@ -67,26 +65,9 @@ export default function LoadManagementEditor() {
     touched();
   };
 
-  const save = async () => {
-    setSaving(true); setError(null); setSaved(false);
-    try {
-      const s = await loadManagementApi.saveSettings({
-        enabled, budgets, restoreMarginWatts, minDwellSeconds, phaseLimits,
-      });
-      setEnabled(s.enabled); setBudgets(s.budgets); setPhaseLimits(s.phaseLimits ?? []);
-      setRestoreMarginWatts(s.restoreMarginWatts); setMinDwellSeconds(s.minDwellSeconds);
-      setSaved(true);
-    } catch {
-      setError(t('errors.save'));
-    } finally {
-      setSaving(false);
-    }
-  };
-
   return (
     <Stack spacing={2}>
-      {saved && <Alert severity="success" onClose={() => setSaved(false)}>{t('loadManagement.saved')}</Alert>}
-      {error && <Alert severity="warning" onClose={() => setError(null)}>{error}</Alert>}
+      <SettingsDocumentAlerts doc={doc} savedText={t('loadManagement.saved')} />
 
       <FormControlLabel
         control={<Switch checked={enabled} onChange={(e) => { setEnabled(e.target.checked); touched(); }} />}
@@ -166,7 +147,7 @@ export default function LoadManagementEditor() {
       </Stack>
 
       <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
-        <Button variant="contained" startIcon={<SaveRoundedIcon />} onClick={save} disabled={saving}>
+        <Button variant="contained" startIcon={<SaveRoundedIcon />} onClick={doc.save} disabled={doc.saving || !doc.canSave}>
           {t('loadManagement.save')}
         </Button>
       </Box>

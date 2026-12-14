@@ -2,7 +2,6 @@
 // Copyright (C) 2025-2026 Ilya Dryagin
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
-using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
@@ -31,21 +30,19 @@ public sealed class PluginTokenIntrospector
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<PluginTokenIntrospector> _logger;
-    private readonly TimeProvider _clock;
-    private readonly ConcurrentDictionary<string, (PluginTokenIdentity Identity, DateTimeOffset At)> _cache = new(StringComparer.Ordinal);
+    private readonly TtlCache<PluginTokenIdentity> _cache;
 
     public PluginTokenIntrospector(IHttpClientFactory httpClientFactory, ILogger<PluginTokenIntrospector> logger, TimeProvider? clock = null)
     {
         _httpClientFactory = httpClientFactory;
         _logger = logger;
-        _clock = clock ?? TimeProvider.System;
+        _cache = new TtlCache<PluginTokenIdentity>(CacheFor, clock);
     }
 
     public async Task<PluginTokenIdentity?> IntrospectAsync(string token, CancellationToken ct)
     {
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
-        var now = _clock.GetUtcNow();
-        if (_cache.TryGetValue(key, out var hit) && now - hit.At < CacheFor) return hit.Identity;
+        if (_cache.TryGet(key, out var hit)) return hit;
 
         PluginTokenIdentity? identity;
         try
@@ -67,18 +64,10 @@ public sealed class PluginTokenIntrospector
 
         // Only a "yes" is kept: the key is whatever an anonymous request sends, so remembering every "no" would let a
         // stream of made-up tokens grow the cache without end. Expired entries go when the cache grows.
-        if (identity is null) _cache.TryRemove(key, out _);
-        else
-        {
-            if (_cache.Count >= PruneAbove)
-                foreach (var (stale, entry) in _cache)
-                    if (now - entry.At >= CacheFor) _cache.TryRemove(stale, out _);
-            _cache[key] = (identity, now);
-        }
+        if (identity is null) _cache.Remove(key);
+        else _cache.Set(key, identity);
         return identity;
     }
-
-    private const int PruneAbove = 256;
 }
 
 /// <summary>The supervisor's answer about a token.</summary>

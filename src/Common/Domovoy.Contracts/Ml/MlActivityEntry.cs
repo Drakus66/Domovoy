@@ -49,6 +49,7 @@ public static class MlActivitySources
 {
     public const string Trainer = "trainer";
     public const string Discovery = "discovery";
+    /// <summary>The removed 2C co-occurrence proposer; kept so entries it wrote earlier still read back by name.</summary>
     public const string RuleSuggester = "rule_suggester";
     public const string MlTaskSuggester = "ml_task_suggester";
 }

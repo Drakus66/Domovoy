@@ -10,7 +10,7 @@
 - Опционально: Zigbee USB-стик + `data/zigbee2mqtt/configuration.yaml`. Без них контейнер `zigbee2mqtt` будет рестартиться, остальное работает.
 
 ## 1. `.env`
-В корне репозитория (значения по умолчанию совпадают с Z2M-конфигом, чтобы Zigbee2MQTT смог зайти на RabbitMQ-MQTT):
+В корне репозитория:
 
 ```env
 RABBITMQ_DEFAULT_USER=user
@@ -20,7 +20,39 @@ RABBITMQ_DEFAULT_PASS=user
 ZIGBEE_DEVICE_PATH=/dev/serial/by-id/usb-Itead_Sonoff_Zigbee_3.0_USB_Dongle_Plus_V2_<id>-if00-port0
 ```
 
-Эти креды должны совпадать с `mqtt.user`/`mqtt.password` в [`data/zigbee2mqtt/configuration.yaml`](../data/zigbee2mqtt/configuration.yaml) (по умолчанию там `user/user`).
+Адрес брокера и учётку Zigbee2MQTT берёт из compose (переменные `ZIGBEE2MQTT_CONFIG_MQTT_*`), они
+перекрывают `mqtt.server`/`mqtt.user`/`mqtt.password` в
+[`data/zigbee2mqtt/configuration.yaml`](../data/zigbee2mqtt/configuration.yaml) — синхронизировать их руками больше
+не нужно.
+
+## 1a. Учётка MQTT для устройств
+
+MQTT 1883 открыт в домашнюю сеть: в него ходят Zigbee2MQTT, Shelly, платы ESPHome и сам connectivity-service.
+Раньше все они входили под учёткой администратора шины (`RABBITMQ_DEFAULT_USER`), которой доступны все очереди
+и консоль RabbitMQ. С топологии v12 у устройств своя учётка: `MQTT_DEVICE_USER` / `MQTT_DEVICE_PASSWORD`. Её
+создаёт одноразовый сервис `rabbitmq-device-user` при каждом `docker compose up` (меняется пароль в `.env` —
+меняется и в брокере). Права — только MQTT: обменник `amq.topic` и очереди подписок `mqtt-subscription-*`, без
+консоли управления и очередей шины. Учётки плагинов (`plugin-<id>`) создаёт супервизор плагинов, эта им не
+нужна.
+
+**Перенос установки, где устройства настроены на учётку администратора:**
+
+1. Задать в `.env` обе переменные: имя (например `domovoy-devices`; не совпадает с `RABBITMQ_DEFAULT_USER`, не
+   начинается с `plugin-`) и длинный случайный пароль (`openssl rand -base64 24`).
+2. `docker compose up -d`. В журнале `docker compose logs rabbitmq-device-user` — строка «MQTT device account …
+   is ready». connectivity-service и Zigbee2MQTT переподключаются под новой учёткой сами.
+3. Перенастроить устройства на новую учётку: Shelly — Settings → MQTT
+   ([`shelly_setup_ru.md`](shelly_setup_ru.md)); платы ESPHome — `mqtt: username/password` в YAML и прошивка по
+   OTA ([`esphome_setup_ru.md`](esphome_setup_ru.md)); платы на Domovoy Native — логин и пароль MQTT в скетче.
+   До перенастройки они продолжают работать под учёткой администратора.
+4. Когда все устройства перенесены, сменить `RABBITMQ_DEFAULT_PASS` — тогда старый пароль, записанный в
+   устройствах, перестанет открывать шину. ⚠️ RabbitMQ берёт пароль администратора из окружения только при
+   создании своего каталога данных: на работающей установке пароль меняют в самом брокере
+   (`docker exec rabbitmq rabbitmqctl change_password <пользователь> <пароль>`) и в `.env`, затем
+   `docker compose up -d`.
+
+Если задана только одна из двух переменных или имя совпадает с администратором, `rabbitmq-device-user`
+завершается с ошибкой, и connectivity-service не стартует — это сделано намеренно, чтобы ошибка была видна.
 
 ## 2. Запуск стека (без Zigbee)
 
@@ -80,7 +112,8 @@ docker compose up -d
 - `mqtt.server: mqtt://rabbitmq:1883` + `user/user` — должно совпадать с `.env`.
 - При смене `channel` / `pan_id` / `network_key` существующие Zigbee-устройства придётся перепаривать.
 
-Z2M frontend: http://localhost:8081.
+Z2M frontend: http://localhost:8081 — только с самого хоста (своего входа у фронтенда нет). С другой машины —
+через SSH-туннель (`ssh -L 8081:127.0.0.1:8081 <сервер>`) или на время `DOMOVOY_INTERNAL_BIND=0.0.0.0`.
 
 ## 3. Эмулятор (локально, не в docker)
 
@@ -130,9 +163,9 @@ dotnet run
 | SignalR hub | ws://localhost:5000/hub/devices |
 | RabbitMQ Management | http://localhost:15672 (user/pass из `.env`) |
 | MongoDB | mongodb://localhost:27017/domovoy |
-| Prometheus | http://localhost:9090 |
-| Mongo exporter | http://localhost:9216/metrics |
-| Zigbee2MQTT UI | http://localhost:8081 (если поднят) |
+| Prometheus | http://localhost:9090 (только с хоста) |
+| Mongo exporter | http://localhost:9216/metrics (только с хоста) |
+| Zigbee2MQTT UI | http://localhost:8081 (профиль `zigbee`, только с хоста) |
 | Эмулятор UI | http://localhost:5080 |
 
 ## 7. Полезные команды
@@ -156,14 +189,27 @@ docker compose exec mongodb mongosh domovoy --eval "db.capability_devices.find()
 
 ## 8. Траблшутинг
 
-- **Контейнер `zigbee2mqtt` в рестарт-цикле** —
-  - нет USB-стика: не запускайте его в команде (см. §2 — селективный список сервисов);
-  - стик есть, но не проброшен: выполните `usbipd attach --wsl --busid <X-Y>` или запустите `.\start-domovoy.bat` (см. §2b);
+- **«Zigbee-стик не подключён», хотя стик вставлен** —
+  - стик не проброшен в WSL: выполните `usbipd attach --wsl --busid <X-Y>` или запустите `.\start-domovoy.bat` (см. §2b);
+    проверка — `docker run --rm alpine ls /sys/class/tty | grep -E "USB|ACM"`;
   - `usbipd list` показывает «Not shared» — единожды `usbipd bind --busid <X-Y>` от админа;
   - стик пропал после ребута — это нормально, `attach` нужно повторять (или каждый раз запускать `start-domovoy.bat`);
-  - Z2M пишет MQTT auth error — креды в `.env` не совпадают с `data/zigbee2mqtt/configuration.yaml` (см. §1).
+  - Z2M пишет MQTT auth error — проверьте `docker compose logs rabbitmq-device-user` и пару
+    `MQTT_DEVICE_USER`/`MQTT_DEVICE_PASSWORD` в `.env` (см. §1a).
+- **Координатор «не запустился»** — текст ошибки Zigbee2MQTT на карточке координатора; частая причина — неверный
+  тип адаптера у стика на общем чипе: выберите другой и нажмите «Использовать». Повтор идёт сам (пауза 5 → 60 с).
 - **Эмулятор не подключается к MQTT** — `docker compose ps rabbitmq` (поднят?), порт 1883 не занят локальным брокером, в `VirtualHome.json` `mqtt_broker: "localhost:1883"`.
 - **На `/devices` пусто** — устройства появляются после announce от адаптера: эмулятор → `DomovoyNativeAdapter` → `Envelope<DeviceDiscoveredV1>` → `EventInterceptor` → `capability_devices`. Подождите 5–10 сек, затем `Refresh`.
 - **Команды не доходят** — проверьте `api-gateway` (публикует `DeviceCommandV1`), `connectivity-service` (адаптер фильтрует «свои» по deterministic id, кодирует и шлёт MQTT).
 - **WebUI не цепляет SignalR** — `VITE_API_BASE_URL` баковался во время сборки в `http://localhost:5000` (значение по умолчанию), что соответствует проброшенному порту ApiGateway. Если меняли — пересоберите `webui`.
 - **Свежий старт после поломанного состояния** — `docker compose down -v` + перезапуск.
+- **Житель или настенная панель получает «недостаточно прав»** — шлюз проверяет права и доступ по зонам
+  ([права в шлюзе](mobile_app_remote_access_ru.md#права-в-шлюзе)). Учётка `kiosk` для доступа — гость: в зоне
+  должны быть разрешены гости («Зоны» → «Кто может управлять»). Замки, ворота и охрану из приложения открывает
+  только хозяин.
+- **После обновления в RabbitMQ остались лишние очереди и обменник** — шина v7 перенесла управление мостом Zigbee
+  с обменника `zigbee.bridge` на `domovoy.zigbee`, а automation-service свёл пять очередей команд виртуальных
+  устройств в одну (`automation-device-commands`). Старые очереди без потребителя удаляются сами, а их пустые
+  `*.dlq` и обменник `zigbee.bridge` остаются (как и очередь `zigbee.bridge.commands.queue`, если её объявила старая версия как постоянную). Они безвредны; убрать —
+  в RabbitMQ Management (`http://localhost:15672`) или
+  `docker compose exec rabbitmq rabbitmqctl delete_queue <имя>`.

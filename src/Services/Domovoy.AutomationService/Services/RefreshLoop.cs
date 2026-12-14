@@ -20,6 +20,7 @@ namespace Domovoy.AutomationService.Services;
 public sealed class RefreshLoop : BackgroundService
 {
     private readonly RuleStore _store;
+    private readonly RuleRunner _runner;
     private readonly SceneStore _scenes;
     private readonly BlockStore _blocks;
     private readonly VariableStore _variables;
@@ -39,13 +40,14 @@ public sealed class RefreshLoop : BackgroundService
     private readonly ILogger<RefreshLoop> _logger;
 
     public RefreshLoop(
-        RuleStore store, SceneStore scenes, BlockStore blocks, VariableStore variables, DeviceRegistry registry, DbGatewayClient db, HomeModeState mode,
+        RuleStore store, RuleRunner runner, SceneStore scenes, BlockStore blocks, VariableStore variables, DeviceRegistry registry, DbGatewayClient db, HomeModeState mode,
         SunCalculator sun, SiteContext site, CalendarContext calendar, TariffContext tariff, LoadManager loadManager,
         DeviceEnergyService deviceEnergy, MlRuntimeState mlRuntime, CapabilityKindResolver capabilityKinds,
         NotificationRuntimeState notifications, IOptions<AutomationOptions> options,
         ILogger<RefreshLoop> logger)
     {
         _store = store;
+        _runner = runner;
         _scenes = scenes;
         _blocks = blocks;
         _variables = variables;
@@ -70,11 +72,15 @@ public sealed class RefreshLoop : BackgroundService
         var period = TimeSpan.FromSeconds(Math.Max(5, _options.RefreshSeconds));
         while (!stoppingToken.IsCancellationRequested)
         {
+            // Devices before rules: the registry must hold the last known values before any rule can fire, or the
+            // first report after a start would look like a crossing from "unknown" and refire edge triggers.
+            var devices = await RefreshDevices(stoppingToken);
             await _store.RefreshAsync(stoppingToken);
+            // A pending run of a rule that was deleted, switched off or edited must not send its delayed commands.
+            _runner.Reconcile(_store.Rules);
             await _scenes.RefreshAsync(stoppingToken);
             await _blocks.RefreshAsync(stoppingToken);
             await _variables.RefreshAsync(stoppingToken);
-            var devices = await RefreshDevices(stoppingToken);
             await RefreshMode(stoppingToken);
             await RefreshLocation(stoppingToken);
             await RefreshCalendar(stoppingToken);

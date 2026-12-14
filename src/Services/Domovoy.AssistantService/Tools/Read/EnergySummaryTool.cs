@@ -43,26 +43,39 @@ public sealed class EnergySummaryTool : HouseToolBase
             _ => (await _kit.Clock.TodayStartUtcAsync(ct), "Сегодня"),
         };
 
+        var house = (await _kit.House.GetAsync(TimeSpan.FromMinutes(1), ct)).For(call.Caller);
         var consumption = await _kit.Api.GetEnergyConsumptionAsync(from, to, ct);
-        var cost = await _kit.Api.GetEnergyCostAsync(from, to, ct);
+        // The house's total and its bill are house-level facts; a caller who sees only part of the house gets the
+        // sum over the devices it sees.
+        var cost = house.IsWholeHouse ? await _kit.Api.GetEnergyCostAsync(from, to, ct) : null;
         if (consumption is null && cost is null) return ToolAnswer.Problem("Данные об энергии сейчас недоступны.");
 
-        var writer = _kit.Writer();
-        var total = consumption?.ConsumerTotalKwh ?? cost?.TotalKwh ?? 0;
-        var line = $"{label}: {Values.FormatNumber(total, "кВт·ч")}";
-        if (consumption is { MainsTotalKwh: > 0 }) line += $" (по вводу {Values.FormatNumber(consumption.MainsTotalKwh, "кВт·ч")})";
-        if (cost is { TotalCost: > 0 }) line += $", стоимость {Values.FormatNumber(cost.TotalCost, cost.Currency)}";
-        writer.Line(line + ".");
-
-        var top = (consumption?.Devices ?? new())
+        var consumers = (consumption?.Devices ?? new())
             .Where(d => !string.Equals(d.EnergyRole, "mains", StringComparison.OrdinalIgnoreCase) && d.Kwh > 0)
+            .Where(d => house.IsWholeHouse || house.Device(d.DeviceId) is not null)
+            .ToList();
+
+        var writer = _kit.Writer();
+        if (house.IsWholeHouse)
+        {
+            var total = consumption?.ConsumerTotalKwh ?? cost?.TotalKwh ?? 0;
+            var line = $"{label}: {Values.FormatNumber(total, "кВт·ч")}";
+            if (consumption is { MainsTotalKwh: > 0 }) line += $" (по вводу {Values.FormatNumber(consumption.MainsTotalKwh, "кВт·ч")})";
+            if (cost is { TotalCost: > 0 }) line += $", стоимость {Values.FormatNumber(cost.TotalCost, cost.Currency)}";
+            writer.Line(line + ".");
+        }
+        else
+        {
+            writer.Line($"{label}, по доступным зонам: {Values.FormatNumber(consumers.Sum(d => d.Kwh), "кВт·ч")}.");
+        }
+
+        var top = consumers
             .OrderByDescending(d => d.Kwh)
             .Take(Top)
             .ToList();
         if (top.Count > 0)
         {
             writer.Line("Больше всего:");
-            var house = _kit.House.Current;
             foreach (var d in top)
             {
                 var name = house.Device(d.DeviceId) is { } device ? HouseSnapshot.DisplayName(device) : d.Name;

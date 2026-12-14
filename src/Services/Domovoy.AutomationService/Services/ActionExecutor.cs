@@ -119,9 +119,18 @@ public sealed class ActionExecutor
     /// surface as <see cref="OperationCanceledException"/> from <see cref="ExecuteAsync"/>, which — like a
     /// real shutdown — publishes no history of its own so a half-run action list is never double-recorded).
     /// </summary>
-    public Task PublishCancelledAsync(AutomationRule rule, string triggerSummary) =>
-        PublishHistory(rule, triggerSummary, conditionsMet: true, success: false, executed: 0,
-            detail: "cancelled: required expression no longer holds");
+    public Task PublishCancelledAsync(
+        AutomationRule rule, string triggerSummary, string detail = "cancelled: required expression no longer holds") =>
+        PublishHistory(rule, triggerSummary, conditionsMet: true, success: false, executed: 0, detail: detail);
+
+    /// <summary>
+    /// Would a run of this rule starting now be held back by the BoundedActive cooldown (Epic 1F)? Lets
+    /// <see cref="RuleRunner"/> keep a pending run alive instead of replacing it with one that runs nothing.
+    /// </summary>
+    public bool IsThrottled(AutomationRule rule) =>
+        rule.Status == RuleStatus.BoundedActive
+        && _lastFired.TryGetValue(rule.Id, out var last)
+        && DateTimeOffset.UtcNow - last < _boundedCooldown;
 
     /// <summary>Outcome of running one action list (top-level or a branch) — merged up through nested branches.</summary>
     private struct ActionRunOutcome

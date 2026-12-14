@@ -26,6 +26,9 @@
       <!-- Коэрсия настроек плагина (PluginSettingsService.Coerce) проверяется напрямую: её поведение
            зависит от типа T, и через Get<T> покрыть все ветки нельзя, не заводя плагин целиком. -->
       <InternalsVisibleTo Include="Domovoy.CommutePlugin.Tests"/>
+      <!-- Восстановление подписки проверяется на настоящем брокере: тест закрывает канал потребителя
+           (RabbitMqConnection.ConsumerChannelOf) и ждёт, что подписка вернётся. -->
+      <InternalsVisibleTo Include="Domovoy.IntegrationTests"/>
     </ItemGroup>
 
 </Project>

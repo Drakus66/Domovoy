@@ -3,21 +3,20 @@
 // This file is part of Domovoy, licensed under AGPL-3.0-or-later. See LICENSE.
 
 using System.Collections.Concurrent;
-using System.Globalization;
-using System.Text.Json;
 
-using Domovoy.Common.Configuration;
-using Domovoy.Common.Models.Events;
 using Domovoy.Contracts.Capabilities;
 using Domovoy.Contracts.Home;
 using Domovoy.Contracts.Messaging;
+using Domovoy.Contracts.Zigbee;
 using Domovoy.DbGateway.Config;
 using Domovoy.DbGateway.Endpoints;
 using Domovoy.DbGateway.Models;
+using Domovoy.DbGateway.Serializers;
 using Domovoy.MessageBus;
 
 using Microsoft.Extensions.Options;
 
+using MongoDB.Bson;
 using MongoDB.Driver;
 
 namespace Domovoy.DbGateway.Services;
@@ -40,6 +39,12 @@ namespace Domovoy.DbGateway.Services;
 /// read-model it corrects is written here. Its natural home is next to <c>DeviceLivenessWatchdog</c>;
 /// moving it is a queued refactor, not an oversight.
 /// </para>
+/// <para><b>Concurrency.</b> Each subscription has its own channel: handlers of one queue run in order, handlers
+/// of different queues run in parallel (and in parallel with the watchdog loop). The state they share is safe for
+/// that: <see cref="_recentCommands"/> is a concurrent map of immutable records replaced whole, the home mode is a
+/// volatile reference, the bridge state and its last heartbeat are read and written atomically. The
+/// read-then-write of a device's state (old value → delta → new value) happens inside the one state queue, so
+/// it stays in order per device; the other queues touch other fields of the read-model document.</para>
 /// </summary>
 public class EventInterceptor : BackgroundService
 {
@@ -68,12 +73,17 @@ public class EventInterceptor : BackgroundService
     private const string ZigbeeAdapterSource = "Zigbee2Mqtt";
 
     /// <summary>
-    /// Last observed Zigbee bridge state (<c>null</c> until the first bridge event). The adapter re-publishes
+    /// Last observed Zigbee bridge state: <see cref="BridgeUnknown"/> until the first bridge event, then
+    /// <see cref="BridgeOnline"/> / <see cref="BridgeOffline"/>. An <c>int</c> under <see cref="Volatile"/>, not a
+    /// <c>bool?</c>: the bus runs the handlers of different queues in parallel, and the bridge handler writes this
+    /// while the discovery/state handlers read it — a <c>bool?</c> is two fields and may be read half-written.
+    /// The adapter re-publishes
     /// the state every ~15s; an explicit offline flips this false at once. But the offline signal is not
     /// reliable on its own — the connectivity service may restart, or the bridge may have died without a clean
     /// offline — so <see cref="IsZigbeeBridgeDown"/> also treats "no online heartbeat for a while" as down.
     /// </summary>
-    private bool? _zigbeeBridgeOnline;
+    private int _zigbeeBridgeState = BridgeUnknown;
+    private const int BridgeUnknown = -1, BridgeOffline = 0, BridgeOnline = 1;
 
     /// <summary>
     /// Ticks (UTC) of the last time the Zigbee bridge was confirmed <b>online</b>. Seeded to startup so a cold
@@ -144,10 +154,11 @@ public class EventInterceptor : BackgroundService
         // silent when the bridge process itself is down — z2m can't report its devices offline if it isn't
         // running. This bridge-down sweep is the backstop for that whole-bridge-down case: when the bridge
         // drops we mark every Zigbee device offline so the dashboard agrees with the Zigbee page.
-        await _messageBus.SubscribeAsync<ZigbeeBridgeStateEvent>(
-            "dbgateway-zigbee-bridge-state",
-            MessageBusConfiguration.ZigbeeBridgeExchange,
-            MessageBusConfiguration.ZigbeeBridgeStateRoutingKey,
+        var bridgeState = BusRoutes.For(MessageTypes.ZigbeeBridgeState)!;
+        await _messageBus.SubscribeAsync<Envelope<ZigbeeBridgeStateV1>>(
+            "dbgateway-zigbee-bridge-state-v1",
+            bridgeState.Exchange,
+            bridgeState.RoutingKey,
             HandleZigbeeBridgeState);
 
         // Commands are logged for audit and to attribute later state changes to a trigger (P0-5).
@@ -189,14 +200,14 @@ public class EventInterceptor : BackgroundService
     // Current-state read-model persistence (roadmap Step 4)
     // ====================================================================
 
-    private const string CapabilityCollection = "capability_devices";
+    private const string CapabilityCollection = CapabilityDeviceEndpoints.Collection;
 
     private async Task HandleCapabilityDiscovered(Envelope<DeviceDiscoveredV1> envelope)
     {
         var device = envelope.Data?.Device;
         if (device is null) return;
 
-        try
+        await BusWrites.RunAsync(async () =>
         {
             var collection = _database.GetCollection<CapabilityDeviceDocument>(CapabilityCollection);
             var filter = Builders<CapabilityDeviceDocument>.Filter.Eq(x => x.Id, device.Id.ToString());
@@ -224,11 +235,7 @@ public class EventInterceptor : BackgroundService
 
             await collection.UpdateOneAsync(filter, update, new UpdateOptions { IsUpsert = true });
             _logger.LogInformation("Persisted capability device {DeviceId} ({Name})", device.Id, device.Name);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error persisting capability device {DeviceId}", device.Id);
-        }
+        }, _logger, "Error persisting capability device {DeviceId}", device.Id);
     }
 
     private async Task HandleCapabilityState(Envelope<DeviceStateReportV1> envelope)
@@ -236,7 +243,7 @@ public class EventInterceptor : BackgroundService
         var report = envelope.Data;
         if (report is null || report.State.Count == 0) return;
 
-        try
+        await BusWrites.RunAsync(async () =>
         {
             var collection = _database.GetCollection<CapabilityDeviceDocument>(CapabilityCollection);
             var existing = await collection.Find(x => x.Id == report.DeviceId.ToString()).FirstOrDefaultAsync();
@@ -253,16 +260,13 @@ public class EventInterceptor : BackgroundService
             // A retained state message during a bridge outage must not re-online a Zigbee device (see discovery).
             if (!IsEstimatorReport(envelope.Source))
                 update = update.Set(x => x.IsOnline, ResolveOnline(existing?.AdapterSource));
+            // As BSON values: a map or a list (a colour {x, y}) is stored as a plain document/array.
             foreach (var kv in report.State)
-                update = update.Set($"State.{kv.Key}", Normalize(kv.Value));
+                update = update.Set<CapabilityDeviceDocument, BsonValue>($"State.{kv.Key}", PlainBson.ToBson(StoredValue(kv.Value)));
 
             await collection.UpdateOneAsync(
                 x => x.Id == report.DeviceId.ToString(), update, new UpdateOptions { IsUpsert = true });
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error persisting capability state for {DeviceId}", report.DeviceId);
-        }
+        }, _logger, "Error persisting capability state for {DeviceId}", report.DeviceId);
     }
 
     private async Task HandleCapabilityOnline(Envelope<DeviceOnlineChangedV1> envelope)
@@ -270,7 +274,7 @@ public class EventInterceptor : BackgroundService
         var change = envelope.Data;
         if (change is null) return;
 
-        try
+        await BusWrites.RunAsync(async () =>
         {
             var collection = _database.GetCollection<CapabilityDeviceDocument>(CapabilityCollection);
             var filter = Builders<CapabilityDeviceDocument>.Filter.Eq(x => x.Id, change.DeviceId.ToString());
@@ -278,11 +282,7 @@ public class EventInterceptor : BackgroundService
                 .Set(x => x.IsOnline, change.IsOnline)
                 .Set(x => x.LastUpdated, DateTime.UtcNow);
             await collection.UpdateOneAsync(filter, update);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error updating availability for {DeviceId}", change.DeviceId);
-        }
+        }, _logger, "Error updating availability for {DeviceId}", change.DeviceId);
     }
 
     /// <summary>
@@ -291,10 +291,11 @@ public class EventInterceptor : BackgroundService
     /// offline event flips every Zigbee device offline right away. The sweep runs on EVERY offline (not just the
     /// online→offline edge) so a retained discovery/state the broker replays can't leave a device stuck online.
     /// </summary>
-    private async Task HandleZigbeeBridgeState(ZigbeeBridgeStateEvent ev)
+    private async Task HandleZigbeeBridgeState(Envelope<ZigbeeBridgeStateV1> envelope)
     {
-        _zigbeeBridgeOnline = ev.IsOnline;
-        if (ev.IsOnline)
+        var online = envelope.Data.Online;
+        Volatile.Write(ref _zigbeeBridgeState, online ? BridgeOnline : BridgeOffline);
+        if (online)
         {
             Interlocked.Exchange(ref _lastBridgeOnlineTicks, DateTime.UtcNow.Ticks);
             return; // devices re-online on their own as they re-report once the bridge is back
@@ -325,6 +326,7 @@ public class EventInterceptor : BackgroundService
         }
         catch (Exception ex)
         {
+            // Not rethrown, unlike the bus writes: the sweep is idempotent and the watchdog repeats it every 30 s.
             _logger.LogError(ex, "Error sweeping Zigbee devices offline");
         }
     }
@@ -336,7 +338,7 @@ public class EventInterceptor : BackgroundService
     /// heartbeats online every ~15s while healthy, so a lapse means it is not actually serving its devices.
     /// </summary>
     private bool IsZigbeeBridgeDown() =>
-        _zigbeeBridgeOnline == false
+        Volatile.Read(ref _zigbeeBridgeState) == BridgeOffline
         || DateTime.UtcNow - new DateTime(Interlocked.Read(ref _lastBridgeOnlineTicks), DateTimeKind.Utc) > BridgeStaleTimeout;
 
     /// <summary>
@@ -383,13 +385,13 @@ public class EventInterceptor : BackgroundService
         var (trigger, triggerId) = ParseTrigger(envelope.Source);
         var correlationId = envelope.CorrelationId ?? envelope.Id;
         var initiator = SanitizeInitiator(envelope.Initiator);
-        var normalizedSet = cmd.Set.ToDictionary(kv => kv.Key, kv => Normalize(kv.Value));
+        var normalizedSet = cmd.Set.ToDictionary(kv => kv.Key, kv => StoredValue(kv.Value));
 
         // Remember the command so a state change arriving shortly after can be attributed to it.
         _recentCommands[cmd.DeviceId] = new RecentCommand(DateTime.UtcNow, trigger, triggerId, correlationId,
             normalizedSet.ToDictionary(kv => kv.Key, kv => (object?)kv.Value), initiator);
 
-        try
+        await BusWrites.RunAsync(async () =>
         {
             var zoneId = await LookupZoneId(cmd.DeviceId);
             var records = normalizedSet.Select(kv => new DeviceEventLog
@@ -407,11 +409,7 @@ public class EventInterceptor : BackgroundService
             }).ToList();
 
             await EventLog.InsertManyAsync(records);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error logging command for {DeviceId}", cmd.DeviceId);
-        }
+        }, _logger, "Error logging command for {DeviceId}", cmd.DeviceId);
     }
 
     private async Task RecordStateDeltas(
@@ -449,15 +447,13 @@ public class EventInterceptor : BackgroundService
 
         foreach (var kv in report.State)
         {
-            var newValue = Normalize(kv.Value);
+            var newValue = StoredValue(kv.Value);
             oldState.TryGetValue(kv.Key, out var oldRaw);
-            var oldValue = oldRaw is null ? null : Normalize(oldRaw);
+            var oldValue = oldRaw is null ? null : StoredValue(oldRaw);
 
             if (ValuesEqual(oldValue, newValue)) continue; // only real deltas are events
 
-            var isNumeric = TryGetDouble(newValue, out var num);
-
-            if (isNumeric)
+            if (TelemetryNumber(newValue) is { } num)
                 readings.Add(new SensorReading
                 {
                     Timestamp = DateTime.UtcNow,
@@ -504,7 +500,7 @@ public class EventInterceptor : BackgroundService
         var e = envelope.Data;
         if (e is null) return;
 
-        try
+        await BusWrites.RunAsync(async () =>
         {
             await _database.GetCollection<AutoHistory>(AutomationEndpoints.HistoryCollection).InsertOneAsync(new AutoHistory
             {
@@ -517,11 +513,7 @@ public class EventInterceptor : BackgroundService
                 ActionsExecuted = e.ActionsExecuted,
                 Detail = e.Detail,
             });
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error persisting automation history for rule {RuleId}", e.RuleId);
-        }
+        }, _logger, "Error persisting automation history for rule {RuleId}", e.RuleId);
     }
 
     private async Task HandleBlockTriggered(Envelope<BlockTriggeredV1> envelope)
@@ -529,7 +521,7 @@ public class EventInterceptor : BackgroundService
         var e = envelope.Data;
         if (e is null) return;
 
-        try
+        await BusWrites.RunAsync(async () =>
         {
             await _database.GetCollection<BlockHistory>(BlockHistory.Collection).InsertOneAsync(new BlockHistory
             {
@@ -541,11 +533,7 @@ public class EventInterceptor : BackgroundService
                 Summary = e.Summary,
                 Detail = e.Detail,
             });
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error persisting block history for block {BlockId}", e.BlockId);
-        }
+        }, _logger, "Error persisting block history for block {BlockId}", e.BlockId);
     }
 
     // ====================================================================
@@ -576,7 +564,7 @@ public class EventInterceptor : BackgroundService
         _currentMode = change.Mode;
 
         // Record the mode change itself as a feature-store event so history/replay can reconstruct context.
-        try
+        await BusWrites.RunAsync(async () =>
         {
             var (trigger, triggerId) = ParseModeTrigger(change.Source);
             await EventLog.InsertOneAsync(new DeviceEventLog
@@ -593,11 +581,7 @@ public class EventInterceptor : BackgroundService
             });
             _logger.LogInformation("Home mode changed to {Mode} (was {Previous}, by {Source})",
                 change.Mode, change.PreviousMode ?? "—", change.Source);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error recording home-mode change to {Mode}", change.Mode);
-        }
+        }, _logger, "Error recording home-mode change to {Mode}", change.Mode);
     }
 
     /// <summary>
@@ -722,92 +706,41 @@ public class EventInterceptor : BackgroundService
     };
 
     /// <summary>Reads a string[] attribute (Enum <c>values</c>), robust to a JsonElement array over the bus.</summary>
-    private static List<string>? AttrStringArray(IReadOnlyDictionary<string, object?> attrs, string key)
-    {
-        if (!attrs.TryGetValue(key, out var v) || v is null) return null;
-        switch (v)
-        {
-            case IEnumerable<string> ss:
-                return ss.ToList();
-            case JsonElement e when e.ValueKind == JsonValueKind.Array:
-                return e.EnumerateArray()
-                    .Where(x => x.ValueKind == JsonValueKind.String)
-                    .Select(x => x.GetString()!)
-                    .ToList();
-            default:
-                return null;
-        }
-    }
+    private static List<string>? AttrStringArray(IReadOnlyDictionary<string, object?> attrs, string key) =>
+        attrs.TryGetValue(key, out var v) && CapabilityValue.Normalize(v) is List<object?> list
+            ? list.OfType<string>().ToList()
+            : null;
 
     private static bool AttrBool(IReadOnlyDictionary<string, object?> attrs, string key) =>
-        attrs.TryGetValue(key, out var v) && v switch
-        {
-            bool b => b,
-            JsonElement e => e.ValueKind == JsonValueKind.True,
-            _ => false
-        };
+        attrs.TryGetValue(key, out var v) && CapabilityValue.AsBool(v) == true;
 
     private static string? AttrString(IReadOnlyDictionary<string, object?> attrs, string key) =>
-        attrs.TryGetValue(key, out var v)
-            ? v switch
-            {
-                string s => s,
-                JsonElement e when e.ValueKind == JsonValueKind.String => e.GetString(),
-                _ => null
-            }
-            : null;
+        attrs.TryGetValue(key, out var v) && CapabilityValue.Normalize(v) is string s ? s : null;
 
     private static double? AttrNumber(IReadOnlyDictionary<string, object?> attrs, string key) =>
-        attrs.TryGetValue(key, out var v)
-            ? v switch
-            {
-                double d => d,
-                int i => i,
-                long l => l,
-                JsonElement e when e.ValueKind == JsonValueKind.Number && e.TryGetDouble(out var d) => d,
-                _ => (double?)null
-            }
-            : null;
+        attrs.TryGetValue(key, out var v) && CapabilityValue.Normalize(v) is double d && double.IsFinite(d) ? d : null;
 
-    private static object Normalize(object? v) => v switch
-    {
-        JsonElement e => e.ValueKind switch
-        {
-            JsonValueKind.True => true,
-            JsonValueKind.False => false,
-            JsonValueKind.Number => e.TryGetInt64(out var l) ? l : e.GetDouble(),
-            JsonValueKind.String => e.GetString() ?? string.Empty,
-            _ => string.Empty
-        },
-        null => string.Empty,
-        _ => v
-    };
+    /// <summary>
+    /// A reported or commanded value as the read-model and the event-log keep it: the plain value of
+    /// <see cref="CapabilityValue.Normalize"/> (every number a double, a map or a list kept whole), except that a
+    /// missing value is stored as <c>""</c> — <c>State</c> is a map of non-null values, and the UI reads an empty
+    /// string as "no value".
+    /// </summary>
+    internal static object StoredValue(object? value) => CapabilityValue.Normalize(value) ?? string.Empty;
 
+    /// <summary>
+    /// The number a value contributes to telemetry: a number or a numeric string. A bool is a state, not a
+    /// measurement — <see cref="CapabilityValue.AsNumber"/> alone would read it as 1/0.
+    /// </summary>
+    private static double? TelemetryNumber(object? value) =>
+        CapabilityValue.Normalize(value) is bool ? null : CapabilityValue.AsNumber(value);
+
+    /// <summary>Same value? Numbers compare by value (a stored long equals a reported double), the rest — maps and
+    /// lists included — by their BSON form.</summary>
     private static bool ValuesEqual(object? a, object? b)
     {
         if (a is null || b is null) return a is null && b is null;
-        if (TryGetDouble(a, out var da) && TryGetDouble(b, out var db)) return da.Equals(db);
-        return a.Equals(b);
-    }
-
-    private static bool TryGetDouble(object? v, out double result)
-    {
-        switch (v)
-        {
-            case double d: result = d; return true;
-            case long l: result = l; return true;
-            case int i: result = i; return true;
-            case float f: result = f; return true;
-            case decimal m: result = (double)m; return true;
-            case string s when double.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out var p):
-                result = p; return true;
-            default: result = 0; return false;
-        }
-    }
-
-    public override async Task StopAsync(CancellationToken cancellationToken)
-    {
-        _logger.LogInformation("EventInterceptor stopping");
-        await base.StopAsync(cancellationToken);
+        if (TelemetryNumber(a) is { } da && TelemetryNumber(b) is { } db) return da.Equals(db);
+        return PlainBson.ToBson(a).Equals(PlainBson.ToBson(b));
     }
 }

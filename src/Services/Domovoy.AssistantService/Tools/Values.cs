@@ -16,25 +16,15 @@ public static class Values
     private static readonly CultureInfo Ru = CultureInfo.GetCultureInfo("ru-RU");
 
     /// <summary>A state value as a person reads it: "вкл", "21,5 °C", "закрыто".</summary>
-    public static string Format(string capabilityId, JsonElement value, string? unit = null)
-    {
-        switch (value.ValueKind)
+    public static string Format(string capabilityId, JsonElement value, string? unit = null) =>
+        CapabilityValue.FromJson(value) switch
         {
-            case JsonValueKind.True:
-            case JsonValueKind.False:
-                return FormatBool(capabilityId, value.ValueKind == JsonValueKind.True);
-            case JsonValueKind.Number:
-                return FormatNumber(value.GetDouble(), unit);
-            case JsonValueKind.String:
-                var s = value.GetString() ?? "";
-                return bool.TryParse(s, out var b) ? FormatBool(capabilityId, b) : s;
-            case JsonValueKind.Null:
-            case JsonValueKind.Undefined:
-                return "—";
-            default:
-                return value.GetRawText();
-        }
-    }
+            bool b => FormatBool(capabilityId, b),
+            double d => FormatNumber(d, unit),
+            string s => bool.TryParse(s, out var b) ? FormatBool(capabilityId, b) : s,
+            null => "—",
+            _ => value.GetRawText(),
+        };
 
     public static string FormatBool(string capabilityId, bool value) => capabilityId switch
     {
@@ -54,7 +44,7 @@ public static class Values
 
     /// <summary>
     /// Checks a requested value against the capability's description and converts it to what goes on the
-    /// bus (bool / long / double / string). Returns a problem in words instead of letting a device refuse
+    /// bus (bool / double / string). Returns a problem in words instead of letting a device refuse
     /// silently.
     /// </summary>
     public static (object? Value, string? Problem) Coerce(CapabilityDto capability, JsonElement value)
@@ -79,7 +69,8 @@ public static class Values
                     n = origin + Math.Round((n - origin) / step) * step;
                 }
 
-                return Math.Abs(n - Math.Round(n)) < 1e-9 ? ((long)Math.Round(n), null) : (n, null);
+                // Every number travels as a double, as CapabilityValue reads it everywhere else (40.0 is written "40").
+                return (n, null);
 
             case CapabilityKind.Enum:
                 var text = AsText(value);
@@ -105,32 +96,29 @@ public static class Values
     public static CapabilityKind Kind(CapabilityDto capability) =>
         Enum.TryParse<CapabilityKind>(capability.Kind, ignoreCase: true, out var kind) ? kind : CapabilityKind.Text;
 
-    private static bool? AsBool(JsonElement value) => value.ValueKind switch
-    {
-        JsonValueKind.True => true,
-        JsonValueKind.False => false,
-        JsonValueKind.Number => value.GetDouble() != 0,
-        JsonValueKind.String => value.GetString()?.Trim().ToLowerInvariant() switch
-        {
-            "true" or "on" or "1" or "вкл" or "включить" or "включено" or "да" => true,
-            "false" or "off" or "0" or "выкл" or "выключить" or "выключено" or "нет" => false,
-            _ => null,
-        },
-        _ => null,
-    };
+    /// <summary>The shared switch-like reading (<see cref="CapabilityValue.AsBool"/>), plus the Russian words a person
+    /// says to the assistant.</summary>
+    private static bool? AsBool(JsonElement value) =>
+        CapabilityValue.AsBool(value) ?? (value.ValueKind == JsonValueKind.String
+            ? value.GetString()?.Trim().ToLowerInvariant() switch
+            {
+                "вкл" or "включить" or "включено" or "да" => true,
+                "выкл" or "выключить" or "выключено" or "нет" => false,
+                _ => null,
+            }
+            : null);
 
+    /// <summary>
+    /// A finite number from a JSON number or a string ("21,5" as well — a person writes the comma). The shared
+    /// reader refuses "NaN" and "Infinity": no device setting means them, they slip past every Min/Max comparison
+    /// and the bus cannot serialize them. A bare true/false is not a number here — "brightness: true" is a mistake.
+    /// </summary>
     private static double? AsNumber(JsonElement value) => value.ValueKind switch
     {
-        JsonValueKind.Number => value.GetDouble(),
-        JsonValueKind.String when double.TryParse(
-            value.GetString()?.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) => d,
+        JsonValueKind.Number => CapabilityValue.AsNumber(value),
+        JsonValueKind.String => CapabilityValue.AsNumber(value.GetString()?.Replace(',', '.')),
         _ => null,
     };
 
-    private static string? AsText(JsonElement value) => value.ValueKind switch
-    {
-        JsonValueKind.String => value.GetString(),
-        JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False => value.GetRawText(),
-        _ => null,
-    };
+    private static string? AsText(JsonElement value) => CapabilityValue.AsString(value);
 }

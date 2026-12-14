@@ -19,8 +19,13 @@ public sealed class ControlTool : HouseToolBase
     public const int MaxDevices = 50;
 
     private readonly ToolKit _kit;
+    private readonly ILogger<ControlTool> _logger;
 
-    public ControlTool(ToolKit kit) => _kit = kit;
+    public ControlTool(ToolKit kit, ILogger<ControlTool> logger)
+    {
+        _kit = kit;
+        _logger = logger;
+    }
 
     public override string Name => "control";
     public override string Title => "Управление";
@@ -54,7 +59,7 @@ public sealed class ControlTool : HouseToolBase
         if (set is null || set.Count == 0)
             return ToolAnswer.Problem("Укажите, что установить: set, например {\"on_off\": false}.");
 
-        var house = await _kit.House.GetFreshAsync(ct);
+        var house = await _kit.HouseForAsync(call.Caller, ct);
         var resolution = Resolver.Resolve(call.Args.Target(), house, call.Caller);
         if (!resolution.Ok) return ToolAnswer.From(resolution);
         if (resolution.Devices.Count > MaxDevices)
@@ -69,6 +74,13 @@ public sealed class ControlTool : HouseToolBase
         foreach (var device in resolution.Devices)
         {
             var name = HouseSnapshot.DisplayName(device);
+            if (!Guid.TryParse(device.Id, out _))
+            {
+                // Checked before anything is sent: a target the bus cannot address is a refusal, not a silent skip.
+                refused.Add($"«{name}» — устройство без адреса для команд (id {device.Id})");
+                continue;
+            }
+
             var values = new Dictionary<string, object?>(StringComparer.Ordinal);
             var missing = new List<string>();
             foreach (var (capabilityId, raw) in set)
@@ -123,27 +135,67 @@ public sealed class ControlTool : HouseToolBase
                 ? ToolAnswer.Problem("Не выполнено:\n" + string.Join("\n", refused.Take(10).Select(r => "- " + r)))
                 : ToolAnswer.Problem("Ни у одного устройства выборки нет таких свойств.");
 
+        // Every target is checked above; only now does anything leave. Publishing several commands is still not
+        // atomic, so a failure part-way stops the rest and the answer names both halves — a client that sees only
+        // "internal error" repeats the whole call, and the half already sent gets it twice.
         var source = AssistantSource.Of(call.Caller);
         var correlationId = Guid.NewGuid().ToString();
+        var sent = new List<(DeviceDto Device, Dictionary<string, object?> Set)>();
+        var unsent = new List<DeviceDto>();
         foreach (var (device, values) in plan)
         {
-            if (!Guid.TryParse(device.Id, out var deviceId)) continue;
-            await _kit.Commands.SendAsync(deviceId, values, source, initiator: null, correlationId, ct);
+            if (unsent.Count > 0)
+            {
+                unsent.Add(device);
+                continue;
+            }
+
+            try
+            {
+                await _kit.Commands.SendAsync(Guid.Parse(device.Id), values, source, initiator: null, correlationId, ct);
+                sent.Add((device, values));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                _logger.LogWarning(ex, "Command to device {DeviceId} was not published; {Left} more not attempted",
+                    device.Id, plan.Count - sent.Count - 1);
+                unsent.Add(device);
+            }
         }
 
         var writer = _kit.Writer();
         var what = string.Join(", ", plan[0].Set.Select(kv => $"{Vocabulary.CapabilityLabel(kv.Key)} {FormatSet(kv.Key, kv.Value)}"));
-        writer.Line(plan.Count == 1
-            ? $"Отправил: «{HouseSnapshot.DisplayName(plan[0].Device)}» — {what}."
-            : $"Отправил {plan.Count} устройствам: {what}.");
-        if (refused.Count > 0)
+
+        if (unsent.Count > 0)
         {
-            writer.Line("Не выполнено:");
-            foreach (var r in refused.Take(10)) writer.Line("- " + r);
+            writer.Line(sent.Count == 0
+                ? $"Не отправлено: дом сейчас не принимает команды ({what}). Повторите позже."
+                : $"Отправлено не всё ({what}) — дом перестал принимать команды.");
+            if (sent.Count > 0)
+            {
+                writer.Line("Уже отправлено, повторять не нужно:");
+                foreach (var (device, _) in sent) writer.Line($"- «{HouseSnapshot.DisplayName(device)}» (id {device.Id})");
+            }
+
+            writer.Line("Не отправлено:");
+            foreach (var device in unsent) writer.Line($"- «{HouseSnapshot.DisplayName(device)}» (id {device.Id})");
+            WriteRefused(writer, refused);
+            return ToolAnswer.Problem(writer.ToString());
         }
 
+        writer.Line(sent.Count == 1
+            ? $"Отправил: «{HouseSnapshot.DisplayName(sent[0].Device)}» — {what}."
+            : $"Отправил {sent.Count} устройствам: {what}.");
+        WriteRefused(writer, refused);
         writer.Line("Состояние подтвердит само устройство — его можно проверить через get_state.");
         return ToolAnswer.Ok(writer.ToString());
+    }
+
+    private static void WriteRefused(AnswerWriter writer, List<string> refused)
+    {
+        if (refused.Count == 0) return;
+        writer.Line("Не выполнено:");
+        foreach (var r in refused.Take(10)) writer.Line("- " + r);
     }
 
     private static string FormatSet(string capabilityId, object? value) => value switch

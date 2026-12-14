@@ -4,6 +4,7 @@
 
 using Domovoy.Access;
 using Domovoy.AssistantService.Gateway;
+using Domovoy.Contracts.Home;
 
 namespace Domovoy.AssistantService.Resolution;
 
@@ -213,7 +214,7 @@ public static class Resolver
         && (Vocabulary.Key(text) == Vocabulary.Key(query) || ContainsAll(text, Vocabulary.Stems(query)));
 
     /// <summary>Zones whose name answers to <paramref name="query"/> (by id too).</summary>
-    public static IReadOnlyList<ZoneDto> FindZones(string query, HouseSnapshot house)
+    public static IReadOnlyList<ZoneView> FindZones(string query, HouseSnapshot house)
     {
         if (house.Zone(query.Trim()) is { } byId) return new[] { byId };
         return house.Zones.Where(z => NameMatches(z.Name, query)).ToList();
