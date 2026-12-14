@@ -65,6 +65,9 @@ internal sealed class FakeEspHomeDevice : IAsyncDisposable
 
     public bool RelayOn { get; private set; }
     public int HandshakesAttempted;
+
+    /// <summary>Sessions (TCP connections) that have ended, either side closing.</summary>
+    public int SessionsEnded;
     public ConcurrentQueue<IMessage> Received { get; } = new();
 
     public static uint KeyOf(string entityName) => EspHomeObjectId.Fnv1(EspHomeObjectId.Compute(entityName, "", "", ""));
@@ -141,6 +144,10 @@ internal sealed class FakeEspHomeDevice : IAsyncDisposable
         }
         catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException or SocketException)
         {
+        }
+        finally
+        {
+            Interlocked.Increment(ref SessionsEnded);
         }
     }
 

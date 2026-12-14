@@ -52,7 +52,7 @@
   "topology": {
     "image": "topology",
     "_comment": "Держать в согласии с build/topology/manifest.json — там же и обоснование версии.",
-    "version": 15,
+    "version": 16,
     "minCompat": 1,
     "_pathsComment": [
       "Инструменты сборки бандла входят сюда наравне с его содержимым: они определяют не только",
@@ -123,7 +123,7 @@
       "dockerfile": "src/Services/Domovoy.Connectivity/Dockerfile",
       "context": ".",
       "runtime": "dotnet",
-      "version": "1.5",
+      "version": "1.6",
       "_comment": [
         "Шина v5: публикует инвентарь прошивок плат (FirmwareInventoryReportedV1, Эпик 4O Ф1) — добавление.",
         "1.4 (ESP32 Ш3 П3): адаптер родного API ESPHome — читает платы и ключи из /api/esphome/api-boards (db-api 11)",
@@ -132,11 +132,14 @@
         "(раньше уровень выдавался за процент) — уточнение смысла, форма сообщений та же.",
         "1.5 (ESP32 Ш3 П5): записывает, где платы родного API, — из LanServiceSeenV1 (mDNS от lan-discovery) и из",
         "ответа esphome/discover по MQTT — в PUT /api/esphome/api-boards/{mac}/seen (было в db-api 11). understands",
-        "не поднят: событие добавочное; без lan-discovery его просто никто не шлёт, и платы добавляются по адресу."
+        "не поднят: событие добавочное; без lan-discovery его просто никто не шлёт, и платы добавляются по адресу.",
+        "1.6 (ESP32 Ш3 П6): слушает 6054 — обратный звонок плат с api: outgoing_connection: — и просит платы звонить",
+        "(HelloRequest.outgoing_connection_target). requires topology 16: без опубликованного порта платы не дозвонятся.",
+        "Контракты шины и HTTP не менялись: foundBy dialback уже есть в db-api 11."
       ],
       "bus": { "speaks": 7, "understands": 7 },
       "provides": {},
-      "requires": { "topology": 2, "db-api": 11 },
+      "requires": { "topology": 16, "db-api": 11 },
       "paths": ["src/Services/Domovoy.Connectivity/**"]
     },
     {

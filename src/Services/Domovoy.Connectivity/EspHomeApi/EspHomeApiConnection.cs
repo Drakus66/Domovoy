@@ -115,24 +115,37 @@ internal sealed class EspHomeApiConnection : IAsyncDisposable
             }
         }
 
-        return await OpenAsync(tcp.GetStream(), deviceSpeaksFirst: false, keyFor, dialBackTarget, options, logger,
+        return await OpenAsync(tcp.GetStream(), deviceSpeaksFirst: false, Sync(keyFor), dialBackTarget, options, logger,
             $"{host}:{port}", tcp, ct);
     }
 
     /// <summary>Take over a connection a board opened to us (dial-back). The board speaks first.</summary>
     public static Task<EspHomeApiConnection> AcceptDialBackAsync(
         TcpClient accepted, Func<EspHomeServerHello, byte[]?> keyFor, EspHomeApiOptions options, ILogger logger,
-        CancellationToken ct)
+        CancellationToken ct) =>
+        AcceptDialBackAsync(accepted, Sync(keyFor), options, logger, ct);
+
+    /// <summary>
+    /// Take over a dial-back whose key has to be looked up: who is calling is known only from its hello, so the key
+    /// comes from <paramref name="keyFor"/> after it (null — an unknown board, dropped before anything is revealed).
+    /// The accepted client is disposed with the connection, or right away when opening fails.
+    /// </summary>
+    public static Task<EspHomeApiConnection> AcceptDialBackAsync(
+        TcpClient accepted, Func<EspHomeServerHello, CancellationToken, ValueTask<byte[]?>> keyFor,
+        EspHomeApiOptions options, ILogger logger, CancellationToken ct)
     {
         accepted.NoDelay = true;
         return OpenAsync(accepted.GetStream(), deviceSpeaksFirst: true, keyFor, dialBackTarget: true, options, logger,
             accepted.Client.RemoteEndPoint?.ToString() ?? "dial-back", accepted, ct);
     }
 
+    private static Func<EspHomeServerHello, CancellationToken, ValueTask<byte[]?>> Sync(Func<EspHomeServerHello, byte[]?> keyFor) =>
+        (hello, _) => ValueTask.FromResult(keyFor(hello));
+
     /// <summary>Open a connection over any stream — the transport-independent core, used directly by tests.</summary>
     internal static async Task<EspHomeApiConnection> OpenAsync(
-        Stream stream, bool deviceSpeaksFirst, Func<EspHomeServerHello, byte[]?> keyFor, bool dialBackTarget,
-        EspHomeApiOptions options, ILogger logger, string peer, IDisposable? owned, CancellationToken ct)
+        Stream stream, bool deviceSpeaksFirst, Func<EspHomeServerHello, CancellationToken, ValueTask<byte[]?>> keyFor,
+        bool dialBackTarget, EspHomeApiOptions options, ILogger logger, string peer, IDisposable? owned, CancellationToken ct)
     {
         var connection = new EspHomeApiConnection(stream, owned, options, logger, peer);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -168,7 +181,8 @@ internal sealed class EspHomeApiConnection : IAsyncDisposable
         }
     }
 
-    private async Task HandshakeAsync(bool deviceSpeaksFirst, Func<EspHomeServerHello, byte[]?> keyFor, CancellationToken ct)
+    private async Task HandshakeAsync(
+        bool deviceSpeaksFirst, Func<EspHomeServerHello, CancellationToken, ValueTask<byte[]?>> keyFor, CancellationToken ct)
     {
         // Our client hello is empty, so the prologue ends with its 16-bit length: two zero bytes.
         if (deviceSpeaksFirst)
@@ -182,7 +196,7 @@ internal sealed class EspHomeApiConnection : IAsyncDisposable
             ServerHello = ParseServerHello(await _frames.ReadAsync(ct));
         }
 
-        var psk = keyFor(ServerHello)
+        var psk = await keyFor(ServerHello, ct)
                   ?? throw new EspHomeApiException(EspHomeApiCloseReason.WrongBoard,
                       $"{Peer} is '{ServerHello.Name}' ({ServerHello.Mac}), not the expected board");
 

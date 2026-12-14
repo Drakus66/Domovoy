@@ -79,6 +79,12 @@ connectivity-service, где платы родного API. mDNS не прохо
 (по умолчанию 15 с) и `LANDISCOVERY__MISSEDQUERIESTOLEAVE` (4): плата, не ответившая на столько опросов подряд,
 считается ушедшей.
 
+**Обратный звонок плат ESPHome (топология 16).** connectivity-service слушает 6054
+(`${ESPHOME_API_DIALBACK_BIND:-0.0.0.0}:6054` в compose): платы с `api: outgoing_connection:` звонят сюда сами. В
+журнале connectivity-service — «ESPHome API dial-back: listening on 6054», «board … called in from …» и
+«dial-back … not taken (…)» для незнакомых плат. Порт занят — ошибка в журнале, платы просто не просят звонить.
+Выключить — `ESPHOMEAPI__DIALBACKPORT=0`.
+
 ## 2b. Запуск с Zigbee USB-стиком (Windows + WSL2)
 
 Контейнер `zigbee2mqtt` (образ `domovoy-zigbee2mqtt`, топология 13) идёт всегда, без профиля: внутри —

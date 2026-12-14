@@ -30,6 +30,15 @@ public sealed class EspHomeApiAdapterOptions
 
     /// <summary>A full re-read of the boards, on top of the change events (a lost event heals here).</summary>
     public TimeSpan ReconcileInterval { get; set; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// The port boards with <c>api: outgoing_connection:</c> call (§8); compose publishes it to the LAN. 0 — no
+    /// listening, and the boards are not told to call.
+    /// </summary>
+    public int DialBackPort { get; set; } = 6054;
+
+    /// <summary>Calls being opened at once; more are closed at the door.</summary>
+    public int DialBackMaxPending { get; set; } = 8;
 }
 
 /// <summary>
@@ -58,6 +67,9 @@ internal sealed class EspHomeApiAdapter : BackgroundService
         new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Task> _probes = new(StringComparer.Ordinal);
 
+    // Dial-back (§8): the listener, when it runs; sessions then tell the boards to call us.
+    private EspHomeApiDialBackListener? _dialBack;
+
     // Why to look again: a board's MAC (the owner changed it), or null — everything.
     private readonly Channel<string?> _wake = Channel.CreateUnbounded<string?>();
 
@@ -78,6 +90,9 @@ internal sealed class EspHomeApiAdapter : BackgroundService
 
     /// <summary>Boards with a session right now (tests and diagnostics).</summary>
     public IReadOnlyCollection<string> SessionMacs => _sessions.Keys.ToList();
+
+    /// <summary>The port the boards' calls come to, while listening (tests and diagnostics).</summary>
+    internal int? DialBackListeningPort => _dialBack?.Port;
 
     /// <summary>The session of a board, if any (tests).</summary>
     internal EspHomeApiBoardSession? SessionOf(string mac) => _sessions.TryGetValue(mac, out var s) ? s.Session : null;
@@ -121,6 +136,7 @@ internal sealed class EspHomeApiAdapter : BackgroundService
                 return Task.CompletedTask;
             }, stoppingToken);
         _ = Task.Run(() => RecordSightingsAsync(stoppingToken), stoppingToken);
+        if (_options.DialBackPort > 0) StartDialBack(_options.DialBackPort);
 
         _logger.LogInformation("ESPHome native API adapter started (boards from {Url})", _options.DbGatewayBaseUrl);
 
@@ -188,7 +204,8 @@ internal sealed class EspHomeApiAdapter : BackgroundService
             }
 
             var session = new EspHomeApiBoardSession(board.Mac, endpoint.Host, endpoint.Port,
-                new EspHomeApiSessionContext(_boards, _bus, _arbiter, _firmware, _connection, _logger));
+                new EspHomeApiSessionContext(_boards, _bus, _arbiter, _firmware, _connection, _logger,
+                    DialBackTarget: _dialBack is not null));
             _sessions[board.Mac] = (session, fingerprint);
             session.Start();
             _logger.LogInformation("ESPHome API board {Mac}: session for {Host}:{Port}", board.Mac, endpoint.Host, endpoint.Port);
@@ -204,6 +221,76 @@ internal sealed class EspHomeApiAdapter : BackgroundService
         }
 
         await StartProbesAsync(ct);
+    }
+
+    /// <summary>
+    /// Listen for the boards' calls on <paramref name="port"/> (0 in tests — any free port). A port that cannot be
+    /// taken is logged and the boards are simply not told to call: dialling out works as before.
+    /// </summary>
+    internal void StartDialBack(int port)
+    {
+        var listener = new EspHomeApiDialBackListener(System.Net.IPAddress.Any, port, _options.DialBackMaxPending,
+            AcceptDialBackAsync, _logger);
+        try
+        {
+            listener.Start();
+        }
+        catch (System.Net.Sockets.SocketException ex)
+        {
+            _logger.LogError(ex, "ESPHome API dial-back: port {Port} not available — boards will not be asked to call", port);
+            return;
+        }
+        _dialBack = listener;
+        _logger.LogInformation("ESPHome API dial-back: listening on {Port}", listener.Port);
+    }
+
+    /// <summary>
+    /// A board called (§8). Its hello names it; only a board with a session (adopted, the house knows how to reach
+    /// it) gets its key used — the house's, or the pending one being given. Anyone else is dropped before the
+    /// handshake. The opened connection goes to the board's session, which keeps the first one established.
+    /// </summary>
+    internal async Task AcceptDialBackAsync(System.Net.Sockets.TcpClient client, CancellationToken ct)
+    {
+        string? mac = null;
+        EspHomeApiBoardSession? session = null;
+        var pendingKey = false;
+        EspHomeApiConnection connection;
+        try
+        {
+            connection = await EspHomeApiConnection.AcceptDialBackAsync(client, async (hello, token) =>
+            {
+                mac = FirmwareTargetIds.NormalizeMac(hello.Mac);
+                if (!_sessions.TryGetValue(mac, out var entry)) return null;
+                session = entry.Session;
+                var keys = await _boards.GetKeysAsync(mac, token);
+                if (EspHomeApiBoardSession.Decode(keys?.Key) is { } house) return house;
+                if (EspHomeApiBoardSession.Decode(keys?.PendingKey) is { } pending)
+                {
+                    pendingKey = true;
+                    return pending;
+                }
+                return null;
+            }, _connection, _logger, ct);
+        }
+        catch (EspHomeApiException ex)
+        {
+            _logger.LogInformation("ESPHome API dial-back {Mac}: not taken ({Reason}: {Message})",
+                mac ?? "(no hello)", ex.Reason, ex.Message);
+            return;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "ESPHome API dial-back {Mac}: keys not read, call dropped", mac);
+            return;
+        }
+
+        _sightings.Offer(new EspHomeApiSighting(mac!, new ApiBoardSighting(EspHomeApiFoundBy.DialBack,
+            Name: string.IsNullOrEmpty(connection.ServerHello.Name) ? null : connection.ServerHello.Name)));
+        if (session is null || !session.OfferDialBack(connection, pendingKey))
+        {
+            _logger.LogInformation("ESPHome API dial-back {Mac}: already connected — the call is closed", mac);
+            await connection.DisposeAsync();
+        }
     }
 
     private async Task StopSessionAsync(string mac)
@@ -320,8 +407,11 @@ internal sealed class EspHomeApiAdapter : BackgroundService
                 }
                 if (wake)
                 {
-                    _logger.LogInformation("ESPHome board {Mac} seen via {Source} at {Address}:{Port}",
-                        sighting.Mac, sighting.Seen.FoundBy, sighting.Seen.Address, sighting.Seen.Port);
+                    if (sighting.Seen.Address is { } address)
+                        _logger.LogInformation("ESPHome board {Mac} seen via {Source} at {Address}:{Port}",
+                            sighting.Mac, sighting.Seen.FoundBy, address, sighting.Seen.Port);
+                    else
+                        _logger.LogInformation("ESPHome board {Mac} seen via {Source}", sighting.Mac, sighting.Seen.FoundBy);
                     _wake.Writer.TryWrite(sighting.Mac);
                 }
             }
@@ -354,6 +444,7 @@ internal sealed class EspHomeApiAdapter : BackgroundService
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         await base.StopAsync(cancellationToken);
+        if (_dialBack is { } listener) await listener.DisposeAsync();
         foreach (var mac in _sessions.Keys.ToList()) await StopSessionAsync(mac);
     }
 }

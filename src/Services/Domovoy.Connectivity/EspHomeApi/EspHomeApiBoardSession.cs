@@ -25,7 +25,8 @@ internal sealed record EspHomeApiSessionContext(
     FirmwareInventoryPublisher Firmware,
     EspHomeApiOptions Connection,
     ILogger Logger,
-    Func<Random>? RandomFactory = null);
+    Func<Random>? RandomFactory = null,
+    bool DialBackTarget = false);
 
 /// <summary>
 /// One adopted board on the native API (Epic 4Q, Ш3 §5–§6): dials it, picks the key, gives it one when it waits for
@@ -36,6 +37,9 @@ internal sealed record EspHomeApiSessionContext(
 /// <para>A board that cannot be served as it is — its key unknown or refused, its window for a key closed, no
 /// encryption, another board at the address — is <i>parked</i>: the session waits for the owner (<see cref="Nudge"/>)
 /// instead of knocking every minute. Nothing answering is retried with back-off.</para>
+/// <para>Dial-back (§8): a board with <c>api: outgoing_connection:</c> calls the house itself; the host hands the
+/// opened connection over (<see cref="OfferDialBack"/>). One connection per board — the first one established: a
+/// call that comes while a connection is up is refused, one that comes while dialling out wins and the dial stops.</para>
 /// </summary>
 internal sealed class EspHomeApiBoardSession : IAsyncDisposable
 {
@@ -53,6 +57,12 @@ internal sealed class EspHomeApiBoardSession : IAsyncDisposable
     private IReadOnlyDictionary<string, ApiChannel> _byCapability = new Dictionary<string, ApiChannel>();
     private ILookup<uint, ApiChannel> _byKey = Array.Empty<ApiChannel>().ToLookup(c => c.Key);
     private (string State, string? Error)? _reported;
+
+    // Dial-back hand-over: what was offered, whether a connection is up, and the dial to stop for it.
+    private readonly object _gate = new();
+    private (EspHomeApiConnection Connection, bool PendingKey)? _incoming;
+    private bool _busy;
+    private CancellationTokenSource? _attempt;
 
     public EspHomeApiBoardSession(string mac, string host, int port, EspHomeApiSessionContext ctx)
     {
@@ -77,6 +87,45 @@ internal sealed class EspHomeApiBoardSession : IAsyncDisposable
     /// <summary>The owner acted on the board (or it announced itself): a parked or waiting session tries now.</summary>
     public void Nudge() => Volatile.Read(ref _nudge).TrySetResult();
 
+    /// <summary>
+    /// The board called in and the connection is open (<paramref name="pendingKey"/> — it was opened with the key
+    /// that was being given, not yet confirmed). False — a connection is already up (or another call is waiting):
+    /// the caller closes this one.
+    /// </summary>
+    public bool OfferDialBack(EspHomeApiConnection connection, bool pendingKey)
+    {
+        lock (_gate)
+        {
+            if (_busy || _incoming is not null || _stop.IsCancellationRequested) return false;
+            _incoming = (connection, pendingKey);
+            _attempt?.Cancel();
+        }
+        Nudge();
+        return true;
+    }
+
+    // A dialled connection opened: it is the board's unless a call came in first.
+    private bool TryClaim()
+    {
+        lock (_gate)
+        {
+            if (_incoming is not null) return false;
+            _busy = true;
+            return true;
+        }
+    }
+
+    private (EspHomeApiConnection Connection, bool PendingKey)? TakeIncoming()
+    {
+        lock (_gate)
+        {
+            var incoming = _incoming;
+            _incoming = null;
+            if (incoming is not null) _busy = true;
+            return incoming;
+        }
+    }
+
     // ── the loop ────────────────────────────────────────────────────────────────────────────────
 
     private async Task RunAsync(CancellationToken ct)
@@ -84,19 +133,35 @@ internal sealed class EspHomeApiBoardSession : IAsyncDisposable
         while (!ct.IsCancellationRequested)
         {
             Outcome outcome;
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            lock (_gate) _attempt = attempt;
             try
             {
-                outcome = await AttemptAsync(ct);
+                outcome = TakeIncoming() is { } incoming
+                    ? await ServeDialBackAsync(incoming.Connection, incoming.PendingKey, attempt.Token)
+                    : await AttemptAsync(attempt.Token);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 return;
+            }
+            catch (OperationCanceledException) when (attempt.IsCancellationRequested)
+            {
+                continue; // the board called in while we were dialling: serve its call now
             }
             catch (Exception ex)
             {
                 // db-gateway away, an unexpected reply: try again later, do not lose the loop.
                 _ctx.Logger.LogWarning(ex, "ESPHome API board {Mac}: attempt failed", Mac);
                 outcome = Outcome.Retry;
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    _attempt = null;
+                    _busy = false;
+                }
             }
 
             try
@@ -156,7 +221,7 @@ internal sealed class EspHomeApiBoardSession : IAsyncDisposable
                 {
                     answered = hello;
                     return FirmwareTargetIds.NormalizeMac(hello.Mac) == Mac ? key : null;
-                }, dialBackTarget: false, _ctx.Connection, _ctx.Logger, ct);
+                }, _ctx.DialBackTarget, _ctx.Connection, _ctx.Logger, ct);
             }
             catch (EspHomeApiException ex) when (ex.Reason == EspHomeApiCloseReason.KeyRejected)
             {
@@ -167,6 +232,12 @@ internal sealed class EspHomeApiBoardSession : IAsyncDisposable
                 return await FailedAsync(ex, answered, ct);
             }
 
+            if (!TryClaim())
+            {
+                // The board called in meanwhile, and that call is already up: it stays, this one goes.
+                await connection.DisposeAsync();
+                return Outcome.RetryNow;
+            }
             if (kind == KeyKind.Zero) return await ProvisionAsync(connection, ct);
             if (kind == KeyKind.Pending && keys.PendingKey is { } confirmed)
             {
@@ -251,6 +322,19 @@ internal sealed class EspHomeApiBoardSession : IAsyncDisposable
         return Outcome.RetryNow;
     }
 
+    // The board's own call (§8), opened by the host with the house key — or with the pending one, which the board
+    // holding it confirms.
+    private async Task<Outcome> ServeDialBackAsync(EspHomeApiConnection connection, bool pendingKey, CancellationToken ct)
+    {
+        if (pendingKey && await _ctx.Boards.GetKeysAsync(Mac, ct) is { PendingKey: { } confirmed })
+        {
+            await _ctx.Boards.CommitPendingKeyAsync(Mac, confirmed, ct);
+            _ctx.Logger.LogInformation("ESPHome API board {Mac}: pending key confirmed by the board's call", Mac);
+        }
+        _ctx.Logger.LogInformation("ESPHome API board {Mac}: called in from {Peer}", Mac, connection.Peer);
+        return await ServeAsync(connection, ct);
+    }
+
     // ── serving ─────────────────────────────────────────────────────────────────────────────────
 
     private async Task<Outcome> ServeAsync(EspHomeApiConnection connection, CancellationToken ct)
@@ -273,8 +357,8 @@ internal sealed class EspHomeApiBoardSession : IAsyncDisposable
             await PublishOnlineAsync(true);
             await _ctx.Firmware.ReportOverlayAsync(FirmwareOf(info), $"connectivity/{EspHomeApiAdapter.AdapterName}");
             await connection.SubscribeStatesAsync(ct);
-            _ctx.Logger.LogInformation("ESPHome API board {Mac} ({Host}): connected, API {Api}, {Count} capabilities",
-                Mac, Host, apiVersion, channels.Count);
+            _ctx.Logger.LogInformation("ESPHome API board {Mac} ({Peer}): connected, API {Api}, {Count} capabilities",
+                Mac, connection.Peer, apiVersion, channels.Count);
 
             await foreach (var message in connection.Messages.ReadAllAsync(ct))
                 await HandleMessageAsync(message);
@@ -395,7 +479,8 @@ internal sealed class EspHomeApiBoardSession : IAsyncDisposable
         }
     }
 
-    private static byte[]? Decode(string? base64)
+    /// <summary>A key as the store keeps it (base64 of 32 bytes) → its bytes; anything else → null.</summary>
+    internal static byte[]? Decode(string? base64)
     {
         if (string.IsNullOrEmpty(base64)) return null;
         var buffer = new byte[48];
@@ -404,7 +489,14 @@ internal sealed class EspHomeApiBoardSession : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        _stop.Cancel();
+        (EspHomeApiConnection Connection, bool PendingKey)? waiting;
+        lock (_gate)
+        {
+            _stop.Cancel();
+            waiting = _incoming;
+            _incoming = null;
+        }
+        if (waiting is { } call) await call.Connection.DisposeAsync();
         if (_connection is { } connection) await connection.CloseAsync();
         try { await _run; } catch (OperationCanceledException) { }
         _stop.Dispose();

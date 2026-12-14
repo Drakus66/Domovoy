@@ -27,6 +27,11 @@ services:
         condition: service_completed_successfully
     networks:
       - domovoy-network
+    # Topology v16 (Epic 4Q, Ш3 П6): ESPHome boards with `api: outgoing_connection:` call the house here — a port for
+    # the boards in the LAN, like MQTT 1883. The call is Noise-encrypted with the board's key; a board the house does
+    # not know is dropped after its hello, before any key is used. ESPHOME_API_DIALBACK_BIND narrows it to one address.
+    ports:
+      - "${ESPHOME_API_DIALBACK_BIND:-0.0.0.0}:6054:6054"
     environment:
       - RABBITMQ__HOSTNAME=rabbitmq
       - RABBITMQ__PORT=5672
